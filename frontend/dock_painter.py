@@ -49,10 +49,14 @@ def sector(p,w,i,label):
             text(p,snippet[:split],-7,10,58)
             text(p,snippet[split:].strip() or w.rows[i].kind.title(),7,10,58,"#C2D9F1")
     elif w.view=="Media":
-        symbol = ("previous","pause" if label=="Pause" else "play","next","repeat","speaker","speaker")[i]
+        symbol = ("previous","pause" if label=="Pause" else "play","next","repeat","speaker","speaker","mixer","output")[i]
         color = SKY if i==3 and w.media.get("loop_enabled") else "#F8FAFC"
         paint(p,symbol,QRect(-9,-18,18,18),color)
         text(p,label,11,color=color)
+    elif w.view=="Audio":
+        symbol = "output" if getattr(w,"audio_page",0)==1 else ("speaker" if i>=len(w.rows) else "mixer")
+        paint(p,symbol,QRect(-9,-18,18,18),SKY if getattr(w,"audio_page",0)==1 else "#F8FAFC")
+        text(p,label,11)
     else:
         text(p,label,0,10 if len(label)>8 else 11,76)
     p.restore()
@@ -72,6 +76,13 @@ def hub(p,w):
             return
     elif w.view in LISTS:
         text(p,f"Page {w.page+1} / {w.pages}" if w.rows else "Empty",-6,11,72)
+    elif w.view=="Audio":
+        if getattr(w,"audio_page",0)==1:
+            text(p,"Outputs",-6,11,72)
+        else:
+            master = w.audio.get("master")
+            text(p,"Mixer",-8,11,72,SKY)
+            text(p,("Master %d%%" % master) if master is not None else "Master n/a",10,10,72)
     elif w.view in ("Media","Focus"):
         p.setPen(QPen(QColor(SKY),3,Qt.SolidLine,Qt.RoundCap))
         p.drawArc(QRectF(-41,-41,82,82),90*16,-round(5760*w.progress()))

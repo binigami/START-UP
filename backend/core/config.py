@@ -9,7 +9,7 @@ from backend.core.paths import DATA_DIR, ensure_safe_write_path
 
 class Config:
     defaults = dict(theme="dark_glass", pill_mode="island", pill_top_offset=2,
-                    enabled_modules=["file_transformer", "shelf_memory", "capture_ocr", "clipboard_history", "media_hud", "focus_timer", "scratchpad"], idle_ram_limit_mb=65)
+                    enabled_modules=["file_transformer", "shelf_memory", "capture_ocr", "clipboard_history", "media_hud", "focus_timer", "scratchpad", "audio_mixer"], idle_ram_limit_mb=65)
     _lock = RLock()
 
     def __init__(self, path=DATA_DIR / "config.json"):

@@ -28,6 +28,8 @@ class FrontendApp(QObject):
         self.orb = DockOrb(self.window)
         from frontend.pinboard_shelf import Pinboard
         self.board = Pinboard(service.bus, service.db, service.db.path.parent / "pinboard", ui=self)
+        from frontend.screen_tools_host import ScreenTools
+        self.screen_tools = ScreenTools(self)
         self.settings_window = None
         self.preferences.connect(self.open_settings)
         self.stop_settings = service.bus.subscribe("settings.open", lambda _: self.preferences.emit())
@@ -70,6 +72,14 @@ class FrontendApp(QObject):
         QTimer.singleShot(140, lambda: self.select_region(mode))
 
     def select_region(self, mode):
+        from frontend.screen_tools_host import OVERLAY_MODES
+        if mode in OVERLAY_MODES:
+            # Eyedropper and ruler share one frozen overlay instead of a rectangle selector.
+            try:
+                self.selector = self.screen_tools.overlay(mode)
+            except RuntimeError:
+                self.restore()
+            return
         from frontend.region_selector import RegionSelector
         try:
             self.selector = RegionSelector()
@@ -88,15 +98,25 @@ class FrontendApp(QObject):
         self.window.suppressed = None
         self.window.check_visibility()
 
+    def pin_image(self, image):
+        # Annotated snips arrive as QImage; the pin card wants a QPixmap.
+        from PySide6.QtGui import QPixmap
+        if not isinstance(image, QPixmap):
+            image = QPixmap.fromImage(image)
+        from frontend.pinned_card import PinnedCard
+        self.board.capture(image)
+        pin = PinnedCard(image)
+        pin.setWindowOpacity(max(90/255, self.service.settings.get("tools.pin_default_opacity") / 100))
+        self.pins.append(pin)
+        pin.destroyed.connect(lambda: self.pins.remove(pin))
+        pin.show()
+
     def accept_crop(self, mode, image):
         if mode == "pin":
-            from frontend.pinned_card import PinnedCard
-            self.board.capture(image)
-            pin = PinnedCard(image)
-            pin.setWindowOpacity(max(90/255, self.service.settings.get("tools.pin_default_opacity") / 100))
-            self.pins.append(pin)
-            pin.destroyed.connect(lambda: self.pins.remove(pin))
-            pin.show()
+            self.pin_image(image)
+            return
+        if mode == "snip":
+            self.screen_tools.markup(image)
             return
         from backend.core.paths import TEMP_DIR, ensure_safe_write_path
         from backend.core.models import SurfaceCard
@@ -147,6 +167,7 @@ class FrontendApp(QObject):
         if self.settings_window is not None:
             self.settings_window.close()
         self.board.close()
+        self.screen_tools.close()
         self.window.machine.changed.disconnect(self.window.transition)
         self.window.machine.timer.stop()
         self.orb.shutdown()

@@ -18,7 +18,7 @@
 - main.py and start_app.bat accept --backend-only for headless operation and --smoke-test for automated shutdown.
 
 ## 3. Session Handoff
-- Read CONTEXT.md and check icm memory before coding; append a concise dated entry to CONTEXT.md and store key architectural facts in icm before ending.
+- Read CONTEXT.md and REPO_MAP.md, and check icm memory before coding; append a concise dated entry to CONTEXT.md, update REPO_MAP.md when adding files, and store key architectural facts in icm before ending.
 
 ## 4. Git Identity
 - Never add `Co-Authored-By` trailers or attribute commits/collaborator roles to Claude; commit strictly under the repository owner's Git identity.

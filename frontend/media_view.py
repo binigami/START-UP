@@ -127,6 +127,10 @@ class MediaView(QWidget):
                 self.mute = _btn("Mute", symbol=symbol, compact=True)
                 self.mute.clicked.connect(lambda: self.issue("mute"))
                 band.addWidget(self.mute)
+                self.mixer_btn = _btn("Volume mixer", symbol="mixer", compact=True)
+                self.mixer_btn.setToolTip("Per-app volume mixer and output switcher")
+                self.mixer_btn.clicked.connect(self.open_mixer)
+                band.addWidget(self.mixer_btn)
             else:
                 sun = _lab("", 11)
                 sun.setPixmap(pixmap(symbol, 18))
@@ -154,6 +158,15 @@ class MediaView(QWidget):
                 self.volume = slider
             else:
                 self.light = slider
+
+    def open_mixer(self):
+        from frontend.audio_mixer_popover import AudioMixerPopover
+        panel = AudioMixerPopover(self.bus, self.window())
+        panel.setStyleSheet("background:#10151E;border:1px solid #263247;border-radius:14px")
+        panel.setFixedWidth(420)
+        panel.move(self.mapToGlobal(self.rect().bottomLeft()) + panel.rect().topLeft())
+        panel.show()
+        panel.activateWindow()
 
     def issue(self, action, payload=None):
         if action == "loop":

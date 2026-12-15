@@ -5,7 +5,7 @@ from time import monotonic
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-SIZES = {"rest": (196, 30), "peek": (360, 74), "expanded": (480, 256), "drop_action": (480, 256)}
+SIZES = {"rest": (196, 30), "peek": (360, 74), "expanded": (560, 256), "drop_action": (560, 256)}
 
 
 class StateMachine(QObject):

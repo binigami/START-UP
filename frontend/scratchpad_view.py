@@ -171,16 +171,16 @@ class ScratchpadView(QWidget):
         box.setContentsMargins(0, 0, 8, 0)
         box.setSpacing(8)
         if not self.rows:
-            box.addWidget(_lab("Pin text you often reuse, like a link or a reply.", 12, False, MUTED))
+            box.addWidget(_lab("Pin text you reuse, like a link.", 12, False, MUTED))
         for key, name, text in self.rows:
             line = QHBoxLayout()
             line.setSpacing(8)
             title = _lab("", 12, True)
-            title.setText(title.fontMetrics().elidedText(" ".join(name.split()), Qt.ElideRight, 124))
-            title.setFixedWidth(128)
+            title.setText(title.fontMetrics().elidedText(" ".join(name.split()), Qt.ElideRight, 96))
+            title.setFixedWidth(100)
             line.addWidget(title)
             summary = _lab("", 11, False, MUTED)
-            summary.setText(summary.fontMetrics().elidedText(" ".join(text.split()), Qt.ElideRight, 178))
+            summary.setText(summary.fontMetrics().elidedText(" ".join(text.split()), Qt.ElideRight, 150))
             line.addWidget(summary, 1)
             for label, symbol, fn in (
                 ("Copy", "copy", lambda _, k=key: self.send("copy_snippet", k)),

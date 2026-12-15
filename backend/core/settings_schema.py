@@ -1,9 +1,11 @@
 """Declarative desktop preferences. Options are stored as their typed values."""
 from backend.core.paths import DATA_DIR
+from backend.core.screen_tools import HOTKEY_CHOICES
 
 KEYS = {
     "Ctrl+Alt+Shift+P": "Show or hide island", "Alt+O": "Grab text", "Alt+P": "Pin screen",
     "Alt+M": "Media", "Alt+T": "Focus", "Alt+N": "Notes",
+    "Alt+Shift+E": "Eyedropper", "Alt+Shift+A": "Markup snip",
 }
 
 
@@ -88,6 +90,11 @@ def desktop_schema():
     add("tools.ocr_auto_copy", "Copy recognized text", "Copy screen text after recognition.", True)
     add("tools.pin_default_opacity", "Pin opacity", "Starting opacity of new reference pins.", 95,
         "slider", min=35, max=100, unit="%")
+    group = "Screen tools"
+    add("screen.eyedropper_hotkey", "Eyedropper shortcut", "Global key for the eyedropper and ruler. Applies after restart.",
+        "Alt+Shift+E", "select", HOTKEY_CHOICES["eyedropper"])
+    add("screen.snip_hotkey", "Markup snip shortcut", "Global key for region capture with markup. Applies after restart.",
+        "Alt+Shift+A", "select", HOTKEY_CHOICES["snip"])
     group = "Clipboard & Notes"
     add("tools.clipboard_limit", "History limit", "Keep this many recent clipboard items.", 50,
         "segmented", (50, 100))

@@ -10,6 +10,7 @@ WORKSPACE_DIR = ROOT_DIR / "workspace"
 COMPRESSED_DIR = WORKSPACE_DIR / "Compressed"
 CONVERTED_DIR = WORKSPACE_DIR / "Converted"
 SCANS_DIR = WORKSPACE_DIR / "Scans"
+SHOTS_DIR = WORKSPACE_DIR / "Screenshots"
 TEMP_DIR = Path(r"D:\Caches\tmp")
 
 

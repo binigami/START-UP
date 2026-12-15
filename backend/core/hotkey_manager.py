@@ -27,7 +27,8 @@ class HotkeyManager:
         registered = {}
         try:
             for idx, (modifiers, vk, callback) in enumerate(self.bindings, 1):
-                name = ("Alt+" if modifiers == 1 else "Ctrl+Alt+Shift+") + chr(vk)
+                # Build the label from the modifier bits so Alt+Shift combos read correctly.
+                name = "+".join([n for bit, n in ((2, "Ctrl"), (1, "Alt"), (4, "Shift")) if modifiers & bit] + [chr(vk)])
                 self.status[name] = bool(user32.RegisterHotKey(None, idx, modifiers | 0x4000, vk))
                 if self.status[name]:
                     registered[idx] = callback

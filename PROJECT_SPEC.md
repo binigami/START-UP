@@ -626,12 +626,12 @@ These numbers index capabilities, independently of the six delivery milestones a
 - **Expected result** Restore available windows within current work areas without silently launching missing programs.
 - **Implementation** Record normalized bounds, display identity and show state. Match by application plus stable hints. Clamp positions after DPI changes and skip elevated windows.
 
-#### #40 Per-app volume mixer
+#### #40 Per-app volume mixer (implemented)
 
-- **Trigger** Expand the master volume row into active audio sessions.
-- **Surface** Show an application label, mute state and slider per session.
-- **Expected result** Adjust one stream without changing master output or a different process with the same name.
-- **Implementation** Enumerate Core Audio sessions on the current endpoint and subscribe to lifecycle changes only while open. Rebind after device switches and coalesce rapid writes.
+- **Trigger** Expand the master volume row into active audio sessions from Media.
+- **Surface** Show an application label, mute state, slider per session, and output device switcher.
+- **Expected result** Adjust one stream without changing master output or another process.
+- **Implementation** Core Audio enumerator, IPolicyConfig endpoint switching, and thread-isolated pycaw/comtypes worker child.
 
 #### #41 Lecture audio recorder
 

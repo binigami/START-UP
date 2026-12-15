@@ -23,13 +23,14 @@ class ShelfLayout:
         head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(4)
         self.title_label = _lab("Shelf · 0", 13, True)
-        self.title_label.setFixedWidth(76)
+        self.title_label.setFixedWidth(56)
         head.addWidget(self.title_label)
         self.tools = ToolPages(self)
         self.tools.badge(head)
         head.addStretch(1)
-        for name, mode in (("Grab Text", "ocr"), ("Pin Screen", "pin")):
-            button = _btn(name, symbol=mode, compact=True)
+        for name, mode, symbol in (("Grab Text", "ocr", "ocr"), ("Pin Screen", "pin", "pin"),
+                                   ("Eyedropper", "eyedrop", "eyedropper"), ("Markup Snip", "snip", "capture")):
+            button = _btn(name, symbol=symbol, compact=True)
             button.clicked.connect(lambda _, m=mode: self._publish("capture.select", m))
             head.addWidget(button)
         self.media_panel = None

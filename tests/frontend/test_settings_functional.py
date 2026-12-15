@@ -60,7 +60,7 @@ class FunctionalSettings(unittest.TestCase):
         s.set("appearance.open_size_percent", 110)
         w.drawer()
         qt.qWait(300)
-        self.assertEqual(w.width(), round(480*1.2*1.1))
+        self.assertEqual(w.width(), round(560*1.2*1.1))
         s.set("a11y.text_size", "Default")
         before = w.title_label.font().pixelSize()
         s.set("a11y.text_size", "Large")

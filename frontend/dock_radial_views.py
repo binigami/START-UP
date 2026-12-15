@@ -5,8 +5,8 @@ from PySide6.QtCore import Qt, QPoint
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QPlainTextEdit, QLabel, QApplication
 from frontend.themes import font
 
-TOOLS = ("Shelf","OCR","Pin","Clipboard","Media","Focus","Notes","Settings")
-SYMBOLS = ("folder","ocr","pin","clipboard","media","timer","note","gear")
+TOOLS = ("Shelf","OCR","Pin","Clipboard","Media","Focus","Notes","Settings","Eyedropper","Markup")
+SYMBOLS = ("folder","ocr","pin","clipboard","media","timer","note","gear","eyedropper","capture")
 LISTS = ("Clipboard","Shelf")
 
 
@@ -60,12 +60,14 @@ class RadialViews:
         self.stops.clear()
         if self.view=="Media":
             self.bus.publish("media.close",None)
+        if self.view=="Audio":
+            self.bus.publish("audio.close",None)
         self.art = self.art_key = None
         self.rows = []
         self.view = ""
 
     def open_view(self,name):
-        if name in ("Notes","OCR","Pin","Settings"):
+        if name in ("Notes","OCR","Pin","Settings","Eyedropper","Markup","Mixer","Output"):
             self.hide()
             if name=="Notes":
                 if not self.orb.note:
@@ -73,6 +75,12 @@ class RadialViews:
                 self.orb.note.popup(self.orb)
             elif name=="Settings":
                 self.bus.publish("settings.open",None)
+            elif name in ("Mixer","Output"):
+                self.show_mixer(name)
+            elif name=="Eyedropper":
+                self.bus.publish("capture.select","eyedrop")
+            elif name=="Markup":
+                self.bus.publish("capture.select","snip")
             else:
                 self.bus.publish("capture.select",name.lower())
             return
@@ -112,10 +120,24 @@ class RadialViews:
             status = self.focus.get("status")
             self.labels = ("15m","25m","45m","5m Break",
                            {"running":"Pause","paused":"Resume"}.get(status,"Start"),"Reset")
+        elif self.view=="Audio":
+            a = self.audio = self.bus.get_latest("audio.state") or {}
+            if getattr(self,"audio_page",0)==1:
+                devices = a.get("devices") or []
+                self.rows = devices
+                self.labels = tuple(d.get("name") or "Output" for d in devices) or ("No output",)
+            else:
+                sessions = a.get("sessions") or []
+                self.rows = sessions
+                master = a.get("master")
+                self.labels = tuple(
+                    "%s %d%%" % (s.get("name") or "App", s.get("volume") or 0) for s in sessions) + (
+                    "Master %s" % (("%d%%" % master) if master is not None else "n/a"),
+                    "Outputs","Back")
         elif self.view=="Media":
             from frontend.media_view import cover_image
             m = self.media = self.bus.get_latest("media.state") or {}
-            self.labels = ("Prev","Pause" if m.get("playing") else "Play","Next","Loop","Vol -","Vol +")
+            self.labels = ("Prev","Pause" if m.get("playing") else "Play","Next","Loop","Vol -","Vol +","Mixer","Output")
             if self.art is None or self.art_key!=m.get("art"):
                 self.art_key = m.get("art")
                 self.art = cover_image(self.art_key)
@@ -145,6 +167,9 @@ class RadialViews:
                 self.bus.publish("history.copy",item)
                 self.hide()
         elif self.view=="Media":
+            if i>=6:
+                self.open_view("Mixer" if i==6 else "Output")
+                return
             action = ("previous_track","play_pause","next_track","loop","volume","volume")[i]
             value = None
             if action=="volume":
@@ -157,6 +182,8 @@ class RadialViews:
             elif action=="loop":
                 value = not self.media.get("loop_enabled")
             self.bus.publish("media."+action,value)
+        elif self.view=="Audio":
+            self.activate_audio(i)
         elif self.view=="Focus":
             if i<4:
                 cmd = ("set_preset","break" if i==3 else "custom",(15,25,45,5)[i])
@@ -168,7 +195,50 @@ class RadialViews:
             self.orb.route(self.labels[i],self.paths)
             self.hide()
 
+    def show_mixer(self,mode="Mixer"):
+        self.release_view()
+        self.paths = ()
+        self.page = 0
+        self.audio_page = 1 if mode=="Output" else 0
+        self.view = "Audio"
+        self.labels = TOOLS
+        self.stops.append(self.bus.subscribe("audio.state",lambda _:self.updated.emit()))
+        self.bus.publish("audio.open",None)
+        self.refresh()
+        if not self.isVisible():
+            self.present(self.orb)
+
+    def activate_audio(self,i):
+        a = self.audio
+        if getattr(self,"audio_page",0)==1:
+            device = (a.get("devices") or [])[i] if i < len(a.get("devices") or []) else None
+            if device:
+                self.bus.publish("audio.set_device",device.get("id"))
+            self.audio_page = 0
+            self.refresh()
+            return
+        sessions = a.get("sessions") or []
+        if i < len(sessions):
+            # Clicking an app cycles its volume in 10% steps (wheel adjusts the master).
+            row = sessions[i]
+            current = row.get("volume") or 0
+            nxt = 100 if current>=100 else current+10
+            self.bus.publish("audio.set_volume",[row.get("pid"),nxt])
+        elif i==len(sessions):
+            self.bus.publish("audio.toggle_master_mute",None)
+        elif i==len(sessions)+1:
+            self.audio_page = 1
+            self.refresh()
+        else:
+            self.open_view("Media")
+
     def cycle(self,step):
+        if self.view=="Audio" and getattr(self,"audio_page",0)==0:
+            master = self.audio.get("master")
+            if master is not None:
+                delta = -5 if step>0 else 5
+                self.bus.publish("audio.set_master",max(0,min(100,master+delta)))
+            return
         if self.view in LISTS and self.pages>1:
             if self.orb.store.get("dock.scroll")=="Reversed":
                 step = -step

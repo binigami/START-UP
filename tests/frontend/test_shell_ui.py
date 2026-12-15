@@ -88,7 +88,7 @@ class FrontendChecks(unittest.TestCase):
                 self.assertGreater(pixels.pixelColor(pixels.width() // 2, pixels.height() // 2).alpha(), 200)
                 self.assertEqual(pixels.pixelColor(0, 0).alpha(), 0)
                 QTest.mouseClick(w, Qt.LeftButton, pos=w.rect().center())
-                settled("expanded", 480)
+                settled("expanded", 560)
                 from frontend.shelf_tile import formats_for
                 self.assertEqual(formats_for("x.PDF"), ["DOCX","PPTX","XLSX","JPG","PNG","TXT"])
                 self.assertIn("Merge PDF", formats_for("x.webp", True))
@@ -127,7 +127,7 @@ class FrontendChecks(unittest.TestCase):
                     try:
                         drop = QDropEvent(QPointF(pos), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
                         ui.app.sendEvent(w, drop)
-                        settled("expanded", 480)
+                        settled("expanded", 560)
                         import time
                         for _ in range(150):
                             time.sleep(.02)
