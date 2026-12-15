@@ -62,7 +62,7 @@ class Database:
             return [ContextItem(*row) for row in rows]
 
     def history_limit(self):
-        return self.settings.get("history.limit") if hasattr(self, "settings") else 100
+        return self.settings.get("tools.clipboard_limit") if hasattr(self, "settings") else 100
 
     def clipboard_items(self):
         with self.lock:

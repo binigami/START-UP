@@ -16,7 +16,11 @@ from frontend.themes import BORDER, GLASS
 from frontend.island_preferences import IslandPreferences
 
 
-class EdgeWindow(IslandPreferences, Previews, Studio, MergePicker, DropTarget, QWidget):
+from frontend.island_runtime import IslandInput, IslandRuntime
+from frontend.island_screens import Screens
+
+
+class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, DropTarget, QWidget):
     preferences = Signal(object)
     card_received = Signal(object)
     toggle_requested = Signal()
@@ -33,6 +37,12 @@ class EdgeWindow(IslandPreferences, Previews, Studio, MergePicker, DropTarget, Q
         self.bus, self.is_fullscreen = bus, is_fullscreen
         self.settings = settings
         self.notch = self.reduced = self.slim = False
+        self.sensor = self.hovering = self.high_contrast = False
+        self.text_scale = 1.
+        self.on_ac = None
+        self.media_snapshot = {}
+        self.hover_timer = QTimer(self, singleShot=True)
+        self.hover_timer.timeout.connect(self.hover_open)
         self.last_tab = "Shelf"
         self.offset = offset if offset in (0, 2, 4) else 2
         self.machine = StateMachine(self)
@@ -59,7 +69,6 @@ class EdgeWindow(IslandPreferences, Previews, Studio, MergePicker, DropTarget, Q
         self.fill.finished.connect(self.finish_preview)
         self.fade.finished.connect(self.finish_fade)
         self.screen_ref = None
-        QGuiApplication.instance().primaryScreenChanged.connect(self.screen_changed)
         self.screen_changed(QGuiApplication.primaryScreen())
         self.init_studio()
         self.init_merge()
@@ -76,6 +85,8 @@ class EdgeWindow(IslandPreferences, Previews, Studio, MergePicker, DropTarget, Q
         self.poll.timeout.connect(self.check_visibility)
         self.poll.start()
         if settings:
+            self.screens = Screens(self)
+            self.runtime = IslandRuntime(self)
             self.preferences.connect(self.apply_preferences)
             self.tools.stops.append(bus.subscribe("settings.changed", self.preferences.emit))
             self.apply_preferences()
@@ -113,6 +124,10 @@ class EdgeWindow(IslandPreferences, Previews, Studio, MergePicker, DropTarget, Q
     pulse = Property(float, lambda self: self._pulse, set_pulse)
 
     def enterEvent(self, event):
+        self.hovering = True
+        if self.machine.active[0] == "rest":
+            self.set_delay()
+            self.hover_timer.start()
         self.update_strip()
         if self.machine.active[0] == "rest" and not self.reduced:
             self.breath.stop()
@@ -140,6 +155,7 @@ class EdgeWindow(IslandPreferences, Previews, Studio, MergePicker, DropTarget, Q
             self.reposition()
 
     def transition(self, state, card):
+        self.hover_timer.stop()
         self.tools.hide()
         if self.media_panel:
             self.media_panel.hide()
@@ -158,6 +174,7 @@ class EdgeWindow(IslandPreferences, Previews, Studio, MergePicker, DropTarget, Q
             self._sync_mode(card)
         else:
             self._hide_studio(card)
+        self.runtime.sync_slider(card)
         self.highlight = -1
         self.demo = None
         self.fill.stop()
@@ -226,11 +243,11 @@ class EdgeWindow(IslandPreferences, Previews, Studio, MergePicker, DropTarget, Q
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setBrush(GLASS)
-        p.setPen(QPen(BORDER, 1))
+        p.setPen(QPen(Qt.white if self.high_contrast else BORDER, 1))
         p.drawPath(self.path)
         p.setClipPath(self.path)
         p.setOpacity(self._ink)
-        if self.slim:
+        if self.sensor:
             p.end()
             return
         if self.machine.active[0] in ("expanded", "drop_action"):
@@ -239,6 +256,8 @@ class EdgeWindow(IslandPreferences, Previews, Studio, MergePicker, DropTarget, Q
                 from frontend.progress_card import draw_job
                 draw_job(p, self.rect(), card)
         else:
+            if self.machine.active[0] == "rest":
+                p.scale(self.width()/196, self.height()/30)
             card_renderer.draw(p, self)
         p.end()
 
@@ -260,6 +279,9 @@ class EdgeWindow(IslandPreferences, Previews, Studio, MergePicker, DropTarget, Q
         self.highlight_at(event.position().toPoint())
 
     def leaveEvent(self, event):
+        self.hover_timer.stop()
+        self.hovering = False
+        self.update_strip()
         self.highlight = -1
         self.update()
 
@@ -269,7 +291,7 @@ class EdgeWindow(IslandPreferences, Previews, Studio, MergePicker, DropTarget, Q
         state, card = self.machine.active
         if state == "rest":
             for rect, mode in card_renderer.quick_actions():
-                if rect.contains(event.position().toPoint()):
+                if rect.contains(round(event.position().x()*196/self.width()), round(event.position().y()*30/self.height())):
                     self.bus.publish("capture.select", mode)
                     return
             self.open_default()

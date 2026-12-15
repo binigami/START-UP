@@ -41,20 +41,28 @@ def create(stack, cls, iid):
 
 def audio(action, value):
     with ExitStack() as stack:
-        enum = create(stack, "BCDE0395-E52F-467C-8E3D-C4579291692E",
-                      "A95664D2-9614-4F35-A746-DE8DB63617E6")
-        device, volume = pointer(stack), pointer(stack)
-        call(enum, 4, I(0), I(1), ref(device))
-        call(device, 3, guid("5CDF2C82-841E-4546-9722-0CF74078229A"), I(23), None, ref(volume))
-        scalar, muted = F(), I()
-        if action == "volume":
-            call(volume, 7, F(value/100), None)
-        elif action == "mute":
-            call(volume, 15, ref(muted))
-            call(volume, 14, I(not muted.value), None)
-        call(volume, 9, ref(scalar))
+        return endpoint_value(open_endpoint(stack), action, value)
+
+
+def open_endpoint(stack):
+    enum = create(stack, "BCDE0395-E52F-467C-8E3D-C4579291692E",
+                  "A95664D2-9614-4F35-A746-DE8DB63617E6")
+    device, volume = pointer(stack), pointer(stack)
+    call(enum, 4, I(0), I(1), ref(device))
+    call(device, 3, guid("5CDF2C82-841E-4546-9722-0CF74078229A"), I(23), None, ref(volume))
+    return volume
+
+
+def endpoint_value(volume, action, value):
+    scalar, muted = F(), I()
+    if action == "volume":
+        call(volume, 7, F(value/100), None)
+    elif action == "mute":
         call(volume, 15, ref(muted))
-        return round(100*scalar.value), bool(muted.value)
+        call(volume, 14, I(not muted.value), None)
+    call(volume, 9, ref(scalar))
+    call(volume, 15, ref(muted))
+    return round(100*scalar.value), bool(muted.value)
 
 
 class Variant(c.Structure):

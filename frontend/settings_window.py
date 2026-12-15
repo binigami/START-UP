@@ -5,7 +5,8 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLineEdit,
                                QScrollArea, QPushButton, QFrame, QMessageBox)
 from frontend.shelf_widgets import _lab, _btn
 from frontend.themes import font, CYAN, MUTED
-from frontend.settings_widgets import SettingRow, IslandPreview
+from frontend.settings_widgets import SettingRow
+from frontend.settings_preview import IslandPreview
 
 
 STYLE = """
@@ -37,7 +38,7 @@ class SettingsWindow(QWidget):
         self.setWindowTitle("First Startup  ·  Settings")
         self.setObjectName("preferences")
         self.setStyleSheet(STYLE)
-        self.resize(780, 540)
+        self.resize(800, 560)
         self.setMinimumSize(780, 490)
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -115,6 +116,7 @@ class SettingsWindow(QWidget):
         self.changed.connect(self.update_row)
         self.stop = store.bus.subscribe("settings.changed", self.changed.emit)
         self.select("General")
+        self.refresh_style()
 
     def select(self, category):
         self.category = category
@@ -124,7 +126,7 @@ class SettingsWindow(QWidget):
     def filter(self, text):
         query = text.strip().casefold()
         self.heading.setText("Search results" if query else self.category)
-        self.preview.setVisible(not query and self.category == "Appearance & Island")
+        self.preview.setVisible(not query and self.category in ("Appearance", "Accessibility", "Island"))
         for category, button in self.nav.items():
             button.setChecked(not query and category == self.category)
         matches = 0
@@ -154,8 +156,18 @@ class SettingsWindow(QWidget):
     def update_row(self, event):
         if event["key"] in self.rows:
             self.rows[event["key"]].update_value(event["value"])
-        if event["key"].startswith("island."):
-            self.preview.update()
+        if event["key"].startswith(("island.", "a11y.", "appearance.")):
+            self.refresh_style()
+
+    def refresh_style(self):
+        from frontend.accessibility import typography
+        from backend.core.win_accessibility import preferences
+        scale, contrast, _ = preferences(self.store)
+        self.rows["appearance.distance_from_top"].widget.setEnabled(self.store.get("appearance.shape") == "Island")
+        self.setStyleSheet(STYLE.replace("#252F3B", "#BFD7EA").replace("#B7C7DB", "#FFFFFF")
+                           if contrast else STYLE)
+        typography(self, scale, contrast)
+        self.preview.update()
 
     def confirm_reset(self):
         if QMessageBox.question(self, "Reset settings", "Restore all defaults? Notes and files stay intact."

@@ -60,11 +60,11 @@ class FrontendChecks(unittest.TestCase):
         from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
         from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent
         from PySide6.QtTest import QTest
-        from backend.service import BackendService
+        from tests.frontend.test_settings_functional import isolated_service
         from backend.core.models import CardAction, SurfaceCard
         from frontend.app import FrontendApp
 
-        with BackendService() as service:
+        with isolated_service() as service:
             ui = FrontendApp(service)
             w = ui.window
 
@@ -174,11 +174,11 @@ class FrontendChecks(unittest.TestCase):
         from PySide6.QtCore import QObject, QPoint, Qt
         from PySide6.QtTest import QTest
         from backend.core.models import ContextItem
-        from backend.service import BackendService
+        from tests.frontend.test_settings_functional import isolated_service
         from frontend.app import FrontendApp
         from frontend.shelf_tile import Studio  # noqa: F401  (methods are used through the window)
 
-        with BackendService() as service:
+        with isolated_service() as service:
             ui = FrontendApp(service)
             w = ui.window
 
@@ -199,7 +199,7 @@ class FrontendChecks(unittest.TestCase):
                 w.machine.navigate("expanded")
                 self._settle(w, QTest)
                 self.assertEqual(w.header.height(), 38)
-                self.assertEqual(w.y(), 2)
+                self.assertEqual(w.y(), 5)
                 self.assertFalse(w.collapse_btn.icon().isNull())
                 bar = w.strip_scroll.horizontalScrollBar()
                 self.assertGreater(bar.maximum(), 0)

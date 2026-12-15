@@ -16,34 +16,68 @@ def desktop_schema():
                           options=options, **extra))
 
     category, group = "General", "Desktop"
-    add("general.startup", "Launch at startup", "Start the island when you sign in.", False)
-    add("general.slim", "Slim strip", "Shrink the resting pill over maximized windows.", False)
-    add("general.open", "Default open view", "Choose what opens when you click the pill.",
-        "Shelf", "select", ("Last tab", "Shelf", "Media", "Focus"))
-    category, group = "Appearance & Island", "Placement"
-    add("island.shape", "Pill shape", "Round both ends or attach a flat top.", "Island",
+    add("general.launch_at_startup", "Launch at startup", "Start the island when you sign in.", False)
+    add("general.slim_under_maximized", "Slim strip", "Use a 26 px pill over maximized windows.", True)
+    add("general.default_open_tab", "Default open view", "Choose what opens when you click the pill.",
+        "Last tab", "select", ("Last tab", "Shelf", "Media", "Focus"))
+    category, group = "Accessibility", "Reading & movement"
+    system = "Same as Windows"
+    add("a11y.text_size", "Text size", "Adjust island and settings typography.", system,
+        "select", (system, "Default", "Large", "Extra large"))
+    add("a11y.higher_contrast", "Higher contrast", "Brighten secondary text and borders.", system,
+        "select", (system, "Off", "On"))
+    add("a11y.reduce_motion", "Reduce motion", "Stop pulses and opening transitions.", system,
+        "select", (system, "Off", "On"))
+    add("a11y.keep_notices_longer", "Keep notices longer", "Double the time to read alerts.", False)
+    category, group = "Appearance", "Form & content"
+    add("appearance.shape", "Pill shape", "Float or dock to the bezel.", "Island",
         "segmented", ("Island", "Notch"))
-    add("island.position", "Horizontal position", "Anchor on the primary screen.", "Center",
-        "segmented", ("Left", "Center", "Right"))
-    add("island.offset", "Distance from top", "Leave space above the island.", 2,
+    add("appearance.distance_from_top", "Distance from top", "Space above a floating island.", 5,
         "slider", min=0, max=24, unit=" px")
-    add("island.motion", "Animation motion", "Reduce movement when changing views.", "Fluid",
-        "segmented", ("Fluid", "Reduced"))
+    add("appearance.resting_content", "Resting content", "Choose what shows at rest.",
+        "Clock & status", "select", ("Clock & status", "Media & status", "Minimal dot", "Nothing"))
+    add("appearance.size_percent", "Island size", "Scale the entire island.", 100,
+        "slider", min=80, max=130, unit="%")
+    add("appearance.open_size_percent", "Open size", "Further scale expanded pages.", 100,
+        "slider", min=85, max=130, unit="%")
+    group = "Playback"
+    add("appearance.motion_mode", "Motion mode", "Balanced saves frames on battery.", "Balanced",
+        "segmented", ("Fluid", "Balanced", "Battery saver"))
+    add("appearance.visualizer_style", "Visualizer", "Style the playback meter.", "Bars",
+        "segmented", ("Pixels", "Bars"))
+    category, group = "Island", "Placement"
+    add("island.position", "Position", "Align the island.", "Center",
+        "segmented", ("Left", "Center", "Right"))
+    add("island.edge_margin", "Edge margin", "Inset from the left or right edge.", 24,
+        "slider", min=0, max=64, unit=" px")
+    add("island.monitor", "Monitor", "Choose where to show the island.", "Main display",
+        "select", ("Main display", "Every screen"))
+    group = "Interaction"
+    add("island.hidden_until_hover", "Hide until hover", "Keep a 2 px sensor at the top.", False)
+    add("island.open_delay_ms", "Open delay", "Extra grace applies over browsers.", 85,
+        "slider", min=0, max=400, unit=" ms")
+    add("island.reverse_scroll", "Reverse scroll", "Invert lists, tabs and volume.", False)
+    add("island.animation_speed", "Animation speed", "Adjust transitions.", "Normal",
+        "segmented", ("Relaxed", "Normal", "Quick"))
+    group = "Live notices"
+    add("island.hud_volume", "Volume", "Show changes to volume and mute.", True)
+    add("island.hud_brightness", "Brightness", "Show supported display adjustments.", True)
+    add("island.hud_battery", "Battery", "Show charging and low power alerts.", True)
     category, group = "Tools", "Focus Timer"
-    add("focus.ring_enabled", "Ring", "Play a sound at the end of each phase.", True)
-    add("focus.ringtone", "Ringtone", "Use the bell or a local WAV file.", "", "file_picker")
+    add("tools.timer_ring", "Ring", "Play a sound at the end of each phase.", True)
+    add("tools.timer_ringtone", "Ringtone", "Use the bell or a local WAV file.", "builtin", "file_picker")
     group = "File Shelf"
-    add("shelf.target", "Compression target", "Initial size for each selected file.", "2 MB",
-        "select", ("500 KB", "1 MB", "2 MB"))
-    add("shelf.copy", "Copy output", "Put finished files on the clipboard.", True)
+    add("tools.shelf_preset_kb", "Compression target", "Initial size for each selected file.", "2 MB",
+        "segmented", ("500 KB", "1 MB", "2 MB"))
+    add("tools.shelf_auto_copy", "Copy output", "Put finished files on the clipboard.", True)
     group = "OCR & Pins"
-    add("ocr.copy", "Copy recognized text", "Copy screen text after recognition.", True)
-    add("tools.pin_opacity", "Pin opacity", "Starting opacity of new reference pins.", 100,
+    add("tools.ocr_auto_copy", "Copy recognized text", "Copy screen text after recognition.", True)
+    add("tools.pin_default_opacity", "Pin opacity", "Starting opacity of new reference pins.", 95,
         "slider", min=35, max=100, unit="%")
     group = "Clipboard & Notes"
-    add("history.limit", "History limit", "Keep this many recent clipboard items.", 100,
+    add("tools.clipboard_limit", "History limit", "Keep this many recent clipboard items.", 50,
         "segmented", (50, 100))
-    add("history.filter", "Filter sensitive tokens", "Exclude likely secrets from history.", True)
+    add("tools.clipboard_filter_sensitive", "Filter sensitive tokens", "Exclude likely secrets from history.", True)
     category, group = "Keys", "Global shortcuts"
     for shortcut, title in KEYS.items():
         add("keys." + shortcut, title, "System-wide shortcut", shortcut, "hotkey_info")

@@ -87,7 +87,7 @@ class FrontendApp(QObject):
         if mode == "pin":
             from frontend.pinned_card import PinnedCard
             pin = PinnedCard(image)
-            pin.setWindowOpacity(max(90/255, self.service.settings.get("tools.pin_opacity") / 100))
+            pin.setWindowOpacity(max(90/255, self.service.settings.get("tools.pin_default_opacity") / 100))
             self.pins.append(pin)
             pin.destroyed.connect(lambda: self.pins.remove(pin))
             pin.show()
@@ -140,6 +140,8 @@ class FrontendApp(QObject):
         self.stop_settings()
         if self.settings_window is not None:
             self.settings_window.close()
+        self.window.screens.close()
+        self.window.runtime.close()
         self.window.tools.close()
         if self.window.media_panel:
             self.window.media_panel.detach()

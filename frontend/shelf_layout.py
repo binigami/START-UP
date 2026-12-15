@@ -180,6 +180,8 @@ class ShelfLayout:
             self.media_panel = MediaView(self)
             self.root_layout.addWidget(self.media_panel)
         self.media_panel.show()
+        self.frame_rate()
+        self.scale_controls()
         self.last_tab = "Media"
 
     def close_media(self):
@@ -196,6 +198,7 @@ class ShelfLayout:
             self.root_layout.addWidget(self.history_panel)
         self.history_panel.refresh()
         self.history_panel.show()
+        self.scale_controls()
         self.last_tab = "Clipboard"
 
     def close_history(self):

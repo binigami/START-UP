@@ -78,7 +78,14 @@ def drive(folder):
     assert station and u.SetProcessWindowStation(wintypes.HANDLE(station))
     pdf = folder / f"{folder.name}.pdf"
     images = sorted(folder.glob("*.webp"))
-    with BackendService() as service:
+    from backend.core.settings_store import SettingsStore
+    service = BackendService()
+    service.settings.close()
+    service.settings = service.db.settings = service.config.settings = SettingsStore(
+        service.bus, folder / "transform.db")
+    with service:
+        service.settings.set("tools.shelf_auto_copy", False)
+        sequence = u.GetClipboardSequenceNumber()
         done = Event()
         clipboard_changed = Event()
         service.bus.subscribe("clipboard.changed", lambda item: clipboard_changed.set())
@@ -99,6 +106,9 @@ def drive(folder):
         assert pdf.stat().st_size > 4_000_000
         slider = job("file.compress", dict(input_path=str(pdf), quality_percent=30), COMPRESSED_DIR)
         assert slider.stat().st_size <= pdf.stat().st_size * .30
+        assert service.bus.get_latest("shell.card").title == "File saved"
+        assert sequence == u.GetClipboardSequenceNumber()
+        service.settings.set("tools.shelf_auto_copy", True)
         print("Slider bytes", slider.stat().st_size)
         for fmt in ("docx", "pptx", "xlsx", "txt", "png", "jpg", "ico", "webp", "pdf", "bmp"):
             source = images[0] if fmt in ("ico", "webp", "pdf", "bmp") else pdf

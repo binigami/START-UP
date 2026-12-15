@@ -87,7 +87,7 @@ def sensor(ui):
     user.SetForegroundWindow(wt.HWND(int(back.winId())))
     w.raise_()
     settle(.4)
-    assert w.y() == 2 and w.isVisible()
+    assert w.y() == 5 and w.isVisible()
     click(back, back.mapFromGlobal(w.mapToGlobal(QPoint(1, 1))))
     assert hits
     click(w, QPoint(w.width()//2, 2))
@@ -152,7 +152,7 @@ def sensor(ui):
     settle(.4)
     print("Alt+M opened and dismissed Media")
     back.close()
-    print("Corner click-through, y=2 click, collapse and visibility shortcut passed")
+    print("Corner click-through, top-edge click, collapse and visibility shortcut passed")
 
 
 def captures(ui):

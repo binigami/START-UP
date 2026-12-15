@@ -44,7 +44,7 @@ class CaptureOCR(BaseModule):
             text = json.loads(proc.stdout)
             if not text:
                 raise ValueError("No text found. Try a larger selection.")
-            auto = not self.settings or self.settings.get("ocr.copy")
+            auto = not self.settings or self.settings.get("tools.ocr_auto_copy")
             copied = auto and clipboard.copy_text(text)
             self.db.record_context_item(ContextItem("text", text, source="ocr"))
             count = len(text.splitlines())

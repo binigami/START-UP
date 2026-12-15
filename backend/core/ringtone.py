@@ -39,7 +39,7 @@ def bell():
 
 def play(custom=""):
     import winsound
-    for value in ([custom, ""] if custom else [""]):
+    for value in ([custom, ""] if custom and custom != "builtin" else [""]):
         try:
             path = validate_wav(value) if value else bell()
             winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)

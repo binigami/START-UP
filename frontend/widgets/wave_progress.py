@@ -113,7 +113,7 @@ class WaveProgress(QWidget):
             path = QPainterPath(QPointF(6, y))
             phase = time.monotonic()*3
             for x in range(2, math.ceil(stop), 2):
-                amp = min(3.5, x/2, (stop-x)/2) if self.playing else 0
+                amp = min(3.5, x/2, (stop-x)/2) if self.playing and not getattr(self, 'reduced', False) else 0
                 path.lineTo(6+x, y+amp*math.sin(x*.28-phase))
             path.lineTo(6+stop, y)
             p.setPen(QPen(CYAN, 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))

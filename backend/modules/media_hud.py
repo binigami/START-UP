@@ -17,7 +17,7 @@ def empty():
 
 
 class MediaHUD(BaseModule):
-    commands = ("open", "close", "select", "volume", "brightness", "mute",
+    commands = ("ambient", "open", "close", "select", "volume", "brightness", "mute",
                 "play_pause", "previous_track", "next_track", "seek", "shuffle", "repeat", "refresh")
 
     def __init__(self):
@@ -28,6 +28,7 @@ class MediaHUD(BaseModule):
         self.threads = set()
         self.closed = False
         self.launch = RLock()
+        self.ambient = self.page = False
 
     def capabilities(self):
         return ModuleCapabilities("media_hud", tuple("media."+key for key in self.commands))
@@ -41,8 +42,17 @@ class MediaHUD(BaseModule):
 
     def on_event(self, topic, payload):
         action = topic.split(".")[1]
-        if action == "close":
-            self.stop()
+        if action in ("ambient", "open", "close"):
+            if action == "ambient":
+                self.ambient = bool(payload)
+            else:
+                self.page = action == "open"
+            if not (self.page or self.ambient):
+                self.stop()
+            elif self.channel is None:
+                self.send("open")
+            elif action == "open":
+                self.send("refresh")
         elif action in ("volume", "brightness"):
             self.send(action, clamp(payload))
         else:

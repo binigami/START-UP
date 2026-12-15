@@ -43,7 +43,7 @@ class ShelfMemory(BaseModule):
             self.sequence = sequence
             if self.last == data:
                 return
-            protect = not self.settings or self.settings.get("history.filter")
+            protect = not self.settings or self.settings.get("tools.clipboard_filter_sensitive")
             if not data[1] or any(not clipboard.eligible(text, protect) for text in data[1]):
                 self.last = None
                 return

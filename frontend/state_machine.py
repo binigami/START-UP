@@ -13,6 +13,7 @@ class StateMachine(QObject):
 
     def __init__(self, parent):
         super().__init__(parent)
+        self.notice_factor = 1
         self.pending = []
         self.job = None
         self.sequence = count()
@@ -39,11 +40,14 @@ class StateMachine(QObject):
             return
         if card.ttl_ms <= 0:
             return
+        if card.status in ("volume", "brightness", "battery"):
+            self.pending = [entry for entry in self.pending if entry[3].status != card.status]
+            heapq.heapify(self.pending)
         if card.priority in (6, 7):
             self.pending = [entry for entry in self.pending if entry[3].priority not in (6, 7)]
             heapq.heapify(self.pending)
         heapq.heappush(self.pending, (-card.priority, next(self.sequence),
-                                      monotonic() + card.ttl_ms / 1000, card))
+                                      monotonic() + card.ttl_ms * self.notice_factor / 1000, card))
         self.refresh()
 
     def preview(self, card):

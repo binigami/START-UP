@@ -24,30 +24,61 @@ def outline(bounds, notch):
 
 class IslandPreferences:
     def apply_preferences(self, change=None):
-        if change and change["key"] == "shelf.target":
+        if change and change["key"] == "tools.shelf_preset_kb":
             if self.shelf_view == "compress":
                 self._set_preset(change["value"])
             return
-        if change and not change["key"].startswith(("general.", "island.")):
+        if change and not change["key"].startswith(("general.", "island.", "a11y.", "appearance.")):
             return
-        self.offset = self.settings.get("island.offset")
-        self.notch = self.settings.get("island.shape") == "Notch"
-        self.reduced = self.settings.get("island.motion") == "Reduced"
+        from backend.core.win_accessibility import preferences
+        get = self.settings.get
+        ambient = get("appearance.resting_content") == "Media & status"
+        if ambient != getattr(self, "ambient", False):
+            self.bus.publish("media.ambient", ambient)
+        self.ambient = ambient
+        self.notch = get("appearance.shape") == "Notch"
+        self.offset = 0 if self.notch else get("appearance.distance_from_top")
+        self.text_scale, self.high_contrast, self.reduced = preferences(self.settings)
+        self.machine.notice_factor = 2 if get("a11y.keep_notices_longer") else 1
+        duration = {"Relaxed":340, "Normal":220, "Quick":145}[get("island.animation_speed")]
+        for anim in (self.motion, self.ink, self.fade):
+            anim.setDuration(duration)
         if self.reduced:
             self.breath.stop()
             self.pulse = 0.
+        self.frame_rate()
+        self.set_delay()
+        if change and change["key"] == "island.monitor":
+            self.screens.refresh()
         self.update_strip()
         self.reposition()
+        self.scale_controls()
         self.path = outline(self.rect(), self.notch)
         self.update()
 
+    def set_delay(self):
+        from backend.core.window_context import foreground_window, maximized
+        name = foreground_window()[1].lower() if maximized() else ""
+        grace = 120 if any(k in name for k in ("edge", "chrome", "firefox", "brave")) else 0
+        self.hover_timer.setInterval(self.settings.get("island.open_delay_ms") + grace)
+
+    def scale_controls(self):
+        from frontend.accessibility import typography
+        typography(self, self.text_scale, self.high_contrast, self.zoom("expanded"))
+
+    def zoom(self, state):
+        if not self.settings:
+            return 1.
+        size = self.settings.get("appearance.size_percent") / 100
+        return size if state == "rest" else size * self.settings.get("appearance.open_size_percent") / 100
+
     def update_strip(self):
-        slim = False
-        if self.settings and self.settings.get("general.slim") and self.machine.active[0] == "rest":
-            from backend.core.window_context import maximized
-            slim = maximized() and not self.underMouse()
-        if slim != self.slim:
-            self.slim = slim
+        from backend.core.window_context import maximized
+        resting = self.machine.active[0] == "rest" and not self.hovering
+        hidden = resting and self.settings.get("island.hidden_until_hover") and not self.tools.countdown
+        slim = resting and self.settings.get("general.slim_under_maximized") and maximized()
+        if (slim, hidden) != (self.slim, self.sensor):
+            self.slim, self.sensor = slim, hidden
             self.reposition()
 
     def reposition(self, *_):
@@ -56,25 +87,37 @@ class IslandPreferences:
         self.setFixedSize(rect.size())
         self.setGeometry(rect)
 
-    def target(self, state):
-        screen = self.screen_ref.geometry()
-        width, height = SIZES[state]
-        if state == "rest" and self.slim:
-            height = 8
-        side = self.settings.get("island.position") if self.settings else "Center"
+    def target(self, state, display=None):
+        screen = (display or self.screen_ref).geometry()
+        width, height = [round(v*self.zoom(state)) for v in SIZES[state]]
+        if state == "rest":
+            height = 2 if self.sensor else 26 if self.slim else height
+        side = self.settings.get("island.position")
         if state == "peek" and self.machine.active[1].status == "focus":
             side = "Center"
-        x = {"Left": 12, "Center": (screen.width()-width)//2, "Right": screen.width()-width-12}[side]
-        return QRect(screen.x()+x, screen.y()+self.offset, width, height)
+        margin = self.settings.get("island.edge_margin")
+        x = {"Left":margin, "Center":(screen.width()-width)//2, "Right":screen.width()-width-margin}[side]
+        # Keep the revealed sensor under the pointer until the hover timer fires.
+        edge = self.settings.get("island.hidden_until_hover") and not self.tools.countdown
+        y = 0 if edge and state == "rest" else self.offset
+        return QRect(screen.x()+x, screen.y()+y, width, height)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.path = outline(self.rect(), self.notch)
 
     def open_default(self):
-        view = self.settings.get("general.open") if self.settings else "Shelf"
+        view = self.settings.get("general.default_open_tab") if self.settings else "Shelf"
         if view == "Last tab":
             view = self.last_tab
+        self.switch_tab(view)
+
+    def switch_tab(self, view):
+        if self.machine.active[0] == "expanded":
+            self.tools.back()
+            for panel in (self.history_panel, self.media_panel):
+                if panel:
+                    panel.hide()
         if view == "Media":
             self.toggle_media()
         elif view in ("Focus", "Notes"):

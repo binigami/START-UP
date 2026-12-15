@@ -27,16 +27,16 @@ class FocusTimer(BaseModule):
         self.lock = RLock()
         self.timer = None
         self.settings = getattr(config, "settings", None)
-        self.ring_enabled = self.settings.get("focus.ring_enabled") if self.settings else True
-        self.ringtone = self.settings.get("focus.ringtone") if self.settings else ""
+        self.ring_enabled = self.settings.get("tools.timer_ring") if self.settings else True
+        self.ringtone = self.settings.get("tools.timer_ringtone") if self.settings else ""
         self.focus_seconds = 0
         self.focus_minutes = 25
         self.set_preset("focus")
 
     def on_event(self, topic, command):
         if topic == "settings.changed":
-            if isinstance(command, dict) and command.get("key") in ("focus.ring_enabled", "focus.ringtone"):
-                setattr(self, command["key"].split(".")[1], command["value"])
+            if isinstance(command, dict) and command.get("key") in ("tools.timer_ring", "tools.timer_ringtone"):
+                setattr(self, "ringtone" if command["key"] == "tools.timer_ringtone" else "ring_enabled", command["value"])
                 self._emit()
             return
         if not isinstance(command, (tuple, list)) or not command or not isinstance(command[0], str):
@@ -50,7 +50,7 @@ class FocusTimer(BaseModule):
             self.set_preset(*args[:3])
         elif action == "ring" and args and type(args[0]) is bool:
             if self.settings:
-                self.settings.set("focus.ring_enabled", args[0])
+                self.settings.set("tools.timer_ring", args[0])
             else:
                 self.ring_enabled = args[0]
                 self._emit()

@@ -23,6 +23,7 @@ def run_probe():
         bus = ContextBus()
         ready = Event()
         bus.subscribe("shell.card", lambda card: ready.set())
+        original = crop.read_bytes()
         plugin = CaptureOCR()
         plugin.on_load(bus, db, None)
         plugin.on_event("capture.ocr", str(crop))
@@ -36,6 +37,22 @@ def run_probe():
         assert db.query_recent_context()[0].text == text
         plugin.on_event("capture.hold", card)
         assert db.recent_shelf()[0].text == text
+        from backend.core.settings_store import SettingsStore
+        from types import SimpleNamespace
+        store = SettingsStore(bus, Path(folder)/"ocr.db")
+        try:
+            store.set("tools.ocr_auto_copy", False)
+            assert clipboard.copy_text("Keep me")
+            with crop.open("xb") as out:
+                out.write(original)
+            plugin.on_load(bus, db, SimpleNamespace(settings=store))
+            plugin.on_event("capture.ocr", str(crop))
+            plugin.on_unload()
+            assert bus.get_latest("shell.card").title.startswith("Recognized")
+            assert clipboard.read()[1][0] == "Keep me"
+            assert not crop.exists()
+        finally:
+            store.close()
         print(text)
 
 

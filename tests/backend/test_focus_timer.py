@@ -58,9 +58,9 @@ class FocusTests(unittest.TestCase):
             stop = bus.subscribe("settings.changed", lambda e: timer.on_event("settings.changed", e))
             try:
                 self.assertTrue(timer.ring_enabled)
-                store.set("focus.ring_enabled", False)
+                store.set("tools.timer_ring", False)
                 self.assertFalse(timer.ring_enabled)
-                store.set("focus.ringtone", str(sound))
+                store.set("tools.timer_ringtone", str(sound))
                 self.assertEqual(str(sound), timer.ringtone)
                 self.assertEqual(play(timer.ringtone), sound)
                 for m, s, expected in [(0, 0, 5), (0, 6, 6), (1, 5, 65), (180, 59, 10800)]:

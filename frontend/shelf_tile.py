@@ -64,7 +64,7 @@ class Studio(ShelfLayout):
     def show_view(self, view):
         self.shelf_view = view
         if view == "compress":
-            self._set_preset(self.settings.get("shelf.target") if self.settings else "2 MB")
+            self._set_preset(self.settings.get("tools.shelf_preset_kb") if self.settings else "2 MB")
         elif view == "convert":
             self._refresh_convert()
         self._apply_view()

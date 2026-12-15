@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QComboBox, QPu
                                QButtonGroup, QFileDialog, QSlider, QFrame)
 from frontend.shelf_widgets import _lab, _btn
 from frontend.themes import CYAN, MUTED, SLIDER, font
-from frontend.island_preferences import outline
+
 
 
 def row(parent=None):
@@ -74,7 +74,7 @@ class SettingRow(QFrame):
         elif kind == "select":
             widget = QComboBox()
             widget.setFont(font(12, True))
-            widget.setFixedSize(132, 30)
+            widget.setFixedSize(166, 30)
             for opt in item["options"]:
                 widget.addItem(str(opt), opt)
             widget.activated.connect(lambda i: self.commit(widget.itemData(i)))
@@ -122,6 +122,7 @@ class SettingRow(QFrame):
                 widget.setValue(value)
                 self.readout.setText(str(value) + self.item.get("unit", ""))
             elif kind == "file_picker":
+                value = "" if value == "builtin" else value
                 widget.setToolTip(value or "Choose a WAV file")
                 widget.setText(widget.fontMetrics().elidedText(
                     Path(value).name if value else "Built-in Bell", Qt.ElideMiddle, 87))
@@ -133,6 +134,12 @@ class SettingRow(QFrame):
                     if state is False:
                         widget.setStyleSheet("color:#FB7185")
                 else:
+                    if self.item["key"] == "about.path":
+                        from backend.core.paths import ROOT_DIR, ensure_safe_write_path
+                        import os
+                        path = ensure_safe_write_path(ROOT_DIR)
+                        ok = self.owner.store.path.is_file() and os.access(path, os.W_OK)
+                        value = f"{path} · " + ("Ready" if ok else "Check storage")
                     widget.setText(str(value))
 
     def browse(self):
@@ -145,52 +152,3 @@ class SettingRow(QFrame):
     def preview(self):
         from backend.core.ringtone import play
         play(self.owner.store.get(self.item["key"]))
-
-
-class IslandPreview(QFrame):
-    def __init__(self, store):
-        super().__init__()
-        self.store = store
-        self.opened = False
-        self.setObjectName("row")
-        self.setFixedHeight(156)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 10, 14, 10)
-        layout.addStretch()
-        bottom = row()
-        bottom.addWidget(_lab("Live preview", 12, True, MUTED), 1)
-        toggle = Segments(("Resting", "Open"), self.mode)
-        toggle.buttons["Resting"].setChecked(True)
-        bottom.addWidget(toggle)
-        layout.addLayout(bottom)
-
-    def mode(self, mode):
-        self.opened = mode == "Open"
-        self.update()
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#223649"))
-        p.drawRoundedRect(QRectF(14, 12, self.width()-28, 90), 10, 10)
-        width = 212 if self.opened else 108
-        x = {"Center": (self.width()-width)/2, "Left": 28, "Right": self.width()-width-28}
-        p.translate(x[self.store.get("island.position")], 12+self.store.get("island.offset"))
-        p.setBrush(QColor("#0E1117"))
-        p.setPen(QPen(QColor(255, 255, 255, 40), 1))
-        p.drawPath(outline(QRectF(0, 0, width, 60 if self.opened else 24),
-                           self.store.get("island.shape") == "Notch"))
-        p.setPen(Qt.NoPen)
-        p.setBrush(CYAN)
-        p.drawEllipse(QRectF(12, 9, 6, 6))
-        p.setPen(QColor("#E2E8F0"))
-        p.setFont(font(11, True))
-        p.drawText(26, 16, "Shelf" if self.opened else "10:24 AM")
-        if self.opened:
-            p.setPen(Qt.NoPen)
-            for i in range(5):
-                p.setBrush(QColor("#33465A" if i else "#225B7E"))
-                p.drawRoundedRect(QRectF(12+39*i, 26, 31, 23), 5, 5)
-        p.end()

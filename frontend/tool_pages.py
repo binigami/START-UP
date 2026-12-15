@@ -51,6 +51,7 @@ class ToolPages(QObject):
             badge.setVisible(bool(self.countdown))
         if "focus" in self.pages:
             self.pages["focus"].render(state)
+        self.host.update_strip()
         self.host.update()
 
     def hide(self):
@@ -101,6 +102,7 @@ class ToolPages(QObject):
             page.hide()
         self.keyboard(True)
         self.pages[name].show()
+        w.scale_controls()
 
     def close(self):
         for stop in self.stops:

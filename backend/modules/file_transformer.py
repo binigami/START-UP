@@ -107,7 +107,7 @@ class FileTransformer(BaseModule):
         if proc.returncode or not result.get("ok"):
             raise ValueError(result.get("error") or "Worker failed")
         path = result["output_path"]
-        auto = not self.settings or self.settings.get("shelf.copy")
+        auto = not self.settings or self.settings.get("tools.shelf_auto_copy")
         copied = auto and clipboard.copy_file(path)
         item = ContextItem("file", path, source="file_transformer", pinned=True)
         self.db.record_context_item(item)

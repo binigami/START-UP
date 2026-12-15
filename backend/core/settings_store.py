@@ -6,21 +6,25 @@ from backend.core.paths import DATA_DIR, ROOT_DIR, ensure_safe_write_path
 from backend.core.settings_schema import desktop_schema
 
 
-def startup(enabled):
-    import winreg
-    key = r"Software\Microsoft\Windows\CurrentVersion\Run"
-    launcher = ensure_safe_write_path(ROOT_DIR / "start_app.bat")
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_SET_VALUE) as run:
-        if enabled:
-            winreg.SetValueEx(run, "First Startup", 0, winreg.REG_SZ, f'"{launcher}"')
-        else:
-            try:
-                winreg.DeleteValue(run, "First Startup")
-            except FileNotFoundError:
-                pass
+from backend.core.win_accessibility import set_windows_startup
+
+LEGACY = {'general.startup': 'general.launch_at_startup',
+          'general.slim': 'general.slim_under_maximized',
+          'general.open': 'general.default_open_tab',
+          'island.offset': 'appearance.distance_from_top',
+          'island.shape': 'appearance.shape',
+          'island.motion': 'a11y.reduce_motion',
+          'focus.ring_enabled': 'tools.timer_ring',
+          'focus.ringtone': 'tools.timer_ringtone',
+          'shelf.target': 'tools.shelf_preset_kb',
+          'shelf.copy': 'tools.shelf_auto_copy',
+          'ocr.copy': 'tools.ocr_auto_copy',
+          'tools.pin_opacity': 'tools.pin_default_opacity',
+          'history.limit': 'tools.clipboard_limit',
+          'history.filter': 'tools.clipboard_filter_sensitive'}
 
 
-def validated(item, value):
+def validated(item, value, restoring=False):
     kind = item["control"]
     if kind == "toggle":
         if type(value) is bool:
@@ -29,11 +33,11 @@ def validated(item, value):
         if type(value) is int:
             return min(item["max"], max(item["min"], value))
     elif kind in ("select", "segmented"):
-        if type(value) is type(item["default"]) and value in item["options"]:
+        if type(value) is type(item["default"]) and (value in item["options"] or (restoring and item["key"] == "island.monitor" and value.startswith("Display "))):
             return value
     elif kind == "file_picker":
-        if value == "":
-            return ""
+        if value in ("builtin", ""):
+            return item["default"]
         if isinstance(value, str):
             from backend.core.ringtone import validate_wav
             return str(validate_wav(value))
@@ -50,6 +54,15 @@ class SettingsStore:
         self.lock = RLock()
         self.conn = sqlite3.connect(self.path, check_same_thread=False)
         self.conn.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        with self.conn:
+            for old, new in LEGACY.items():
+                row = self.conn.execute("SELECT value FROM settings WHERE key=?", (old,)).fetchone()
+                if row:
+                    value = row[0]
+                    if old == "island.motion":
+                        value = json.dumps("On" if json.loads(value) == "Reduced" else "Off")
+                    self.conn.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (new, value))
+                    self.conn.execute("DELETE FROM settings WHERE key=?", (old,))
         self.schema = {}
         self.values = {}
         self.register_schema(desktop_schema())
@@ -71,7 +84,7 @@ class SettingsStore:
                     raise ValueError("Default outside bounds")
                 row = self.conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
                 try:
-                    value = validated(item, json.loads(row[0])) if row else default
+                    value = validated(item, json.loads(row[0]), restoring=True) if row else default
                 except (ValueError, TypeError, OSError):
                     value = default
                 self.schema[key] = item
@@ -89,8 +102,8 @@ class SettingsStore:
                 return value
             with self.conn:
                 self.conn.execute("REPLACE INTO settings VALUES(?,?)", (key, json.dumps(value)))
-                if key == "general.startup":
-                    startup(value)
+                if key == "general.launch_at_startup":
+                    set_windows_startup(value)
             self.values[key] = value
         self.bus.publish("settings.changed", dict(key=key, value=value))
         return value
@@ -101,8 +114,8 @@ class SettingsStore:
                        if self.values[k] != item["default"]]
             with self.conn:
                 self.conn.execute("DELETE FROM settings")
-                if self.values["general.startup"]:
-                    startup(False)
+                if self.values["general.launch_at_startup"]:
+                    set_windows_startup(False)
             self.values.update(changes)
         for key, value in changes:
             self.bus.publish("settings.changed", dict(key=key, value=value))
