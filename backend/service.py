@@ -1,6 +1,7 @@
 """Own the lifetime of the Windows backend and its shared event bus."""
 from backend.core import paths, window_context
 from backend.core.config import Config
+from backend.core.settings_store import SettingsStore
 from backend.core.database import Database
 from backend.core.event_bus import ContextBus
 from backend.core.hotkey_manager import HotkeyManager
@@ -15,7 +16,9 @@ class BackendService:
         self.window_context = window_context
         self.config = Config()
         self.bus = ContextBus()
+        self.settings = self.config.settings = SettingsStore(self.bus)
         self.db = Database()
+        self.db.settings = self.settings
         self.registry = ModuleRegistry(self.bus, self.db, self.config)
         self.hotkeys = HotkeyManager([
             (0x0007, ord("P"), self._request_toggle),
@@ -44,6 +47,7 @@ class BackendService:
             try:
                 self.registry.close()
             finally:
+                self.settings.close()
                 self.db.close()
                 self.closed = True
 

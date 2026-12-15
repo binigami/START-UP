@@ -40,6 +40,45 @@ class FocusTests(unittest.TestCase):
                                 (modifier, chr(code)))
                 user.UnregisterHotKey(None, index)
 
+    def test_seconds_and_wav(self):
+        import tempfile
+        from backend.core.paths import TEMP_DIR, ensure_safe_write_path
+        from backend.core.ringtone import bell, play
+        from backend.core.settings_store import SettingsStore
+        from backend.core.event_bus import ContextBus
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory(dir=ensure_safe_write_path(TEMP_DIR)) as root:
+            bus = ContextBus()
+            store = SettingsStore(bus, Path(root) / "sound.db")
+            sound = ensure_safe_write_path(Path(root) / "custom.wav")
+            sound.write_bytes(bell().read_bytes())
+            timer = FocusTimer()
+            timer.on_load(bus, None, SimpleNamespace(settings=store))
+            stop = bus.subscribe("settings.changed", lambda e: timer.on_event("settings.changed", e))
+            try:
+                self.assertTrue(timer.ring_enabled)
+                store.set("focus.ring_enabled", False)
+                self.assertFalse(timer.ring_enabled)
+                store.set("focus.ringtone", str(sound))
+                self.assertEqual(str(sound), timer.ringtone)
+                self.assertEqual(play(timer.ringtone), sound)
+                for m, s, expected in [(0, 0, 5), (0, 6, 6), (1, 5, 65), (180, 59, 10800)]:
+                    timer.start(minutes=m, seconds=s)
+                    self.assertEqual(timer.total, expected)
+                timer.set_preset("break", 0, 5)
+                timer.start()
+                with timer.lock:
+                    timer.deadline = time.monotonic() - .1
+                timer.pause()
+                self.assertEqual(bus.get_latest("shell.card").title, "Break Over!")
+            finally:
+                import winsound
+                winsound.PlaySound(None, 0)
+                timer.on_unload()
+                stop()
+                store.close()
+
     def test_clock(self):
         with BackendService() as service:
             timer = next(m for m in service.registry.loaded if isinstance(m, FocusTimer))

@@ -10,6 +10,10 @@ from tests.live_process import check_idle
 
 
 class FrontendChecks(unittest.TestCase):
+    def test_settings_window(self):
+        from tests.frontend.settings_checks import verify
+        verify(self)
+
     def test_wave_controls(self):
         from tests.frontend.media_checks import check_media
         check_media(self)
@@ -249,6 +253,9 @@ class FrontendChecks(unittest.TestCase):
                 self.assertTrue(page.isVisible())
                 self.assertFalse(w.header.isVisible())
                 self._assert_clean(w, ("Back", "Media", "Volume", "Brightness"))
+                # Stop live updates before driving deterministic rendering fixtures.
+                page.detach()
+                QTest.qWait(50)
                 for art in ("", "not-base64!", "YmFk"):
                     page.render_state(dict(ready=True, title="x"*500, artist="اردو", art=art,
                                            sessions=["a"*500, "b"], app_id="b"))

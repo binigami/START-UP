@@ -20,7 +20,7 @@ def tint(color, alpha):
 
 def font(pixels, bold=False):
     result = QFont()
-    result.setFamilies(["Segoe UI Variable", "Segoe UI"])
+    result.setFamilies(["Segoe UI Variable", "Segoe UI", "Segoe UI Emoji"])
     result.setPixelSize(pixels)
     result.setWeight(QFont.DemiBold if bold else QFont.Normal)
     return result

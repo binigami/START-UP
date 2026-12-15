@@ -26,9 +26,9 @@ class FocusView(QWidget):
         self.back.clicked.connect(window.tools.back)
         head.addWidget(self.back)
         head.addWidget(_lab("Focus", 13, True), 1)
-        self.sound = _btn("Chime", symbol="speaker")
+        self.sound = _btn("Ring: On", symbol="speaker")
         self.sound.setCheckable(True)
-        self.sound.clicked.connect(lambda on: self.send("chime", on))
+        self.sound.clicked.connect(lambda on: self.send("ring", on))
         head.addWidget(self.sound)
 
         hero = row()
@@ -69,14 +69,20 @@ class FocusView(QWidget):
             b.clicked.connect(lambda _, value=n: self.choose(value))
             options.addWidget(b)
         self.minutes = QSpinBox()
-        self.minutes.setRange(1, 180)
+        self.minutes.setRange(0, 180)
         self.minutes.setSuffix(" min")
         self.minutes.setValue(25)
         self.minutes.setFixedHeight(30)
         self.minutes.setStyleSheet("background:#1C2330;color:white;border-radius:8px;padding:3px")
         options.addWidget(self.minutes)
-        apply = _btn("Set")
-        apply.clicked.connect(lambda: self.choose(self.minutes.value()))
+        self.seconds = QSpinBox()
+        self.seconds.setRange(0, 59)
+        self.seconds.setSuffix(" sec")
+        self.seconds.setFixedHeight(30)
+        self.seconds.setStyleSheet(self.minutes.styleSheet())
+        options.addWidget(self.seconds)
+        self.apply_time = apply = _btn("Set")
+        apply.clicked.connect(lambda: self.choose(self.minutes.value(), self.seconds.value()))
         options.addWidget(apply)
         self.custom.hide()
         root.addWidget(self.custom)
@@ -103,7 +109,7 @@ class FocusView(QWidget):
             self.values.append(value)
         self.refresh = QTimer(self, interval=3000)
         self.refresh.timeout.connect(self.glance)
-        self.stop_state = self.bus.subscribe("focus.state", self.render)
+        # ToolPages.changed marshals worker notifications onto the Qt thread.
         self.render(self.bus.get_latest("focus.state"))
 
     def send(self, *command):
@@ -119,12 +125,12 @@ class FocusView(QWidget):
         self.custom.show()
         self.minutes.selectAll()
 
-    def choose(self, value):
+    def choose(self, value, seconds=0):
         self.custom.hide()
         for button, _, _ in self.presets:
             button.show()
         self.more.show()
-        self.send("set_preset", "focus", value)
+        self.send("set_preset", "focus", value, seconds)
 
     def render(self, state):
         self.running = bool(state and state["status"] == "running")
@@ -138,7 +144,8 @@ class FocusView(QWidget):
         self.track.setValue(state["total"] - state["remaining"])
         self.go.setText("Pause" if self.running else "Resume" if state["status"] == "paused" else "Start")
         self.go.setIcon(icon("pause" if self.running else "play", "#061421"))
-        self.sound.setChecked(state["chime"])
+        self.sound.setChecked(state["ring_enabled"])
+        self.sound.setText("Ring: On" if state["ring_enabled"] else "Ring: Off")
         for button, mode, minutes in self.presets:
             button.setChecked(state["phase"] == ("focus" if mode == "focus" else "break")
                               and state["total"] == minutes * 60)
@@ -163,6 +170,3 @@ class FocusView(QWidget):
 
     def detach(self):
         self.refresh.stop()
-        if self.stop_state is not None:
-            self.stop_state()
-            self.stop_state = None

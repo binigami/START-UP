@@ -40,15 +40,11 @@ class ToolPages(QObject):
             layout.addWidget(button)
 
     def offer(self, card):
-        # Preserve the current editor, selection or media session on completion.
-        if card.status == "focus" and self.host.machine.active[0] == "expanded":
-            from PySide6.QtWidgets import QToolTip
-            QToolTip.showText(self.host.mapToGlobal(self.host.rect().bottomLeft()),
-                              card.title + " · " + card.subtitle, self.host, self.host.rect(), 3500)
-            return
         self.host.machine.offer(card)
 
     def render(self, state):
+        if state is not self.host.bus.get_latest("focus.state"):
+            return
         self.countdown = stamp(state["remaining"]) if state["status"] == "running" else ""
         for badge in self.badges:
             badge.setText(self.countdown)
@@ -73,6 +69,7 @@ class ToolPages(QObject):
             w.activateWindow()
 
     def back(self):
+        self.host.last_tab = "Shelf"
         self.hide()
         self.host._sync_mode(None)
         self.host.hint_label.setVisible(not self.host.items)
@@ -86,6 +83,7 @@ class ToolPages(QObject):
             w.rest()
             return
         w.drawer()
+        w.last_tab = name.title()
         for panel in (w.media_panel, w.history_panel):
             if panel is not None:
                 panel.hide()

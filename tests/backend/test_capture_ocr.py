@@ -40,6 +40,37 @@ def run_probe():
 
 
 class TestOCR(unittest.TestCase):
+    def test_dark_small_text(self):
+        for chord in ("Alt+O", "Alt+0"):
+            with self.subTest(chord=chord):
+                self.check_dark(chord)
+
+    def check_dark(self, chord):
+        from PySide6.QtGui import QImage, QFont, QPainter, QColor
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtCore import Qt
+        import json
+        app = QApplication.instance() or QApplication([])
+        image = QImage(200, 32, QImage.Format_RGB32)
+        image.fill(QColor("#13161d"))
+        painter = QPainter(image)
+        font = QFont("Segoe UI")
+        font.setPixelSize(16)
+        painter.setFont(font)
+        painter.setPen(Qt.white)
+        painter.drawText(image.rect(), Qt.AlignCenter, f"PDF   {chord}   10")
+        painter.end()
+        path = ensure_safe_write_path(TEMP_DIR / "ocr_crop.png")
+        path.touch(exist_ok=False)
+        try:
+            self.assertTrue(image.save(str(path)))
+            result = subprocess.check_output([sys.executable, "-m", "backend.workers.ocr_worker"],
+                                             text=True, timeout=30)
+            self.assertEqual("".join(json.loads(result).split()), f"PDF{chord}10")
+            self.assertFalse(path.exists())
+        finally:
+            path.unlink(missing_ok=True)
+
     def test_live(self):
         from PySide6.QtGui import QImage, QFont, QPainter
         from PySide6.QtWidgets import QApplication

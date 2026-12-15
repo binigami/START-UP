@@ -26,10 +26,10 @@ def check_tools(test, w):
     press("Notes")
     page = w.tools.pages["notes"]
     test._assert_clean(w, ("Back", "Quick Note", "Copy Note", "Saved"))
-    from backend.core.models import SurfaceCard
-    w.bus.publish("shell.card", SurfaceCard("Focus complete", "Break ready", status="focus"))
-    QTest.qWait(80)
-    test.assertTrue(page.isVisible())
+    test.assertIn("Segoe UI Emoji", page.editor.font().families())
+    from PySide6.QtCore import Qt
+    QTest.mouseClick(page.editor.viewport(), Qt.LeftButton)
+    test.assertEqual(w.focusWidget(), page.editor)
     page.pins.click()
     QTest.qWait(100)
     test._assert_clean(w, ("Snippets", "Add Snippet"))

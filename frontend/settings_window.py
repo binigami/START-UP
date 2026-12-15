@@ -1,0 +1,170 @@
+"""Transient native preferences window generated from SettingsStore.schema."""
+from sqlite3 import Error
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLineEdit,
+                               QScrollArea, QPushButton, QFrame, QMessageBox)
+from frontend.shelf_widgets import _lab, _btn
+from frontend.themes import font, CYAN, MUTED
+from frontend.settings_widgets import SettingRow, IslandPreview
+
+
+STYLE = """
+QWidget#preferences {background:#0E1117}
+QFrame#rail {background:#121720;border-right:1px solid #253140}
+QFrame#row {background:#161B24;border:1px solid #252F3B;border-radius:14px}
+QLineEdit,QComboBox {color:#E2E8F0;background:#1C2532;border:1px solid #344052;
+                    border-radius:12px;padding:0 10px;selection-background-color:#176088}
+QLineEdit:focus,QComboBox:focus {border-color:#38BDF8}
+QComboBox QAbstractItemView {color:white;background:#1C2532;selection-background-color:#144861}
+QPushButton#nav {text-align:left;padding-left:14px;border:0;
+                  color:#B7C7DB;border-radius:12px;background:transparent}
+QPushButton#nav:hover {background:#1C2939;color:#FFFFFF}
+QPushButton#nav:checked {color:#7DD3FC;background:#143047;border-left:3px solid #38BDF8}
+QScrollArea {border:none;background:transparent}
+QScrollBar:vertical {width:7px;background:transparent}
+QScrollBar::handle:vertical {background:#435268;border-radius:3px;min-height:24px}
+QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0}
+"""
+
+
+class SettingsWindow(QWidget):
+    changed = Signal(object)
+
+    def __init__(self, store, keys):
+        super().__init__()
+        self.store, self.keys = store, keys
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setWindowTitle("First Startup  ·  Settings")
+        self.setObjectName("preferences")
+        self.setStyleSheet(STYLE)
+        self.resize(780, 540)
+        self.setMinimumSize(780, 490)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        rail = QFrame()
+        rail.setObjectName("rail")
+        rail.setFixedWidth(210)
+        root.addWidget(rail)
+        sidebar = QVBoxLayout(rail)
+        sidebar.setContentsMargins(16, 24, 16, 20)
+        sidebar.setSpacing(8)
+        sidebar.addWidget(_lab("Settings", 22, True))
+        sidebar.addSpacing(8)
+        self.search = QLineEdit()
+        self.search.setFont(font(12))
+        self.search.setFixedHeight(36)
+        self.search.setPlaceholderText("Search settings")
+        self.search.setClearButtonEnabled(True)
+        sidebar.addWidget(self.search)
+        sidebar.addSpacing(12)
+        self.nav = {}
+        for category in dict.fromkeys(item["category"] for item in store.schema.values()):
+            button = QPushButton(category.replace("&", "&&"))
+            button.setAccessibleName(category)
+            button.setObjectName("nav")
+            button.setFont(font(13, True))
+            button.setFixedHeight(40)
+            button.setCheckable(True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda _, c=category: self.select(c))
+            sidebar.addWidget(button)
+            self.nav[category] = button
+        sidebar.addStretch()
+        sidebar.addWidget(_lab("First Startup", 12, True, MUTED))
+        panel = QVBoxLayout()
+        panel.setContentsMargins(24, 24, 16, 16)
+        panel.setSpacing(12)
+        root.addLayout(panel, 1)
+        self.heading = _lab("", 22, True)
+        panel.addWidget(self.heading)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        panel.addWidget(self.scroll, 1)
+        body = QWidget()
+        body.setStyleSheet("QWidget#content {background:#0E1117}")
+        body.setObjectName("content")
+        self.scroll.setWidget(body)
+        self.scroll.viewport().setStyleSheet("background:#0E1117")
+        content = QVBoxLayout(body)
+        content.setContentsMargins(0, 0, 8, 0)
+        content.setSpacing(8)
+        self.preview = IslandPreview(store)
+        content.addWidget(self.preview)
+        self.rows, self.groups = {}, {}
+        groups = {}
+        for key, item in store.schema.items():
+            groups.setdefault((item["category"], item["group"]), []).append(key)
+        for group, names in groups.items():
+            title = _lab(group[1], 12, True, CYAN)
+            title.setFixedHeight(26)
+            content.addWidget(title)
+            self.groups[group] = (title, names)
+            for key in names:
+                control = SettingRow(store.schema[key], self)
+                self.rows[key] = control
+                content.addWidget(control)
+        self.reset = _btn("Reset All Settings", symbol="reset")
+        self.reset.clicked.connect(self.confirm_reset)
+        content.addWidget(self.reset, 0, Qt.AlignLeft)
+        self.empty = _lab("No matching settings. Try a different word.", 13, False, MUTED)
+        content.addWidget(self.empty)
+        content.addStretch()
+        self.search.textChanged.connect(self.filter)
+        self.changed.connect(self.update_row)
+        self.stop = store.bus.subscribe("settings.changed", self.changed.emit)
+        self.select("General")
+
+    def select(self, category):
+        self.category = category
+        self.search.clear()
+        self.filter("")
+
+    def filter(self, text):
+        query = text.strip().casefold()
+        self.heading.setText("Search results" if query else self.category)
+        self.preview.setVisible(not query and self.category == "Appearance & Island")
+        for category, button in self.nav.items():
+            button.setChecked(not query and category == self.category)
+        matches = 0
+        for (category, group), (title, keys) in self.groups.items():
+            found = False
+            for key in keys:
+                item = self.store.schema[key]
+                words = " ".join(str(value) for value in item.values()).casefold()
+                visible = all(part in words for part in query.split()) if query else category == self.category
+                self.rows[key].setVisible(visible)
+                found |= visible
+                matches += visible
+            title.setVisible(found)
+            title.setText(f"{category}  /  {group}" if query else group)
+        reset = query in "reset all settings" if query else self.category == "About"
+        self.reset.setVisible(reset)
+        self.empty.setVisible(not (matches or reset))
+        self.scroll.verticalScrollBar().setValue(0)
+
+    def commit(self, key, value):
+        try:
+            self.store.set(key, value)
+        except (ValueError, OSError, Error) as error:
+            self.rows[key].update_value(self.store.get(key))
+            QMessageBox.warning(self, "Could not save setting", str(error))
+
+    def update_row(self, event):
+        if event["key"] in self.rows:
+            self.rows[event["key"]].update_value(event["value"])
+        if event["key"].startswith("island."):
+            self.preview.update()
+
+    def confirm_reset(self):
+        if QMessageBox.question(self, "Reset settings", "Restore all defaults? Notes and files stay intact."
+                                ) == QMessageBox.Yes:
+            try:
+                self.store.reset_all()
+            except (OSError, Error) as error:
+                QMessageBox.warning(self, "Reset failed", str(error))
+
+    def closeEvent(self, event):
+        self.stop()
+        super().closeEvent(event)

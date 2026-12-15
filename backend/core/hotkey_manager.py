@@ -13,6 +13,7 @@ class HotkeyManager:
     def __init__(self, bindings):
         self.bindings = tuple(bindings)
         self.ready = Event()
+        self.status = {}
         self.thread = Thread(target=self._run, name="Global hotkeys", daemon=True)
 
     def start(self):
@@ -26,7 +27,9 @@ class HotkeyManager:
         registered = {}
         try:
             for idx, (modifiers, vk, callback) in enumerate(self.bindings, 1):
-                if user32.RegisterHotKey(None, idx, modifiers | 0x4000, vk):
+                name = ("Alt+" if modifiers == 1 else "Ctrl+Alt+Shift+") + chr(vk)
+                self.status[name] = bool(user32.RegisterHotKey(None, idx, modifiers | 0x4000, vk))
+                if self.status[name]:
                     registered[idx] = callback
                 else:
                     logging.warning("Global shortcut unavailable (VK %d)", vk)

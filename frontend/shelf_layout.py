@@ -41,6 +41,9 @@ class ShelfLayout:
         head.addWidget(history)
         self.tools.buttons(head)
         head.addStretch(1)
+        self.settings_btn = _btn("Settings", symbol="gear", compact=True)
+        self.settings_btn.clicked.connect(lambda: self._publish("settings.open", None))
+        head.addWidget(self.settings_btn)
         self.clear_btn = _btn("Clear", symbol="trash", compact=True)
         self.collapse_btn = _btn("Collapse", symbol="chevron_up", compact=True)
         self.clear_btn.clicked.connect(self._on_clear)
@@ -177,8 +180,10 @@ class ShelfLayout:
             self.media_panel = MediaView(self)
             self.root_layout.addWidget(self.media_panel)
         self.media_panel.show()
+        self.last_tab = "Media"
 
     def close_media(self):
+        self.last_tab = "Shelf"
         self.media_panel.hide()
         self._sync_mode(None)
         self.hint_label.setVisible(not self.items)
@@ -191,8 +196,10 @@ class ShelfLayout:
             self.root_layout.addWidget(self.history_panel)
         self.history_panel.refresh()
         self.history_panel.show()
+        self.last_tab = "Clipboard"
 
     def close_history(self):
+        self.last_tab = "Shelf"
         self.history_panel.hide()
         self._sync_mode(None)
         self.hint_label.setVisible(not self.items)

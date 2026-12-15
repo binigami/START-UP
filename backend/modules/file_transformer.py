@@ -22,6 +22,7 @@ class FileTransformer(BaseModule):
 
     def on_load(self, bus, db, config):
         self.bus, self.db = bus, db
+        self.settings = getattr(config, "settings", None)
         self.jobs = Queue()
         self.thread = Thread(target=self._work, name="File transformations", daemon=True)
         self.thread.start()
@@ -106,7 +107,8 @@ class FileTransformer(BaseModule):
         if proc.returncode or not result.get("ok"):
             raise ValueError(result.get("error") or "Worker failed")
         path = result["output_path"]
-        copied = clipboard.copy_file(path)
+        auto = not self.settings or self.settings.get("shelf.copy")
+        copied = auto and clipboard.copy_file(path)
         item = ContextItem("file", path, source="file_transformer", pinned=True)
         self.db.record_context_item(item)
         fmt = "pdf" if Path(path).suffix.lower() in (".jpg", ".jpeg") else "jpg"
@@ -120,7 +122,7 @@ class FileTransformer(BaseModule):
         before, after = result["original_bytes"], result["final_bytes"]
         change = round((after - before) * 100 / max(before, 1))
         sizes = f"{before:,} \u2192 {after:,} bytes ({change:+d}%)"
-        title = "Ready to Paste (Ctrl+V)" if copied else "Saved - clipboard busy"
+        title = "Ready to Paste (Ctrl+V)" if copied else "Saved - clipboard busy" if auto else "File saved"
         self.bus.publish("shell.card", SurfaceCard(title, sizes, 100, actions, priority=7, ttl_ms=9000, status="complete"))
         self.bus.publish("file.transformed", item)
 

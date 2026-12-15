@@ -6,6 +6,15 @@ from frontend.shelf_widgets import _lab, _btn
 from frontend.themes import MUTED, CYAN, font
 
 
+class NoteEditor(QPlainTextEdit):
+    def mousePressEvent(self, event):
+        host = self.window()
+        host.activateWindow()
+        host.setFocus(Qt.MouseFocusReason)
+        self.setFocus(Qt.MouseFocusReason)
+        super().mousePressEvent(event)
+
+
 class ScratchpadView(QWidget):
     changed = Signal(object)
 
@@ -86,7 +95,7 @@ class ScratchpadView(QWidget):
 
     @staticmethod
     def area(prompt):
-        field = QPlainTextEdit()
+        field = NoteEditor()
         field.setPlaceholderText(prompt)
         field.setFont(font(13))
         field.setTabChangesFocus(True)

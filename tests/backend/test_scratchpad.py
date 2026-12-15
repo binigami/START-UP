@@ -14,6 +14,23 @@ from backend.service import BackendService
 
 
 class NoteTests(unittest.TestCase):
+    def test_emoji_reload(self):
+        from backend.core.event_bus import ContextBus
+        text = "اردو \U0001f525 \u2705 \U0001f468\u200d\U0001f4bb\n\U0001f469\U0001f3fd\u200d\U0001f4bb"
+        with tempfile.TemporaryDirectory(dir=ensure_safe_write_path(STAGING_DIR)) as folder:
+            path = Path(folder) / "emoji.db"
+            with Database(path) as db:
+                pad = Scratchpad()
+                pad.on_load(ContextBus(), db, None)
+                pad.save_note(text)
+                key = pad.add_snippet("Emoji", text)
+                pad.on_unload()
+            with Database(path) as db:
+                pad.on_load(ContextBus(), db, None)
+                self.assertEqual(pad.get_note(), text)
+                self.assertEqual(pad.list_snippets(), [(key, "Emoji", text)])
+                pad.on_unload()
+
     def test_store(self):
         text = "السلام \U0001f319\nnext line"
         with tempfile.TemporaryDirectory(dir=ensure_safe_write_path(STAGING_DIR)) as root:

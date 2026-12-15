@@ -3,6 +3,7 @@ from PySide6.QtCore import Qt, QRectF, QPointF
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 
 LINES = {
+    "gear": "8 2 12 2 13 5 16 5 18 8 16 10 18 12 16 15 13 15 12 18 8 18 7 15 4 15 2 12 4 10 2 8 4 5 7 5 8 2",
     "timer": "8 2 12 2|10 2 10 5|15 6 17 4|10 8 10 12 13 13",
     "reset": "3 3 3 8 8 8|3 8 6 4 12 3 17 7 17 13 13 17 7 17 4 14",
     "note": "4 2 16 2 16 13 11 18 4 18 4 2|11 18 11 13 16 13|7 6 13 6|7 9 11 9",
@@ -54,7 +55,7 @@ def paint(p, name, rect, color="#E2E8F0"):
         p.drawEllipse(QRectF(11, 11, 5, 4))
     elif name == "timer":
         p.drawEllipse(QRectF(3, 5, 14, 14))
-    elif name == "sun":
+    elif name in ("sun", "gear"):
         p.drawEllipse(QRectF(6, 6, 8, 8))
     if name in BOX:
         p.drawRoundedRect(QRectF(*BOX[name]), 1.5, 1.5)

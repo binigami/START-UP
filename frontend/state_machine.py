@@ -56,6 +56,11 @@ class StateMachine(QObject):
         self.dragging = active
         self.refresh()
 
+    def dismiss_focus(self):
+        self.pending = [entry for entry in self.pending if entry[3].status != "focus"]
+        heapq.heapify(self.pending)
+        self.refresh()
+
     def refresh(self):
         now = monotonic()
         while self.pending and self.pending[0][2] <= now:
@@ -66,7 +71,7 @@ class StateMachine(QObject):
             _, _, expires, card = self.pending[0]
             self.timer.start(max(1, round((expires - now) * 1000)))
             current = ("peek", card)
-        if self.job:
+        if self.job and not (self.pending and card.status == "focus"):
             current = ("expanded", self.job)
         if self.dragging:
             current = ("drop_action", None)

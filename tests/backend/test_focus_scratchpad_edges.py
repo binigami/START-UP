@@ -56,7 +56,7 @@ class FocusEdgeTests(unittest.TestCase):
                         ("pause", "junk"), ("resume", 1, 2),
                         ("reset", "x"), ("skip_phase", None), ("glance", 1)]:
             self.publish("focus.command", payload)
-        self.assertFalse(self.timer.chime)
+        self.assertTrue(self.timer.ring_enabled)
         state = self.timer.get_state()
         self.assertEqual(state["status"], "idle")
         self.assertEqual(state["remaining"], 300)
@@ -118,7 +118,7 @@ class FocusEdgeTests(unittest.TestCase):
             self.assertEqual(state["remaining"], 300)
             self.assertIsNone(self.timer.timer)
             self.assertTrue(cards)
-            self.assertEqual(cards[-1].title, "Focus complete")
+            self.assertEqual(cards[-1].title, "Focus Complete!")
             self.assertIn("Break ready", cards[-1].subtitle)
             # A second pause past the deadline must not re-fire completion.
             with self.timer.lock:
@@ -176,10 +176,11 @@ class ScratchpadEdgeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=ensure_safe_write_path(STAGING_DIR))
         self.db = Database(Path(self.tmp.name) / "edge.db")
-        self.bus = self.service_bus = None
         from backend.core.event_bus import ContextBus
         self.bus = ContextBus()
         self.pad = Scratchpad()
+        self.addCleanup(self.bus.subscribe("scratchpad.command",
+                        lambda payload: self.pad.on_event("scratchpad.command", payload)))
         self.pad.on_load(self.bus, self.db, None)
         self.noise = NoisyLog()
         logging.getLogger().addHandler(self.noise)

@@ -61,12 +61,15 @@ class Database:
                 ORDER BY created_at DESC,id DESC LIMIT ?""", (max(0, min(limit, 4096)),))
             return [ContextItem(*row) for row in rows]
 
+    def history_limit(self):
+        return self.settings.get("history.limit") if hasattr(self, "settings") else 100
+
     def clipboard_items(self):
         with self.lock:
             return [ContextItem(*row) for row in self.conn.execute("""
                 SELECT kind,text,MAX(created_at),source,MAX(pinned) FROM context_items
                 WHERE source='pc_clipboard' GROUP BY kind,text
-                ORDER BY MAX(pinned) DESC,MAX(created_at) DESC LIMIT 100""")]
+                ORDER BY MAX(pinned) DESC,MAX(created_at) DESC LIMIT ?""", (self.history_limit(),))]
 
     def update_history(self, item, pin=False):
         with self.lock, self.conn:
@@ -78,7 +81,7 @@ class Database:
                 VALUES(?,?,?,'pc_clipboard',?)""", (*key,item.created_at,not old if pin else bool(old)))
             self.conn.execute("""DELETE FROM context_items WHERE id IN (
                 SELECT id FROM context_items WHERE source='pc_clipboard'
-                ORDER BY pinned DESC,created_at DESC,id DESC LIMIT -1 OFFSET 100)""")
+                ORDER BY pinned DESC,created_at DESC,id DESC LIMIT -1 OFFSET ?)""", (self.history_limit(),))
             self._cap("context_items")
 
     def recent_shelf(self):

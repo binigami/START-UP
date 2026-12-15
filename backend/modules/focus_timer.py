@@ -4,7 +4,7 @@ from math import ceil
 from threading import RLock, Timer, current_thread
 from time import monotonic
 
-from backend.core.models import ModuleCapabilities, SurfaceCard
+from backend.core.models import ModuleCapabilities, SurfaceCard, CardAction
 from backend.modules.base import BaseModule
 
 
@@ -20,29 +20,40 @@ def power():
 
 class FocusTimer(BaseModule):
     def capabilities(self):
-        return ModuleCapabilities("focus_timer", ("focus.command",))
+        return ModuleCapabilities("focus_timer", ("focus.command", "settings.changed"))
 
     def on_load(self, bus, db, config):
         self.bus = bus
         self.lock = RLock()
         self.timer = None
-        self.chime = False
+        self.settings = getattr(config, "settings", None)
+        self.ring_enabled = self.settings.get("focus.ring_enabled") if self.settings else True
+        self.ringtone = self.settings.get("focus.ringtone") if self.settings else ""
+        self.focus_seconds = 0
         self.focus_minutes = 25
         self.set_preset("focus")
 
     def on_event(self, topic, command):
+        if topic == "settings.changed":
+            if isinstance(command, dict) and command.get("key") in ("focus.ring_enabled", "focus.ringtone"):
+                setattr(self, command["key"].split(".")[1], command["value"])
+                self._emit()
+            return
         if not isinstance(command, (tuple, list)) or not command or not isinstance(command[0], str):
             return
         action, args = command[0], command[1:]
         if action == "start":
-            self.start(*args[:2])
+            self.start(*args[:3])
         elif action in ("pause", "resume", "reset", "skip_phase"):
             getattr(self, action)()
         elif action == "set_preset" and args:
-            self.set_preset(args[0], args[1] if len(args) > 1 else None)
-        elif action == "chime" and args:
-            self.chime = bool(args[0])
-            self._emit()
+            self.set_preset(*args[:3])
+        elif action == "ring" and args and type(args[0]) is bool:
+            if self.settings:
+                self.settings.set("focus.ring_enabled", args[0])
+            else:
+                self.ring_enabled = args[0]
+                self._emit()
         elif action == "glance":
             self.bus.publish("focus.glance", self.get_system_glance())
 
@@ -63,23 +74,29 @@ class FocusTimer(BaseModule):
         with self.lock:
             remaining = self.left if self.status != "running" else self.deadline - monotonic()
             return dict(phase=self.phase, label=self.label, status=self.status,
-                        remaining=max(0, ceil(remaining)), total=self.total, chime=self.chime)
+                        remaining=max(0, ceil(remaining)), total=self.total, ring_enabled=self.ring_enabled)
 
     def _emit(self):
         self.bus.publish("focus.state", self.get_state())
 
-    def set_preset(self, mode, minutes=None):
+    def set_preset(self, mode, minutes=None, seconds=None):
         with self.lock:
             default = {"break": 5, "long": 15}.get(mode, 25)
             try:
                 count = max(1, min(180, int(minutes))) if not isinstance(minutes, bool) else default
             except (TypeError, ValueError, OverflowError):
                 count = default
+            total = count * 60
+            if seconds is not None:
+                try:
+                    total = min(10800, max(5, int(minutes or 0)*60 + int(seconds)))
+                except (TypeError, ValueError, OverflowError):
+                    total = default * 60
             self.phase = "break" if mode in ("break", "long") else "focus"
             if self.phase == "focus":
-                self.focus_minutes = count
+                self.focus_minutes, self.focus_seconds = divmod(total, 60)
             self.label = "Long break" if mode == "long" else self.phase.title()
-            self.total = count * 60
+            self.total = total
             self.reset()
 
     def reset(self):
@@ -89,10 +106,12 @@ class FocusTimer(BaseModule):
             self.status = "idle"
             self._emit()
 
-    def start(self, minutes=None, label=None):
+    def start(self, minutes=None, label=None, seconds=None):
         with self.lock:
-            if minutes is not None:
-                self.set_preset("custom", minutes)
+            if seconds is None and type(label) is int:
+                seconds, label = label, None
+            if minutes is not None or seconds is not None:
+                self.set_preset("custom", minutes, seconds or 0)
             if label:
                 self.label = str(label)[:40]
             if self.status != "running":
@@ -122,7 +141,7 @@ class FocusTimer(BaseModule):
             if self.phase == "focus":
                 self.set_preset("break")
             else:
-                self.set_preset("focus", self.focus_minutes)
+                self.set_preset("focus", self.focus_minutes, self.focus_seconds)
 
     def _schedule(self):
         left = self.deadline - monotonic()
@@ -144,11 +163,14 @@ class FocusTimer(BaseModule):
         done = dict(self.get_state(), status="completed", remaining=0)
         self.skip_phase()
         self.bus.publish("focus.completed", done)
-        self.bus.publish("shell.card", SurfaceCard(done["label"] + " complete",
-                                                  self.label + " ready · Alt+T", priority=5, status="focus"))
-        self._stop()
-        if self.chime:
-            ctypes.windll.user32.MessageBeep(0x40)
+        focus = done["phase"] == "focus"
+        actions = (CardAction("Dismiss", "focus.dismiss"),
+                   CardAction("Start Break" if focus else "Start Focus", "focus.next"))
+        self.bus.publish("shell.card", SurfaceCard("Focus Complete!" if focus else "Break Over!",
+                         self.label + " ready", actions=actions, priority=20, status="focus", ttl_ms=60000))
+        if self.ring_enabled:
+            from backend.core.ringtone import play
+            play(self.ringtone)
 
     @staticmethod
     def get_system_glance():

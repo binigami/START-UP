@@ -30,12 +30,12 @@ _window = bind(user, "CreateWindowExW", w.HWND, w.DWORD, w.LPCWSTR, w.LPCWSTR, w
 _destroy = bind(user, "DestroyWindow", w.BOOL, w.HWND)
 
 
-def eligible(text):
+def eligible(text, protect=True):
     import re
     value = text.strip()
     if not value or len(value) > 8192:
         return False
-    return not re.search(
+    return not protect or not re.search(
         r"(?i)\b(password|passcode|otp|secret|bearer|api[_ -]?key|access_token|verification code)\b"
         r"|-----BEGIN .*PRIVATE KEY|^(\d[ -]?){4,19}$|^(sk-|ghp_|github_pat_|AKIA)"
         r"|://[^/ ]+:[^/ ]+@|^[a-z0-9_+/=-]{32,}$", value)

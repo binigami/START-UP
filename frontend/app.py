@@ -1,5 +1,4 @@
 """Attach the Windows pill and tray to a running backend."""
-import os
 import sys
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -13,10 +12,9 @@ class FrontendApp(QObject):
     quit_requested = Signal()
     capture = Signal(str)
     media = Signal()
+    preferences = Signal()
 
     def __init__(self, service):
-        # This raster-only surface uses the Windows GDI font engine at Qt's logical DPI.
-        os.environ.setdefault("QT_QPA_PLATFORM", "windows:fontengine=gdi")
         self.app = QApplication.instance() or QApplication(sys.argv)
         super().__init__()
         self.app.setQuitOnLastWindowClosed(False)
@@ -25,7 +23,10 @@ class FrontendApp(QObject):
         self.service = service
         self.window = EdgeWindow(service.bus, service.window_context.is_fullscreen,
                                  service.registry.dispatch_drop, service.config.get("pill_top_offset"),
-                                 service.db.recent_shelf)
+                                 service.db.recent_shelf, service.settings)
+        self.settings_window = None
+        self.preferences.connect(self.open_settings)
+        self.stop_settings = service.bus.subscribe("settings.open", lambda _: self.preferences.emit())
         self.selector = None
         self.pins = []
         self.window.history_items = service.db.clipboard_items
@@ -38,6 +39,19 @@ class FrontendApp(QObject):
         self.tray = TrayIcon(self.window, self.app, self.request_restart)
         self.quit_requested.connect(self.app.quit)
         service.hotkeys.start()
+
+    def open_settings(self):
+        if self.settings_window is None:
+            from frontend.settings_window import SettingsWindow
+            panel = SettingsWindow(self.service.settings, self.service.hotkeys.status)
+            panel.destroyed.connect(self.settings_closed)
+            self.settings_window = panel
+        self.settings_window.show()
+        self.settings_window.raise_()
+        self.settings_window.activateWindow()
+
+    def settings_closed(self):
+        self.settings_window = None
 
     def start_capture(self, mode):
         if self.selector is not None:
@@ -73,6 +87,7 @@ class FrontendApp(QObject):
         if mode == "pin":
             from frontend.pinned_card import PinnedCard
             pin = PinnedCard(image)
+            pin.setWindowOpacity(max(90/255, self.service.settings.get("tools.pin_opacity") / 100))
             self.pins.append(pin)
             pin.destroyed.connect(lambda: self.pins.remove(pin))
             pin.show()
@@ -122,6 +137,9 @@ class FrontendApp(QObject):
         self.service.hotkeys.close()
         self.stop_capture()
         self.stop_media()
+        self.stop_settings()
+        if self.settings_window is not None:
+            self.settings_window.close()
         self.window.tools.close()
         if self.window.media_panel:
             self.window.media_panel.detach()

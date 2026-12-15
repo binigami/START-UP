@@ -17,6 +17,7 @@ class ShelfMemory(BaseModule):
 
     def on_load(self, bus, db, config):
         self.bus, self.db = bus, db
+        self.settings = getattr(config, "settings", None)
         self.sequence = clipboard.sequence()
         self.last = None
         self.lock = Lock()
@@ -42,7 +43,8 @@ class ShelfMemory(BaseModule):
             self.sequence = sequence
             if self.last == data:
                 return
-            if not data[1] or any(not clipboard.eligible(text) for text in data[1]):
+            protect = not self.settings or self.settings.get("history.filter")
+            if not data[1] or any(not clipboard.eligible(text, protect) for text in data[1]):
                 self.last = None
                 return
             self.last = data

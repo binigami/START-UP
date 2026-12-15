@@ -4,7 +4,6 @@ from backend.core.event_bus import ContextBus
 
 def check_media(test):
     import os
-    os.environ.setdefault("QT_QPA_PLATFORM", "windows:fontengine=gdi")
     from PySide6.QtCore import Qt, QPoint
     from PySide6.QtWidgets import QApplication, QWidget
     from PySide6.QtTest import QTest

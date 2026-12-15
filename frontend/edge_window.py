@@ -1,7 +1,7 @@
 """Top-center desktop pill with per-pixel transparency."""
 from time import strftime
 
-from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
@@ -13,14 +13,16 @@ from frontend.merge_picker import MergePicker
 from frontend.drop_target import DropTarget
 from frontend.state_machine import SIZES, StateMachine
 from frontend.themes import BORDER, GLASS
+from frontend.island_preferences import IslandPreferences
 
 
-class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
+class EdgeWindow(IslandPreferences, Previews, Studio, MergePicker, DropTarget, QWidget):
+    preferences = Signal(object)
     card_received = Signal(object)
     toggle_requested = Signal()
     drop_result = Signal(str, object)
 
-    def __init__(self, bus, is_fullscreen, dispatch, offset, recent_shelf):
+    def __init__(self, bus, is_fullscreen, dispatch, offset, recent_shelf, settings=None):
         QWidget.__init__(self, None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint |
                          Qt.Tool | Qt.WindowDoesNotAcceptFocus)
         self.setWindowTitle("First Startup Pill")
@@ -29,6 +31,9 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
         self.setMouseTracking(True)
         self.setup_drops(dispatch)
         self.bus, self.is_fullscreen = bus, is_fullscreen
+        self.settings = settings
+        self.notch = self.reduced = self.slim = False
+        self.last_tab = "Shelf"
         self.offset = offset if offset in (0, 2, 4) else 2
         self.machine = StateMachine(self)
         self.recent_shelf = recent_shelf
@@ -70,6 +75,10 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
         self.poll = QTimer(self, interval=1500)
         self.poll.timeout.connect(self.check_visibility)
         self.poll.start()
+        if settings:
+            self.preferences.connect(self.apply_preferences)
+            self.tools.stops.append(bus.subscribe("settings.changed", self.preferences.emit))
+            self.apply_preferences()
         self.check_visibility()
         QTimer.singleShot(900, self.release_panel)
 
@@ -81,6 +90,11 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
 
     def tween(self, animation, start, end):
         animation.stop()
+        if self.reduced and animation is not self.fill:
+            self.setProperty(bytes(animation.propertyName()).decode(), end)
+            if animation is self.motion:
+                self.release_panel()
+            return
         if start != end:
             animation.setStartValue(start)
             animation.setEndValue(end)
@@ -99,7 +113,8 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
     pulse = Property(float, lambda self: self._pulse, set_pulse)
 
     def enterEvent(self, event):
-        if self.machine.active[0] == "rest":
+        self.update_strip()
+        if self.machine.active[0] == "rest" and not self.reduced:
             self.breath.stop()
             self.breath.setStartValue(0.)
             self.breath.setEndValue(0.)
@@ -124,15 +139,6 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
             screen.geometryChanged.connect(self.reposition)
             self.reposition()
 
-    def reposition(self, *_):
-        self.motion.stop()
-        self.setGeometry(self.target(self.machine.active[0]))
-
-    def target(self, state):
-        screen = self.screen_ref.geometry()
-        width, height = SIZES[state]
-        return QRect(screen.x() + (screen.width() - width) // 2, screen.y() + self.offset, width, height)
-
     def transition(self, state, card):
         self.tools.hide()
         if self.media_panel:
@@ -144,7 +150,8 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
         self.breath.stop()
         self._pulse = 0.
         self.raise_()
-        self.setFixedSize(*SIZES[state])
+        self.update_strip()
+        self.setFixedSize(self.target(state).size())
         if state in ("expanded", "drop_action"):
             if not card or card.status != "processing":
                 self.load_studio(card)
@@ -215,12 +222,6 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
         # Give Windows the option to reclaim cold Qt and codec pages once on collapse.
         ctypes.windll.psapi.EmptyWorkingSet(ctypes.c_void_p(-1))
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        radius = min(22, self.height() / 2)
-        self.path = QPainterPath()
-        self.path.addRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), radius, radius)
-
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -229,6 +230,9 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
         p.drawPath(self.path)
         p.setClipPath(self.path)
         p.setOpacity(self._ink)
+        if self.slim:
+            p.end()
+            return
         if self.machine.active[0] in ("expanded", "drop_action"):
             state, card = self.machine.active
             if card and card.status in ("processing", "failed"):
@@ -268,7 +272,7 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
                 if rect.contains(event.position().toPoint()):
                     self.bus.publish("capture.select", mode)
                     return
-            self.drawer()
+            self.open_default()
         elif state in ("expanded", "drop_action"):
             if event.position().y() < 36 or (card and card.status == "failed") or (state == "drop_action" and not self.machine.dragging):
                 self.drawer() if card and card.status == "failed" else self.rest()
@@ -276,7 +280,11 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
             index = self.index_at(event.position().toPoint())
             if index >= 0:
                 action = card.actions[index]
-                if action.topic == "ui.preview.call":
+                if action.topic in ("focus.dismiss", "focus.next"):
+                    self.machine.dismiss_focus()
+                    if action.topic == "focus.next":
+                        self.bus.publish("focus.command", ("start",))
+                elif action.topic == "ui.preview.call":
                     self.preview("call")
                 else:
                     self.bus.publish(action.topic, action.payload or card)
@@ -287,6 +295,7 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
         self.machine.navigate("rest")
 
     def drawer(self):
+        self.last_tab = "Shelf"
         self.machine.navigate("expanded")
 
     def show_result(self, result, name):
@@ -308,24 +317,3 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
     def reveal(self):
         self.hidden_by_user = False
         self.check_visibility()
-
-    def check_visibility(self):
-        clock = strftime("%I:%M %p").lstrip("0")
-        if clock != self.clock:
-            self.clock = clock
-            self.update()
-        suppress = self.capture_active or self.hidden_by_user or self.is_fullscreen()
-        if suppress == self.suppressed:
-            return
-        self.suppressed = suppress
-        self.fade.stop()
-        if not suppress and not self.isVisible():
-            self.setWindowOpacity(0)
-            self.show()
-        self.tween(self.fade, self.windowOpacity(), 0.0 if suppress else 1.0)
-        if suppress and self.fade.state() == self.fade.State.Stopped:
-            self.hide()
-
-    def finish_fade(self):
-        if self.suppressed:
-            self.hide()

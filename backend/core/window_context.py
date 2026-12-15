@@ -56,3 +56,8 @@ def is_fullscreen():
     screen = info.monitor
     return (rect.left <= screen.left and rect.top <= screen.top and
             rect.right >= screen.right and rect.bottom >= screen.bottom)
+
+
+def maximized():
+    hwnd = user32.GetForegroundWindow()
+    return bool(hwnd and user32.IsZoomed(wintypes.HWND(hwnd)))

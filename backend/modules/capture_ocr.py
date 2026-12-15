@@ -14,6 +14,7 @@ class CaptureOCR(BaseModule):
 
     def on_load(self, bus, db, config):
         self.bus, self.db = bus, db
+        self.settings = getattr(config, "settings", None)
         self.thread = None
 
     def on_event(self, topic, payload):
@@ -43,10 +44,11 @@ class CaptureOCR(BaseModule):
             text = json.loads(proc.stdout)
             if not text:
                 raise ValueError("No text found. Try a larger selection.")
-            copied = clipboard.copy_text(text)
+            auto = not self.settings or self.settings.get("ocr.copy")
+            copied = auto and clipboard.copy_text(text)
             self.db.record_context_item(ContextItem("text", text, source="ocr"))
             count = len(text.splitlines())
-            title = f"Copied {count} lines · Ready to Paste (Ctrl+V)" if copied else "Clipboard busy"
+            title = f"Copied {count} lines · Ready to Paste (Ctrl+V)" if copied else "Clipboard busy" if auto else f"Recognized {count} lines"
             card = SurfaceCard(title, text, actions=(CardAction("Hold in Shelf", "capture.hold"),),
                                priority=8, ttl_ms=8000)
         except Exception as error:

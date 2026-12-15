@@ -35,6 +35,8 @@ class Scratchpad(BaseModule):
         name, args = command[0], command[1:]
         arity = {"save_note": 1, "clear_note": 0, "copy_note": 0, "add_snippet": 2,
                  "update_snippet": 3, "delete_snippet": 1, "copy_snippet": 1}
+        if name == "save_note" and args and not isinstance(args[0], str):
+            return
         if name not in arity or len(args) != arity[name]:
             return
         with self.lock:

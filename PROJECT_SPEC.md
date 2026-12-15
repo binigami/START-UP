@@ -40,7 +40,7 @@ Proposed message envelope fields are version, message ID, type, sender, intended
 ### Contracts a contributor must preserve
 
 - DropPayload has paths, text, urls and action. ContextItem has kind, text, created_at, source and pinned. A file item stores a path, not file bytes. SurfaceCard carries title, subtitle, optional percent, actions, state, priority, creation time, TTL and status. Each CardAction carries a human label, topic and optional payload. ModuleCapabilities has name, topics, accepts_drops and accepted_extensions. See backend/core/models.py for exact dataclass defaults.
-- data/config.json contains theme, pill mode and enabled module names. Defaults fill missing keys. Explicit arrays override defaults. Add a new module to both defaults and the intended enabled list. Preserve local opt-outs. data/state.db uses SQLite WAL. context_items stores shelf, OCR and clipboard records. transfer_logs is for transfer metadata. Protect all access with the database API. WAL and SHM sidecars belong with the DB. Close the process before copying a live store, or use a SQLite-aware backup.
+- data/config.json retains legacy theme and pill mode fields and the enabled module names. data/app.db owns the current preferences. Defaults fill missing keys. Explicit arrays override defaults. Add a new module to both defaults and the intended enabled list. Preserve local opt-outs. data/state.db uses SQLite WAL. context_items stores shelf, OCR and clipboard records. transfer_logs is for transfer metadata. Protect all access with the database API. WAL and SHM sidecars belong with the DB. Close the process before copying a live store, or use a SQLite-aware backup.
 - For new features, define a small namespaced input, explicit output, structured failure, ownership and lifetime. Avoid bus cycles and duplicate subscriptions on repeated show/hide. Do not import a sibling feature for convenience. Shared abstractions belong to the kernel. BaseModule is the permitted base-class dependency. Never import PySide6 in backend or winrt outside backend/workers, including test code. Use the worker probe for real Windows projections.
 - Storage on this workstation is D:\Projects\First Startup. Set PIP_CACHE_DIR to D:\Caches\pip-cache, PYTHONPYCACHEPREFIX to D:\Caches\python\pycache and both TEMP and TMP to D:\Caches\tmp before Python starts. No application writes to C:. Shared command-line tools may live in E:\Software\AI-Tools. ensure_safe_write_path resolves a path and permits D: or E: only. This drive guard does not grant access to an arbitrary folder. Enforce feature containment with inside and new_artifact and keep automatic outputs in the designated project folders. Do not write beside a dragged source. Do not add a fallback to a user-profile temp directory. Validate destination and staging before opening. Use unique leaf names, same-directory temporary outputs and collision-safe publication.
 - Every first-party Python file must have fewer than 350 physical lines including blank lines. Split by ownership before the limit. Third-party skill scripts and installed packages do not define application architecture. No new resident heavyweight dependencies, repeating repaint loops, telemetry upload or implicit admin requirement. Target existing Microsoft Edge for browser features.
@@ -61,7 +61,7 @@ Paths are relative to the checkout. Each Python entry describes responsibility. 
 - `requirements.txt` pins runtime dependencies. `tests/media-requirements.txt` adds Windows fixture projections. `start_app.bat` launches the desktop or forwards CLI options.
 - `.agents/skills/{pyside6-notch-craft,frontend-design,ui-ux-pro-max}/` contain design instructions and supporting references or utilities. These are tooling, outside the app import graph.
 - `.venv/` holds the interpreter and installed packages. `.icm/memories.db` stores local agent recall. `.pytest_cache/` is disposable. Legacy `Cachespythonpycache/` entries are not the active bytecode destination.
-- `data/config.json` stores settings. `data/state.db` and SQLite sidecars hold local history. `data/app.log` and `data/claude_run.log` are diagnostic files. Keep private material out of commits.
+- `data/config.json` stores bootstrap configuration. `data/app.db` stores desktop preferences. `data/state.db` and SQLite sidecars hold local history. `data/app.log` and `data/claude_run.log` are diagnostic files. Keep private material out of commits.
 - `data/{certs,staging}/` reserve trust files and scratch inputs respectively. `data/staging/shelf/` holds staged copies. `workspace/{Compressed,Converted,Scans}/` separate generated artifacts by purpose. Empty roots and leaves use .gitkeep.
 - `mobile/android/app/src/main/java/com/edgebridge/companion/{bridge,features}/.gitkeep` reserve Android transport and features. No deployable companion is implied.
 
@@ -80,6 +80,9 @@ Paths are relative to the checkout. Each Python entry describes responsibility. 
 
 ### backend/core
 
+- `backend/core/ringtone.py` Short local timer sound with a generated two-partial fallback.
+- `backend/core/settings_schema.py` Declarative desktop preferences. Options are stored as their typed values.
+- `backend/core/settings_store.py` Validated SQLite preferences and in-process change notifications.
 - `backend/core/__init__.py` Micro-kernel services.
 - `backend/core/artifacts.py` Publish completed artifacts without replacing another job's output.
 - `backend/core/clipboard.py` Read and write native Windows clipboard formats without a message pump.
@@ -134,6 +137,9 @@ Paths are relative to the checkout. Each Python entry describes responsibility. 
 
 ### frontend
 
+- `frontend/settings_widgets.py` Settings controls built from descriptors, without feature-specific pages.
+- `frontend/settings_window.py` Transient native preferences window generated from SettingsStore.schema.
+- `frontend/island_preferences.py` Geometry and page routing for the desktop island.
 - `frontend/scratchpad_view.py` One local draft and a separate, scrollable list of reusable text.
 - `frontend/focus_view.py` Pomodoro controls and visible-only system readings.
 - `frontend/tool_pages.py` Lazy desk pages, keyboard focus and shared countdown indicators.
@@ -177,6 +183,7 @@ Paths are relative to the checkout. Each Python entry describes responsibility. 
 
 ### tests/backend
 
+- `tests/backend/test_settings_store.py` Persistent schemas, validation and live updates.
 - `tests/backend/test_scratchpad.py` Scratchpad storage and native clipboard integration.
 - `tests/backend/test_focus_timer.py` Focus lifecycle, clock and power tests.
 - `tests/backend/__init__.py` Test package marker.
@@ -189,6 +196,7 @@ Paths are relative to the checkout. Each Python entry describes responsibility. 
 
 ### tests/frontend
 
+- `tests/frontend/settings_checks.py` Live Qt settings and phase alert interactions.
 - `tests/frontend/tool_checks.py` Interactive desktop tool and shared page geometry assertions.
 - `tests/frontend/__init__.py` Test package marker.
 - `tests/frontend/media_checks.py` Drive actual Qt controls against a dedicated event bus.
@@ -229,7 +237,7 @@ Pinning keeps the selected pixmap in a frameless topmost tool window. Drag its b
 
 Shelf Memory observes GetClipboardSequenceNumber on a sleeping 1.2-second watcher. clipboard.poll can request the same check. Read only a changed sequence, retry later on a busy clipboard and do not spawn PowerShell. Read Unicode strings, links or CF_HDROP paths. Honor supported exclusion markers. Ignore empty, very large (over 8192 characters), secret-like and repeated content. Examples include credential-bearing URLs, private key markers, OTP labels and some numeric strings. A path is a reference and may later vanish. Heuristics can miss secrets or discard benign values. There is no guarantee of redaction.
 
-clipboard.changed publishes a ContextItem for each eligible value. clipboard_history updates SQLite by kind and text, retains pin state on duplicate copy and caps the displayed history at 100. This is a local record under pc_clipboard. The drawer replaces Shelf with a paged four-row view. TEXT, LINK and FILE badges expose the kind. Previous/Next moves by four. Copy dispatches history.copy and reflects history.copied. Pin toggles history.pin and changes ordering. Back returns to the shelf. Copy prepares a normal Ctrl+V and does not inject a paste into another app. Clipboard history is distinct from explicit shelf holds and from any future paired-device vault.
+clipboard.changed publishes a ContextItem for each eligible value. clipboard_history updates SQLite by kind and text, retains pin state on duplicate copy and caps the displayed history at 50 or 100. This is a local record under pc_clipboard. The drawer replaces Shelf with a paged four-row view. TEXT, LINK and FILE badges expose the kind. Previous/Next moves by four. Copy dispatches history.copy and reflects history.copied. Pin toggles history.pin and changes ordering. Back returns to the shelf. Copy prepares a normal Ctrl+V and does not inject a paste into another app. Clipboard history is distinct from explicit shelf holds and from any future paired-device vault.
 
 ### Delivery #4 | Media HUD, quick audio and brightness
 
@@ -244,9 +252,9 @@ MediaHUD owns the queue, writers and process teardown. The child requests Global
 
 ### Delivery #5 | Focus Timer and System Glance
 
-Press Alt+T or click the timer icon. Choose Focus 25m, Break 5m or Long 15m. Custom reveals shortcuts for 15, 45 and 60 minutes plus a 1–180 minute input. Set chooses a focus duration. Start begins timing, Pause preserves fractional seconds and Resume continues. Reset restores the selected duration. Skip advances without a completion notification. Chime is optional and starts off. Back restores Shelf. Press the shortcut again to collapse. A running timer replaces the rest clock and puts a countdown in the Shelf, Media, Clipboard and Notes headers. Pause and reset remove it.
+Press Alt+T or click the timer icon. Choose Focus 25m, Break 5m or Long 15m. Custom reveals shortcuts for 15, 45 and 60 minutes plus minutes and seconds clamped to 5 seconds through 180 minutes. Set chooses a focus duration. Start begins timing, Pause preserves fractional seconds and Resume continues. Reset restores the selected duration. Skip advances without a completion notification. Ring defaults on and is shared with Settings. Back restores Shelf. Press the shortcut again to collapse. A running timer replaces the rest clock and puts a countdown in the Shelf, Media, Clipboard and Notes headers. Pause and reset remove it.
 
-BackendService sends focus.toggle. The registry loads focus_timer. Commands on focus.command are tuples beginning with start, pause, resume, reset, skip_phase, set_preset, chime or glance. The backend stores a monotonic deadline and schedules only the next second boundary while running. Each callback verifies its identity under a lock so cancelled ticks cannot alter a replacement session. focus.state carries phase, label, status, total and remaining seconds, plus the chime setting. On expiry a completed snapshot with zero seconds goes to focus.completed exactly once. The next phase is ready and idle. Focus queues a five-minute break. A break returns to the chosen focus duration. The shell.card event gives a short confirmation at rest or an unobtrusive tip over an open page so edits and media stay in place. Sessions do not survive process exit.
+BackendService sends focus.toggle. The registry loads focus_timer. Commands on focus.command are tuples beginning with start, pause, resume, reset, skip_phase, set_preset, ring or glance. The backend stores a monotonic deadline and schedules only the next second boundary while running. Each callback verifies its identity under a lock so cancelled ticks cannot alter a replacement session. focus.state carries phase, label, status, total and remaining seconds, plus ring_enabled. On expiry a completed snapshot with zero seconds goes to focus.completed exactly once. The next phase is ready and idle. Focus queues a five-minute break. A break returns to the chosen focus duration. The shell.card event opens Focus Complete! or Break Over! above the current view for up to one minute. Choose Dismiss or start the queued phase. Sessions do not survive process exit.
 
 FocusView requests focus.glance on entry and every three seconds while visible. Closing the page stops this refresh. Windows power status supplies battery percent and AC connection when available. A desktop without a battery shows No battery. App MB is summed process RSS including child workers. System RAM is machine-wide use. Network reports Windows connectivity without probing an external server. It cannot guarantee a particular website is reachable. The active glance reading can differ from the resting process tree measured by the launcher audit.
 
@@ -260,9 +268,57 @@ The scratchpad module owns scratchpad.command requests and scratchpad.state snap
 
 The six global shortcuts are Ctrl+Alt+Shift+P for visibility, Alt+O for OCR, Alt+P for pins, Alt+M for Media, Alt+T for Focus and Alt+N for Notes. ToolPages creates pages lazily and forwards background events to Qt signals. Keyboard activation is scoped to the tool pages. The active file job and region selector retain priority. ModuleRegistry.unregister(name) detaches owned subscriptions and drop routes before teardown. Updating an older custom config requires adding focus_timer and scratchpad to enabled_modules if absent.
 
-Run the eight suites in section 6 with the existing pill closed. The live audit uses a disposable copy of the checkout. It types into a real editor, waits for autosave, adds a snippet, verifies a clipboard round trip and checks one corresponding history entry. It runs the countdown during Media, history, merges, compression, pinning and OCR. The drift check compares every observed remaining value with elapsed monotonic time. The idle check runs after reset with the pages closed.
+Run the complete suites in section 6 with the existing pill closed. The live audit uses a disposable copy of the checkout. It types into a real editor, waits for autosave, adds a snippet, verifies a clipboard round trip and checks one corresponding history entry. It runs the countdown during Media, history, merges, compression, pinning and OCR. The drift check compares every observed remaining value with elapsed monotonic time. The idle check runs after reset with the pages closed.
 
 Windows 11 verification on 2026-12-15: 29 tests passed across eight pytest suites in 81.31 s. The isolated live desktop audit exited 0. All six hotkeys, physical cursor input, native note typing, clipboard history, ten successive transformations, six OCR selections and movable reference pins passed. Focus recorded 73 ticks with 29 ms maximum deviation from the monotonic reference. The Media-open process tree measured 54.28 MB. Post-stress peak was 20.54 MB, settled RSS was 21.34 MB and both CPU samples were 0.0% with no residual workers. A separate start_app.bat launch was visible at the top center and hit-tested. The trimmed resting process tree sampled 9.27 MB and 0.0% CPU over five seconds. These readings are machine-specific. FFmpeg was unavailable, so the audit covered the missing-codec path.
+
+### Desktop preferences and extension contract
+
+Open the shelf and choose the gear. frontend/app.py imports frontend/settings_window.py on first request. There is one non-modal window at a time. Closing unsubscribes its listener and requests deferred Qt deletion via WA_DeleteOnClose. The destroyed signal clears the application reference. Python modules and shared font caches can remain resident. Test object destruction separately from the process working set.
+
+Preferences live in data/app.db, separate from clipboard history and notes in data/state.db. Each row of settings is a unique key and a JSON scalar. BackendService owns one SettingsStore and passes it to plugins through config.settings in on_load. The store validates known values, falls back to defaults when persisted input is invalid, commits before notifying subscribers and does not publish redundant writes. reset_all clears preferences without deleting personal content. A user-selected file must be a readable local PCM WAV on D or E. Missing files fall back to the generated bell. The generated WAV and the settings database are ignored by Git.
+
+- General controls the per-user Windows Run entry, the optional eight-pixel resting strip over maximized windows and the click destination. Last tab remembers the current session's most recent page. Explicit Back returns to Shelf.
+- Appearance & Island controls shape, primary-screen placement, top gap and motion. frontend/island_preferences.py shares the silhouette with the live Resting/Open preview. Reduced motion removes the window movement, hover pulse and fades. Focus alerts center temporarily.
+- Tools controls the timer bell, initial compression budget, automatic clipboard writes for files and OCR, initial pin opacity and history retention. The history filter defaults on. Turning it off can expose secrets in local history. Blank, oversized and Windows-excluded clipboard data remain ineligible. The selected history cap applies when reading and on subsequent writes.
+- Keys reports the actual registration results captured by the existing hotkey manager. A conflict means another application or Windows already owns the shortcut. No temporary registrations occur when opening Settings.
+- About identifies the desktop preview and data location and asks for confirmation before resetting. Search spans category, group, title, description, control metadata and available choices.
+
+#### Register a setting for delivery #7 or later
+
+Use a stable, feature-prefixed key. Register in on_load before accessing it. A feature may instead contribute a descriptor to backend/core/settings_schema.py if the preference should be available even when the module is disabled. Keep ownership in one place. Example for an optional future tool:
+
+```python
+def on_load(self, bus, db, config):
+    self.settings = config.settings
+    self.settings.register_schema([{
+        "key": "reading.words_per_minute",
+        "category": "Tools",
+        "group": "Reading",
+        "title": "Reading speed",
+        "description": "Estimate reading time using this speed.",
+        "control": "slider",
+        "min": 100,
+        "max": 500,
+        "unit": " wpm",
+        "default": 220,
+    }])
+    self.speed = self.settings.get("reading.words_per_minute")
+
+def on_event(self, topic, payload):
+    if topic == "settings.changed" and payload["key"] == "reading.words_per_minute":
+        self.speed = payload["value"]
+```
+
+Include settings.changed in ModuleCapabilities.topics for the registry to own cleanup. Its payload is {"key": key, "value": value}. Use settings.set(key, value) for edits from any other view. Reopening Settings picks up new descriptors, including new groups and categories. No feature-specific edits to SettingsWindow are required. Supported controls are toggle (bool), slider (integer min/max), select or segmented (typed options), file_picker (local WAV, empty string for built-in) and hotkey_info (read-only). Reusing an identical descriptor is safe. Conflicting definitions are rejected. UI callbacks should cross threads via a Qt signal. Exercise restart persistence, invalid types, bounds, reset, live updates and unsubscribe in tests/backend/test_settings_store.py and tests/frontend/settings_checks.py.
+
+### Recognition, countdown and emoji verification
+
+The OCR subprocess normalizes luminance, inverts dark crops, scales small inputs up to 2.5 times within the WinRT dimension limit, applies autocontrast and an unsharp mask, and adds a 24 px white margin. A narrow postprocessing rule uses ink geometry to distinguish a round O from a narrower zero at the end of a keyboard shortcut. Tests render both Alt+O and Alt+0 next to PDF and 10. Ambiguous glyphs can still vary by typeface. Disable automatic OCR copying to keep results in the card and history only.
+
+Use Alt+T, Custom, 0 min, 5 sec, Set and Start. Collapse the island or open Notes. Verify the centered alert and both actions. Ring follows the persisted setting. Tools offers Preview and a built-in reset alongside the custom WAV picker. backend/core/ringtone.py generates data/sounds/timer_ring.wav on demand using two harmonic components and a short attack and decay. Playback is asynchronous.
+
+Alt+N activates the note editor on click. The default Windows Qt font engine and Segoe UI Emoji fallback support joined and multicolor glyphs. Verify paste and Win+. on an unlocked desktop. The note and snippet tests round-trip Urdu, joined emoji, modifiers and newlines through SQLite. The 10,000 limit counts code points, so a grapheme near the limit can span multiple positions.
 
 ## 5. End-state product catalogue
 
@@ -750,7 +806,7 @@ For heavy work define an explicit worker request, result, error and cancellation
 Keep the same PowerShell environment. Save current clipboard work and close unrelated media players before the controlled tests. Live tests move the cursor, change clipboard contents and exercise desktop shortcuts. Avoid typing during them.
 
 ```powershell
-& $python -m pytest tests/backend/test_core_backend.py tests/backend/test_file_transformer.py tests/backend/test_capture_ocr.py tests/backend/test_clipboard_history.py tests/backend/test_media_hud.py tests/backend/test_focus_timer.py tests/backend/test_scratchpad.py tests/frontend/test_shell_ui.py -v
+& $python -m pytest tests/backend tests/frontend -v
 if ($LASTEXITCODE) { throw 'Regression suite failed' }
 & $python -m backend.workers.media_probe WindowsProbe.test_live_players
 if ($LASTEXITCODE) { throw 'Player fixture failed' }
@@ -760,7 +816,7 @@ if ($LASTEXITCODE) { throw 'Desktop audit failed' }
 git diff --check
 ```
 
-Review the eight suites separately. Core checks path safety, persistence and routing. Transformer covers generated documents and output handling. Capture checks actual OCR and cleanup. History tests filtering and deduplication. Media checks control projections, timing, fallback and lifecycle. Focus checks native shortcut registration, phase transitions and independent teardown. Scratchpad checks SQLite reload, Unicode and clipboard integration. Shell checks layouts and input. The separate audit stresses the live desktop. Keep its tracked audit helpers. Inspect first-party source with AST import checks and a 349-line maximum. Do not count installed packages as application code.
+Review the suites separately. Core checks path safety, persistence and routing. Transformer covers generated documents and output handling. Capture checks actual OCR and cleanup. History tests filtering and deduplication. Media checks control projections, timing, fallback and lifecycle. Focus checks native shortcut registration, phase transitions and independent teardown. Scratchpad checks SQLite reload, Unicode and clipboard integration. Shell checks layouts and input. The separate audit stresses the live desktop. Keep its tracked audit helpers. Inspect first-party source with AST import checks and a 349-line maximum. Do not count installed packages as application code.
 
 For real-player acceptance open one seekable track in Spotify and one in Edge. Press Alt+M and identify each source separately. Seek to 25%, 75% and back to 10%, including one drag across several timestamps. Compare the player's position with the local label after the lock expires. Toggle Shuffle twice and cycle repeat through all three states. Check the player itself after each acknowledgement. A provider may decline commands even when the UI is responsive. Record provider version, timeline availability, requested target, boolean result and observed state. Test track changes during the lock, close the player and confirm old data disappears.
 
