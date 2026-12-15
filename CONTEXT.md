@@ -56,6 +56,10 @@
 - Run tests/live_e2e_audit.py --suites and then tests/live_e2e_audit.py on an unlocked desktop after quitting the pill. The audit uses the mouse and clipboard. Live session fixtures use silent in-memory WAV streams. Transport controls depend on player capabilities. No third-party player or external DDC monitor was available for verification. WMI and Core Audio reads and same-value writes passed. Bounds, toggle bursts and unsupported hardware were simulated.
 - 77 project Python files compiled, maximum 344 lines. Live batch launch confirmed a visible top-center pill. Initial sample 0.3% CPU, then 9.25 MB RSS and 0.0% CPU. Worker activation can exceed the settled RSS target before trimming. The desktop frontend never loads WinRT directly.
 
+### 2026-12-15 VS Code auto-pull
+
+The `.vscode/tasks.json` folder-open task runs `scripts/auto_pull.ps1` immediately, then every three minutes. The script fetches the configured upstream and fast-forwards when commits arrive; it temporarily stashes and restores tracked and untracked work, leaving conflicted stashes recoverable. Local `main` was aligned to `origin/main`; prior work is preserved on `backup/pre-sync-20261215-231649` and in a Git stash.
+
 ### 2026-12-15 Pre-push release gate - Feature #4
 
 - Gate run with caches/temp on D. 113 .py files (incl. vendor skills tree) compile clean; project files all <350 lines (max edge_window.py 344). Zero PySide6 in backend/; zero heavy libs (fitz/PIL/docx/pptx/openpyxl/winrt) in service.py/core/modules/frontend — winrt only in workers (media_sessions, media_worker, ocr_worker). Sibling-import scan: only `from backend.modules.base import BaseModule` (base class, allowed) in 5 modules; no logic imports.
