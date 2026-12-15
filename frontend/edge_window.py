@@ -277,6 +277,8 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
             self.update()
 
     def mouseMoveEvent(self, event):
+        if self.move_island(event):
+            return
         self.highlight_at(event.position().toPoint())
 
     def leaveEvent(self, event):
@@ -287,6 +289,8 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
         self.update()
 
     def mouseReleaseEvent(self, event):
+        if self.end_drag():
+            return
         if event.button() != Qt.LeftButton or not self.path.contains(event.position()):
             return
         state, card = self.machine.active
@@ -320,18 +324,6 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
     def drawer(self):
         self.last_tab = "Shelf"
         self.machine.navigate("expanded")
-
-    def show_result(self, result, name):
-        self.holding = ""
-        if result == "held":
-            self.drawer()
-            self.load_studio(None)
-            self.batch = name
-            self.select(0)
-        elif result == "preview":
-            self.start_preview(name)
-        else:
-            self.machine.offer(SurfaceCard("Drop failed", name, priority=7, status="failed"))
 
     def toggle(self):
         self.hidden_by_user = not self.hidden_by_user

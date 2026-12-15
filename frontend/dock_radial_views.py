@@ -1,0 +1,182 @@
+"""Event-driven radial pages, sharing the desktop service's tool commands."""
+from time import time
+from pathlib import Path
+from PySide6.QtCore import Qt, QPoint
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QPlainTextEdit, QLabel, QApplication
+from frontend.themes import font
+
+TOOLS = ("Shelf","OCR","Pin","Clipboard","Media","Focus","Notes","Settings")
+SYMBOLS = ("folder","ocr","pin","clipboard","media","timer","note","gear")
+LISTS = ("Clipboard","Shelf")
+
+
+class QuickNote(QWidget):
+    def __init__(self,bus):
+        super().__init__(None,Qt.Popup|Qt.FramelessWindowHint|Qt.WindowStaysOnTopHint)
+        self.bus = bus
+        self.setFixedSize(292,178)
+        self.setStyleSheet("background:#10151E;color:#E2E8F0;border-radius:12px")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14,12,14,12)
+        layout.setSpacing(8)
+        title = QLabel("Quick Note")
+        title.setFont(font(13,True))
+        layout.addWidget(title)
+        self.editor = QPlainTextEdit()
+        self.editor.setPlaceholderText("Write a note…")
+        self.editor.setStyleSheet("background:#1B2432;padding:8px")
+        f = font(13)
+        f.setFamilies(["Segoe UI Variable","Segoe UI","Segoe UI Emoji"])
+        self.editor.setFont(f)
+        layout.addWidget(self.editor)
+        self.editor.textChanged.connect(self.save)
+
+    def save(self):
+        self.bus.publish("scratchpad.command",("save_note",self.editor.toPlainText()))
+
+    def popup(self,orb):
+        from frontend.dock_orb import bounded
+        area = (QApplication.screenAt(orb.geometry().center()) or QApplication.primaryScreen()).availableGeometry()
+        pos = orb.pos()+QPoint(orb.width()+8,0)
+        if pos.x()+self.width()>area.right():
+            pos.setX(orb.x()-self.width()-8)
+        self.move(bounded(pos,self.size(),area))
+        self.editor.blockSignals(True)
+        self.editor.setPlainText((self.bus.get_latest("scratchpad.state") or {}).get("note",""))
+        self.editor.blockSignals(False)
+        self.show()
+        self.activateWindow()
+        self.editor.setFocus()
+
+
+class RadialViews:
+    def release_view(self):
+        self.tick.stop()
+        self.monitor.stop()
+        self.turn.stop()
+        self.hot = -1
+        for stop in self.stops:
+            stop()
+        self.stops.clear()
+        if self.view=="Media":
+            self.bus.publish("media.close",None)
+        self.art = self.art_key = None
+        self.rows = []
+        self.view = ""
+
+    def open_view(self,name):
+        if name in ("Notes","OCR","Pin","Settings"):
+            self.hide()
+            if name=="Notes":
+                if not self.orb.note:
+                    self.orb.note = QuickNote(self.bus)
+                self.orb.note.popup(self.orb)
+            elif name=="Settings":
+                self.bus.publish("settings.open",None)
+            else:
+                self.bus.publish("capture.select",name.lower())
+            return
+        self.release_view()
+        self.paths = ()
+        self.page = 0
+        self.view = name
+        self.labels = TOOLS
+        if name in LISTS:
+            self.stops.append(self.bus.subscribe("pinboard.changed",lambda _:self.updated.emit()))
+        elif name=="Media":
+            self.stops.append(self.bus.subscribe("media.state",lambda _:self.updated.emit()))
+            self.bus.publish("media.open",None)
+        elif name=="Focus":
+            self.stops.append(self.bus.subscribe("focus.state",lambda _:self.updated.emit()))
+        self.refresh()
+        if not self.isVisible():
+            self.present(self.orb)
+
+    def refresh(self):
+        if self.view in LISTS:
+            items = self.orb.host.board.items()
+            if self.view=="Clipboard":
+                items = [i for i in items if i.source=="pinboard"]+self.orb.host.history_items()
+                items = sorted(items,key=lambda i:i.created_at,reverse=True)
+                unique = {}
+                for item in items:
+                    unique.setdefault((item.kind,item.text),item)
+                items = list(unique.values())
+            self.pages = max(1,(len(items)+5)//6)
+            self.page %= self.pages
+            self.rows = items[self.page*6:self.page*6+6]
+            self.labels = tuple(Path(i.text).name if i.kind=="file" else i.text for i in self.rows)
+            self.thumbs = [self.orb.host.board.preview(i.text) if i.kind=="file" else None for i in self.rows]
+        elif self.view=="Focus":
+            self.focus = self.bus.get_latest("focus.state") or {}
+            status = self.focus.get("status")
+            self.labels = ("15m","25m","45m","5m Break",
+                           {"running":"Pause","paused":"Resume"}.get(status,"Start"),"Reset")
+        elif self.view=="Media":
+            from frontend.media_view import cover_image
+            m = self.media = self.bus.get_latest("media.state") or {}
+            self.labels = ("Prev","Pause" if m.get("playing") else "Play","Next","Loop","Vol -","Vol +")
+            if self.art is None or self.art_key!=m.get("art"):
+                self.art_key = m.get("art")
+                self.art = cover_image(self.art_key)
+            if m.get("playing") and m.get("duration"):
+                self.tick.start()
+            else:
+                self.tick.stop()
+        self.update()
+
+    def progress(self):
+        if self.view=="Focus":
+            return 1-self.focus.get("remaining",0)/max(1,self.focus.get("total",1))
+        m = self.media
+        elapsed = m.get("position") or 0
+        if m.get("playing"):
+            elapsed += max(0,time()-(m.get("updated_at") or time()))*(m.get("rate") or 1)
+        return min(1,max(0,elapsed/(m.get("duration") or 1)))
+
+    def activate(self,i):
+        if self.view=="Main":
+            self.open_view(self.labels[i])
+        elif self.view in LISTS:
+            item = self.rows[i]
+            if self.view=="Shelf" and item.kind=="file":
+                self.popup((item.text,),from_shelf=True)
+            else:
+                self.bus.publish("history.copy",item)
+                self.hide()
+        elif self.view=="Media":
+            action = ("previous_track","play_pause","next_track","loop","volume","volume")[i]
+            value = None
+            if action=="volume":
+                current = self.media.get("volume")
+                if current is None:
+                    return
+                value = max(0,min(100,current+(-5 if i==4 else 5)))
+            elif not self.media.get("app_id"):
+                return
+            elif action=="loop":
+                value = not self.media.get("loop_enabled")
+            self.bus.publish("media."+action,value)
+        elif self.view=="Focus":
+            if i<4:
+                cmd = ("set_preset","break" if i==3 else "custom",(15,25,45,5)[i])
+            else:
+                cmd = (self.labels[i].lower(),)
+            self.bus.publish("focus.command",cmd)
+            self.refresh()
+        elif self.view=="Files":
+            self.orb.route(self.labels[i],self.paths)
+            self.hide()
+
+    def cycle(self,step):
+        if self.view in LISTS and self.pages>1:
+            if self.orb.store.get("dock.scroll")=="Reversed":
+                step = -step
+            self.page = (self.page+step)%self.pages
+            self.hot = -1
+            self.refresh()
+            if not self.orb.host.reduced:
+                self.turn.stop()
+                self.turn.setStartValue(12*step)
+                self.turn.setEndValue(0.)
+                self.turn.start()

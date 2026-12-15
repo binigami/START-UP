@@ -119,7 +119,9 @@ class FrontendChecks(unittest.TestCase):
                     mime.setUrls([QUrl.fromLocalFile(str(src))])
                     enter = QDragEnterEvent(QPointF(95, 2), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
                     ui.app.sendEvent(w, enter)
-                    settled("drop_action", 480)
+                    self.assertTrue(ui.orb.wheel.isVisible() and ui.orb.wheel.monitor.isActive())
+                    self.assertNotIn("PNG", ui.orb.wheel.labels)
+                    self.assertEqual(w.machine.active[0], "rest")
                     pos = w.rect().center()
                     held = STAGING_DIR / "shelf" / src.name
                     try:

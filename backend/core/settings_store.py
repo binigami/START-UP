@@ -8,7 +8,8 @@ from backend.core.settings_schema import desktop_schema
 
 from backend.core.win_accessibility import set_windows_startup
 
-LEGACY = {'general.startup': 'general.launch_at_startup',
+LEGACY = {'island.mode': 'shell.mode',
+          'general.startup': 'general.launch_at_startup',
           'general.slim': 'general.slim_under_maximized',
           'general.open': 'general.default_open_tab',
           'island.offset': 'appearance.distance_from_top',
@@ -25,6 +26,8 @@ LEGACY = {'general.startup': 'general.launch_at_startup',
 
 
 def validated(item, value, restoring=False):
+    if item["key"] in ("appearance.shape","island.position") and isinstance(value,str):
+        value = value.title()
     kind = item["control"]
     if kind == "toggle":
         if type(value) is bool:
@@ -59,6 +62,8 @@ class SettingsStore:
                 row = self.conn.execute("SELECT value FROM settings WHERE key=?", (old,)).fetchone()
                 if row:
                     value = row[0]
+                    if old == "island.mode":
+                        value = json.dumps("dock" if value == '"orb"' else "bar")
                     if old == "island.motion":
                         value = json.dumps("On" if json.loads(value) == "Reduced" else "Off")
                     self.conn.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", (new, value))

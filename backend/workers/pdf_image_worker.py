@@ -14,7 +14,7 @@ from PIL import Image, ImageOps
 
 FORMATS = {"jpg": "JPEG", "png": "PNG", "webp": "WEBP", "pdf": "PDF"}
 FORMATS.update(bmp="BMP", ico="ICO")
-IMAGES = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tiff"}
+IMAGES = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tiff", ".ico"}
 
 
 def progress(percent, stage):
@@ -231,6 +231,8 @@ def execute(job):
         fmt = job["target_format"].lower().lstrip(".")
         allowed = {"docx", "pptx", "xlsx", "jpg", "png", "txt"} if suffix == ".pdf" else FORMATS
         if suffix == ".docx":
+            allowed = {"pdf","txt"}
+        elif suffix in (".xlsx",".pptx"):
             allowed = {"pdf"}
         if fmt not in allowed:
             raise ValueError("Unsupported target format")
@@ -243,6 +245,9 @@ def execute(job):
         elif op == "convert":
             if suffix == ".pdf":
                 export_pdf(source, fmt, temp)
+            elif suffix in (".xlsx",".pptx") or (suffix==".docx" and fmt=="txt"):
+                from backend.workers.office_export import export
+                export(source, temp)
             elif suffix == ".docx":
                 from backend.workers.document_pdf import render
                 render(source, temp)

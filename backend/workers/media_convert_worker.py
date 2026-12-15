@@ -30,7 +30,8 @@ def duration_seconds(exe, src):
 def execute(job):
     exe = shutil.which("ffmpeg")
     if not exe:
-        raise RuntimeError("Install FFmpeg on PATH and restart First Startup.")
+        from imageio_ffmpeg import get_ffmpeg_exe
+        exe = get_ffmpeg_exe()
     src = Path(job["input_path"]).resolve(strict=True)
     fmt = job["target_format"].lower()
     if fmt not in {"mp4", "mkv", "webm", "mov", "mp3", "gif"}:
@@ -39,6 +40,8 @@ def execute(job):
                "gif": ["-an", "-vf", "fps=12,scale=640:-1:flags=lanczos"],
                "webm": ["-c:v", "libvpx-vp9", "-c:a", "libopus"]}
     args = options.get(fmt, ["-c:v", "libx264", "-c:a", "aac", "-pix_fmt", "yuv420p"])
+    if fmt == "gif" and src.suffix.lower() in (".wav", ".mp3"):
+        args = ["-filter_complex","showwaves=s=480x120:mode=line:rate=12:colors=0x38BDF8","-an"]
     mux = "matroska" if fmt == "mkv" else fmt
     total = duration_seconds(exe, src)
     progress(5, "Converting")

@@ -1,0 +1,104 @@
+"""The same logical 260-unit polar grid drives painting and hit testing."""
+from PySide6.QtCore import Qt, QRect, QRectF, QPoint
+from PySide6.QtGui import QPainter, QColor, QPen, QPainterPath
+from frontend.dock_radial_views import SYMBOLS, LISTS
+from frontend.icons import paint
+from frontend.themes import font
+
+SKY = "#38BDF8"
+
+
+def text(p,label,y,size=11,width=68,color="#F8FAFC"):
+    p.setFont(font(size,True))
+    p.setPen(QColor(color))
+    value = p.fontMetrics().elidedText(str(label),Qt.ElideRight,width)
+    p.drawText(QRect(-width//2,y-9,width,18),Qt.AlignCenter,value)
+
+
+def sector(p,w,i,label):
+    step = 360/len(w.labels)
+    active = w.hot==i
+    p.save()
+    p.rotate(i*step)
+    p.translate(0,-7 if active else 0)
+    path = QPainterPath()
+    angle = 90+step/2-1
+    path.arcMoveTo(QRectF(-121,-121,242,242),angle)
+    path.arcTo(QRectF(-121,-121,242,242),angle,2-step)
+    path.arcTo(QRectF(-45,-45,90,90),180-angle,step-2)
+    path.closeSubpath()
+    p.setPen(QPen(QColor(SKY) if active else QColor(255,255,255,48),1))
+    p.setBrush(QColor("#4F46E5") if active else QColor(15,18,26,248))
+    p.drawPath(path)
+    p.translate(0,-85)
+    p.rotate(-i*step)
+    if w.view=="Main":
+        paint(p,SYMBOLS[i],QRect(-9,-18,18,18),"#F8FAFC")
+        text(p,label,11)
+    elif w.view in LISTS:
+        image = w.thumbs[i]
+        if image is not None and not image.isNull():
+            scaled = image.scaled(80,54,Qt.KeepAspectRatio,Qt.SmoothTransformation)
+            x,y = scaled.width()/4,scaled.height()/4
+            p.drawImage(QRectF(-x,-y-6,2*x,2*y),scaled)
+            text(p,label,16,9,54)
+        else:
+            snippet = " ".join(label.split())
+            split = snippet.rfind(" ",0,11)
+            split = split if split>0 else 10
+            text(p,snippet[:split],-7,10,58)
+            text(p,snippet[split:].strip() or w.rows[i].kind.title(),7,10,58,"#C2D9F1")
+    elif w.view=="Media":
+        symbol = ("previous","pause" if label=="Pause" else "play","next","repeat","speaker","speaker")[i]
+        color = SKY if i==3 and w.media.get("loop_enabled") else "#F8FAFC"
+        paint(p,symbol,QRect(-9,-18,18,18),color)
+        text(p,label,11,color=color)
+    else:
+        text(p,label,0,10 if len(label)>8 else 11,76)
+    p.restore()
+
+
+def hub(p,w):
+    p.setBrush(QColor("#121926"))
+    p.setPen(QPen(QColor("#50627A"),1))
+    p.drawEllipse(QPoint(),41,41)
+    if w.view=="Main":
+        paint(p,"close",QRect(-12,-12,24,24))
+        return
+    if w.view=="Files":
+        paint(p,"file",QRect(-10,-24,20,20),SKY)
+        text(p,str(len(w.paths))+" file"+("s" if len(w.paths)!=1 else ""),7)
+        if not w.from_shelf:
+            return
+    elif w.view in LISTS:
+        text(p,f"Page {w.page+1} / {w.pages}" if w.rows else "Empty",-6,11,72)
+    elif w.view in ("Media","Focus"):
+        p.setPen(QPen(QColor(SKY),3,Qt.SolidLine,Qt.RoundCap))
+        p.drawArc(QRectF(-41,-41,82,82),90*16,-round(5760*w.progress()))
+        if w.view=="Focus":
+            m,s = divmod(w.focus.get("remaining",0),60)
+            text(p,w.focus.get("label","Focus"),-16,10,62,SKY)
+            text(p,f"{m:02}:{s:02}",2,16,72)
+        else:
+            if w.art:
+                p.drawPixmap(QRect(-12,-28,24,24),w.art)
+            text(p,w.media.get("title") or "No player",6,10,70)
+    paint(p,"chevron_left",QRect(-20,16,12,12),SKY)
+    p.translate(5,0)
+    text(p,"Back",22,10,38,SKY)
+
+
+def render(w):
+    p = QPainter(w)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.translate(w.width()/2,w.height()/2)
+    p.scale(w.width()/260,w.height()/260)
+    p.save()
+    if w.turn.state()==w.turn.State.Running:
+        p.rotate(w.turn.currentValue() or 0.)
+    for i,label in enumerate(w.labels):
+        sector(p,w,i,label)
+    p.restore()
+    hub(p,w)
+    p.end()

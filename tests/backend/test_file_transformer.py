@@ -122,6 +122,16 @@ def drive(folder):
                 assert "Studio sample" in result.read_text(encoding="utf-8")
             assert service.db.recent_shelf()[0].pinned
             print(fmt, result.stat().st_size)
+            if fmt in ("docx","pptx","xlsx","ico"):
+                target = {"docx":"txt","ico":"png"}.get(fmt,"pdf")
+                back = job("file.convert", dict(input_path=str(result),target_format=target), CONVERTED_DIR)
+                assert back.suffix == "."+target and back.stat().st_size
+                if target == "txt":
+                    assert "Studio sample" in back.read_text(encoding="utf-8")
+                elif target == "pdf":
+                    assert back.read_bytes().startswith(b"%PDF")
+                else:
+                    assert back.read_bytes()[1:4] == b"PNG"
         compressed = job("file.compress", dict(input_path=str(pdf), target_bytes=2_000_000), COMPRESSED_DIR)
         assert 0 < compressed.stat().st_size <= 2_000_000
         card = service.bus.get_latest("shell.card")

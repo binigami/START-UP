@@ -18,6 +18,9 @@ workspace/Converted/*
 workspace/Scans/*
 !workspace/Scans/.gitkeep
 __pycache__/
+*.pyc
+Cachespythonpycache/
+.claude/
 .icm/
 
 data/pinboard/

@@ -33,7 +33,7 @@ def verify(test):
                     QTest.qWait(200)
                     panel = ui.settings_window
                     test.assertEqual(panel.width(), 800)
-                    test.assertEqual(len(panel.nav), 7)
+                    test.assertEqual(len(panel.nav), 8)
                     panel.search.setText("sample tool")
                     test.assertTrue(panel.rows["sample.on"].isVisible())
                     panel.rows["sample.on"].widget.click()
@@ -55,7 +55,7 @@ def verify(test):
                     panel.select("Appearance")
                     panel.rows["appearance.distance_from_top"].widget.setValue(16)
                     panel.rows["appearance.shape"].widget.buttons["Notch"].click()
-                    panel.rows["island.position"].widget.buttons["Left"].click()
+                    panel.commit("island.position","Left")
                     panel.commit("a11y.reduce_motion", "On")
                     QTest.qWait(100)
                     test.assertEqual(w.y(), 0)

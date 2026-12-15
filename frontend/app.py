@@ -24,8 +24,8 @@ class FrontendApp(QObject):
         self.window = EdgeWindow(service.bus, service.window_context.is_fullscreen,
                                  service.registry.dispatch_drop, service.config.get("pill_top_offset"),
                                  service.db.recent_shelf, service.settings)
-        from frontend.floating_orb import FloatingOrb
-        self.orb = FloatingOrb(self.window)
+        from frontend.dock_orb import DockOrb
+        self.orb = DockOrb(self.window)
         from frontend.pinboard_shelf import Pinboard
         self.board = Pinboard(service.bus, service.db, service.db.path.parent / "pinboard", ui=self)
         self.settings_window = None

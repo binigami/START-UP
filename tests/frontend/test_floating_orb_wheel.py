@@ -26,16 +26,16 @@ def test_orb():
             for i in range(8):
                 assert wheel.hit(wheel.point(i)) == i
             QTest.mouseClick(wheel, Qt.LeftButton, pos=wheel.point(0))
-            assert w.machine.active[0] == "expanded" and w.isVisible()
+            assert wheel.view == "Shelf" and not w.isVisible()
             w.rest()
             orb.menu.actions()[0].trigger()
-            assert service.settings.get("island.mode") == "notch" and w.isVisible()
+            assert service.settings.get("shell.mode") == "bar" and w.isVisible()
             ui.open_settings()
-            ui.settings_window.select("Island")
-            switch = ui.settings_window.rows["island.mode"].widget.buttons
-            switch["orb"].click()
+            ui.settings_window.select("Dock")
+            switch = ui.settings_window.rows["shell.mode"].widget.buttons
+            switch["dock"].click()
             assert orb.isVisible()
-            switch["notch"].click()
+            switch["bar"].click()
             assert not orb.isVisible()
             from backend.core.settings_store import SettingsStore
             copy = SettingsStore(service.bus,service.settings.path)
@@ -49,7 +49,7 @@ def test_orb():
 
 
 def test_format_routes():
-    from frontend.radial_wheel import jobs
+    from frontend.dock_wheel import jobs
     paths = ("a.png", "b.jpg")
     assert list(jobs("Merge PDF", paths, 500000)) == [("file.merge_pdf", dict(input_paths=paths))]
     assert list(jobs("Compress", paths, 500000))[1][1]["target_bytes"] == 500000
@@ -67,7 +67,7 @@ def test_drop_wheel(tmp_path):
     with isolated_service() as service:
         ui = FrontendApp(service)
         try:
-            service.settings.set("island.mode","orb")
+            service.settings.set("shell.mode","dock")
             service.settings.set("tools.shelf_auto_copy", False)
             source = ensure_safe_write_path(tmp_path/(uuid4().hex+".png"))
             image = QImage(100,100,QImage.Format_RGB32)

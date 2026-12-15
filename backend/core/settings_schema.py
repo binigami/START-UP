@@ -46,13 +46,14 @@ def desktop_schema():
     add("appearance.visualizer_style", "Visualizer", "Style the playback meter.", "Bars",
         "segmented", ("Pixels", "Bars"))
     category, group = "Island", "Placement"
-    add("island.mode", "Display mode", "Switch between the top notch and floating orb.",
-        "notch", "segmented", ("notch","orb"))
+    for axis in ("x","y"):
+        add("island.custom_"+axis,"Custom "+axis,"Saved island coordinate",0,
+            "slider",min=-100000,max=100000,internal=True)
     for axis, default in (("x",80),("y",180)):
         add("orb."+axis, "Orb "+axis, "Saved desktop coordinate", default,
             "slider", min=-100000, max=100000, internal=True)
     add("island.position", "Position", "Align the island.", "Center",
-        "segmented", ("Left", "Center", "Right"))
+        "select", ("Left", "Center", "Right", "Custom"))
     add("island.edge_margin", "Edge margin", "Inset from the left or right edge.", 24,
         "slider", min=0, max=64, unit=" px")
     add("island.monitor", "Monitor", "Choose where to show the island.", "Main display",
@@ -68,6 +69,14 @@ def desktop_schema():
     add("island.hud_volume", "Volume", "Show changes to volume and mute.", True)
     add("island.hud_brightness", "Brightness", "Show supported display adjustments.", True)
     add("island.hud_battery", "Battery", "Show charging and low power alerts.", True)
+    category, group = "Dock", "Desktop shell"
+    add("shell.mode","Active shell","Choose the floating wheel or top bar.","bar","segmented",("dock","bar"))
+    group = "Floating dock"
+    add("dock.orb_size","Orb size","Diameter of the resting dock.",52,"slider",min=44,max=68,unit=" px")
+    add("dock.wheel_size","Wheel size","Diameter of all radial menus.",260,"slider",min=220,max=320,unit=" px")
+    add("dock.opacity","Idle opacity","Brightens on hover.",90,"slider",min=40,max=100,unit="%")
+    add("dock.snap","Snap to screen edges","Move to the nearest edge after dragging.",False)
+    add("dock.scroll","Scroll direction","Page through Shelf and Clipboard.","Natural","select",("Natural","Reversed"))
     category, group = "Tools", "Focus Timer"
     add("tools.timer_ring", "Ring", "Play a sound at the end of each phase.", True)
     add("tools.timer_ringtone", "Ringtone", "Use the bell or a local WAV file.", "builtin", "file_picker")

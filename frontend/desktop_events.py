@@ -29,6 +29,9 @@ class DesktopEvents(QObject):
 
     def tick(self):
         self.window.check_visibility()
+        self.minute.stop()
+        if self.window.orb_rest():
+            return
         self.minute.start(60010-int(time()*1000)%60000)
 
     def notify(self, hook, event, hwnd, obj, child, thread, stamp):

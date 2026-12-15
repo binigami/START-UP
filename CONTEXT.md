@@ -1,4 +1,10 @@
-# Project Context: First Startup - 2026-12-15
+# Project Context: First Startup - 2026-12-16
+
+## 2026-12-16 — Dual-Shell release (Dock ↔ Notch/Island) + context-aware conversion wheel
+
+- Settings > Dock selects one active shell via SQLite `shell.mode` (`dock`/`bar`); SettingsStore migrates the old `island.mode`, retaining `orb.x`/`orb.y`. `frontend/dock_orb.py` (orb + transitions), `frontend/dock_wheel.py` (polar input + drag-cancel auto-close), `frontend/dock_painter.py`, `frontend/dock_radial_views.py` (GTA-5-style scrollable sub-wheels: Shelf/Clipboard 6-per-page paging, Media arc, Focus countdown, Notes editor) replace `floating_orb.py`/`radial_wheel.py`. Drops over either shell offer only actions computed by `backend/core/file_conversion_rules.py`; drag-leave/release-outside/Escape cancels the transient wheel (150 ms guard only during external drag). `backend/workers/office_export.py` handles ICO/DOCX/PPTX/XLSX exports; media uses FFmpeg on PATH or `imageio-ffmpeg` (added to requirements.txt).
+- Verification (caches/temp on D:): 121 first-party files compile clean, max 343 lines, zero PySide6 in backend/, heavy imports (PIL/fitz/winrt/docx/pptx/openpyxl) confined to backend/workers/. `pytest tests/backend tests/frontend -q` → 83 passed + 2 subtests, exit 0. Settled idle: dock 8.08 MB / 0.0% CPU, bar 9.20 MB / 0.0% CPU (working-set trimmed), no lingering workers. Removed stray tracked `Cachespythonpycache/` tree and guarded `.gitignore` (`*.pyc`, `.claude/`). PROJECT_SPEC.md and FULL_PROJECT_BLUEPRINT.txt remain byte-identical.
+- Git hygiene: stripped the single `Co-Authored-By: Claude` trailer (commit a29ed60) from history; `includeCoAuthoredBy=false` set in user + project Claude settings and CLAUDE.md §4 forbids attribution trailers.
 
 ## Current Status - Feature #1 Upgrades 1-3 Complete
 - Upgrade 1: NotchPixel-style thumbnail shelf — centred strip of 72x72 `QImageReader` thumbnails (images) / colour badges (PDF red, Office cyan/violet, media violet), filename under each, click selects active file, drag-out preserved, bottom Current/Target + presets + slider + Compress, format chips, Merge PDF chip when ≥2 images.

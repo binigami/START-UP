@@ -16,3 +16,4 @@ winrt-Windows.Storage==4!10.0.28000.3231
 winrt-runtime==4.2.1
 winrt-Windows.Media.Control==4!10.0.28000.3231
 winrt-Windows.Media==4!10.0.28000.3231
+imageio-ffmpeg==0.6.0

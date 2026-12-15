@@ -14,7 +14,7 @@ class IslandPreview(QFrame):
     def __init__(self, store):
         super().__init__()
         self.store = store
-        self.opened = False
+        self.dock = self.opened = False
         self.setObjectName("row")
         self.setFixedHeight(162)
         layout = QVBoxLayout(self)
@@ -40,6 +40,25 @@ class IslandPreview(QFrame):
         p.setPen(Qt.NoPen)
         p.setBrush(QColor("#223649"))
         p.drawRoundedRect(QRectF(14, 10, self.width()-28, 98), 10, 10)
+        if self.dock:
+            from frontend.icons import paint
+            from PySide6.QtCore import QRect
+            p.translate(55 if get("dock.snap") else self.width()/2,59)
+            if self.opened:
+                p.scale(get("dock.wheel_size")/320,get("dock.wheel_size")/320)
+                p.setPen(QPen(QColor("#0E1117"),27))
+                for i in range(8):
+                    p.drawArc(QRectF(-31,-31,62,62),i*720,685)
+            else:
+                p.setOpacity(get("dock.opacity")/100)
+                p.scale(get("dock.orb_size")/52,get("dock.orb_size")/52)
+            p.setPen(QPen(CYAN,1))
+            p.setBrush(QColor("#121926"))
+            radius = 15 if self.opened else 26
+            p.drawEllipse(QRectF(-radius,-radius,2*radius,2*radius))
+            paint(p,"hub",QRect(-11,-11,22,22))
+            p.end()
+            return
         z = get("appearance.size_percent")/100
         if self.opened:
             z *= get("appearance.open_size_percent")/100
@@ -47,7 +66,7 @@ class IslandPreview(QFrame):
         margin = 14 + get("island.edge_margin")*.5
         x = {"Center": (self.width()-width*z)/2, "Left": margin, "Right": self.width()-width*z-margin}
         notch = get("appearance.shape") == "Notch"
-        p.translate(x[get("island.position")], 10 if notch else 10+get("appearance.distance_from_top")*.6)
+        p.translate(x.get(get("island.position"),x["Center"]), 10 if notch else 10+get("appearance.distance_from_top")*.6)
         p.scale(z, z)
         p.setBrush(QColor("#0E1117"))
         p.setPen(QPen(Qt.white if contrast else QColor("#526579"), 1))

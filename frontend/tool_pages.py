@@ -40,6 +40,11 @@ class ToolPages(QObject):
             layout.addWidget(button)
 
     def offer(self, card):
+        if self.host.orb_rest():
+            from PySide6.QtWidgets import QToolTip
+            orb = self.host.orb
+            QToolTip.showText(orb.mapToGlobal(orb.rect().bottomLeft()),card.title+" "+card.subtitle,orb)
+            return
         self.host.machine.offer(card)
 
     def render(self, state):
@@ -76,6 +81,9 @@ class ToolPages(QObject):
         self.host.hint_label.setVisible(not self.host.items)
 
     def open(self, name):
+        if self.host.orb_rest():
+            self.host.orb.wheel.open_view(name.title())
+            return
         w = self.host
         if w.capture_active or (w.machine.job and w.machine.job.status == "processing"):
             return

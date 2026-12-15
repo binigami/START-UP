@@ -42,7 +42,7 @@ class Segments(QWidget):
         self.group = QButtonGroup(self)
         self.buttons = {}
         for option in options:
-            b = _btn({"orb":"Floating Orb", "notch":"Top Notch"}.get(option,str(option)))
+            b = _btn({"dock":"Dock", "bar":"Notch / Island"}.get(option,str(option)))
             b.setFocusPolicy(Qt.StrongFocus)
             b.setCheckable(True)
             self.group.addButton(b)

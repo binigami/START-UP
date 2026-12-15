@@ -65,7 +65,7 @@ class SettingsWindow(QWidget):
             button.setAccessibleName(category)
             button.setObjectName("nav")
             button.setFont(font(13, True))
-            button.setFixedHeight(40)
+            button.setFixedHeight(36)
             button.setCheckable(True)
             button.setCursor(Qt.PointingHandCursor)
             button.clicked.connect(lambda _, c=category: self.select(c))
@@ -108,6 +108,9 @@ class SettingsWindow(QWidget):
                 control = SettingRow(store.schema[key], self)
                 self.rows[key] = control
                 content.addWidget(control)
+        self.reset_dock = _btn("Reset Dock Position",symbol="reset")
+        self.reset_dock.clicked.connect(lambda: store.bus.publish("dock.reset",None))
+        content.addWidget(self.reset_dock,0,Qt.AlignLeft)
         self.reset = _btn("Reset All Settings", symbol="reset")
         self.reset.clicked.connect(self.confirm_reset)
         content.addWidget(self.reset, 0, Qt.AlignLeft)
@@ -128,7 +131,10 @@ class SettingsWindow(QWidget):
     def filter(self, text):
         query = text.strip().casefold()
         self.heading.setText("Search results" if query else self.category)
-        self.preview.setVisible(not query and self.category in ("Appearance", "Accessibility", "Island"))
+        self.preview.dock = self.category=="Dock"
+        self.preview.setVisible(not query and self.category in ("Appearance", "Accessibility", "Island","Dock"))
+        self.preview.update()
+        self.reset_dock.setVisible(query in "reset dock position" if query else self.category=="Dock")
         for category, button in self.nav.items():
             button.setChecked(not query and category == self.category)
         matches = 0
@@ -158,7 +164,7 @@ class SettingsWindow(QWidget):
     def update_row(self, event):
         if event["key"] in self.rows:
             self.rows[event["key"]].update_value(event["value"])
-        if event["key"].startswith(("island.", "a11y.", "appearance.")):
+        if event["key"].startswith(("island.", "a11y.", "appearance.", "dock.","shell.")):
             self.refresh_style()
 
     def refresh_style(self):

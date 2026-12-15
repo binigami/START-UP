@@ -4,7 +4,7 @@ from queue import Queue
 from threading import Thread
 
 from PySide6.QtCore import Qt
-from backend.core.models import DropPayload
+from backend.core.models import DropPayload, SurfaceCard
 
 class DropTarget:
     def setup_drops(self, dispatch):
@@ -38,6 +38,14 @@ class DropTarget:
         if event.source() is self or (event.source() and self.isAncestorOf(event.source())):
             event.ignore()
             return
+        if mime.hasUrls() and hasattr(self,"orb"):
+            from frontend.dock_wheel import local_files
+            paths = local_files(event)
+            if paths:
+                self.hover_timer.stop()
+                self.orb.wheel.popup(paths,self)
+                self.dragMoveEvent(event)
+                return
         if mime.hasText() or mime.hasUrls():
             self.machine.drag(True)
             self.dragMoveEvent(event)
@@ -48,10 +56,12 @@ class DropTarget:
         event.accept()
 
     def dragLeaveEvent(self, event):
+        self.orb.wheel.left_source()
         self.machine.drag(False)
         event.accept()
 
     def dropEvent(self, event):
+        self.orb.wheel.hide()
         mime = event.mimeData()
         action = "hold"
         urls = mime.urls()
@@ -65,7 +75,27 @@ class DropTarget:
             self.batch = payload.paths
             self.holding = Path(payload.paths[0]).name
             self.update()
+        self.submit_drop(payload)
+
+    def submit_drop(self,payload):
         if self.drop_thread is None:
             self.drop_thread = Thread(target=self.dispatch_pending, daemon=True, name="Desktop drops")
             self.drop_thread.start()
         self.drop_queue.put(payload)
+
+    def show_result(self, result, name):
+        self.holding = ""
+        if self.orb_rest():
+            from PySide6.QtWidgets import QToolTip
+            msg = "Added to Shelf" if result=="held" else "Drop failed"
+            QToolTip.showText(self.orb.geometry().bottomLeft(),msg,self.orb)
+            return
+        if result == "held":
+            self.drawer()
+            self.load_studio(None)
+            self.batch = name
+            self.select(0)
+        elif result == "preview":
+            self.start_preview(name)
+        else:
+            self.machine.offer(SurfaceCard("Drop failed", name, priority=7, status="failed"))

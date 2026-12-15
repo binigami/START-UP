@@ -28,15 +28,16 @@ class IslandPreferences:
             if self.shelf_view == "compress":
                 self._set_preset(change["value"])
             return
-        if change and not change["key"].startswith(("general.", "island.", "a11y.", "appearance.")):
+        if change and not change["key"].startswith(("shell.", "general.", "island.", "a11y.", "appearance.")):
             return
         from backend.core.win_accessibility import preferences
         get = self.settings.get
-        ambient = get("appearance.resting_content") == "Media & status"
+        ambient = not self.orb_rest() and get("appearance.resting_content") == "Media & status"
         if ambient != getattr(self, "ambient", False):
             self.bus.publish("media.ambient", ambient)
         self.ambient = ambient
         self.notch = get("appearance.shape") == "Notch"
+        self.draggable = not self.notch and get("island.position")=="Custom"
         self.offset = 0 if self.notch else get("appearance.distance_from_top")
         self.text_scale, self.high_contrast, self.reduced = preferences(self.settings)
         self.machine.notice_factor = 2 if get("a11y.keep_notices_longer") else 1
@@ -102,6 +103,16 @@ class IslandPreferences:
         if state == "peek" and self.machine.active[1].status == "focus":
             side = "Center"
         margin = self.settings.get("island.edge_margin")
+        if side=="Custom":
+            if not self.notch:
+                from frontend.dock_orb import bounded
+                from PySide6.QtCore import QPoint, QSize
+                from PySide6.QtGui import QGuiApplication
+                point = QPoint(self.settings.get("island.custom_x"),self.settings.get("island.custom_y"))
+                dest = display or QGuiApplication.screenAt(point) or self.screen_ref
+                size = QSize(width,height)
+                return QRect(bounded(point,size,dest.availableGeometry()),size)
+            side = "Center"
         x = {"Left":margin, "Center":(screen.width()-width)//2, "Right":screen.width()-width-margin}[side]
         # Keep the revealed sensor under the pointer until the hover timer fires.
         edge = self.settings.get("island.hidden_until_hover") and not self.tools.countdown
@@ -134,7 +145,7 @@ class IslandPreferences:
                 self.show_history()
 
     def orb_rest(self):
-        return self.settings.get("island.mode") == "orb" and self.machine.active[0] == "rest"
+        return self.settings.get("shell.mode")=="dock"
 
     def check_visibility(self):
         self.update_strip()
@@ -144,14 +155,16 @@ class IslandPreferences:
             self.update()
         suppress = self.capture_active or self.hidden_by_user or self.is_fullscreen()
         if self.orb_rest():
+            self.hide()
             if hasattr(self, "orb"):
                 self.orb.setVisible(not suppress)
                 if suppress:
                     self.orb.wheel.hide()
             self.fade.stop()
             self.suppressed = True
-            self.hide()
             return
+        if hasattr(self,"orb") and self.orb.isVisible():
+            self.orb.hide()
         if suppress == self.suppressed:
             return
         self.suppressed = suppress
@@ -166,3 +179,50 @@ class IslandPreferences:
     def finish_fade(self):
         if self.suppressed:
             self.hide()
+
+    def shell_menu(self):
+        from PySide6.QtWidgets import QMenu
+        from frontend.dock_orb import MENU
+        if not hasattr(self,"_shell_menu"):
+            self._shell_menu = QMenu(self)
+            self._shell_menu.setStyleSheet(MENU)
+            self._shell_menu.addAction("Switch to Dock",lambda:self.settings.set("shell.mode","dock"))
+        return self._shell_menu
+
+    def persist_position(self,pos):
+        self.settings.set("island.custom_x",pos.x())
+        self.settings.set("island.custom_y",pos.y())
+
+    def mousePressEvent(self,event):
+        from PySide6.QtCore import Qt
+        self.drag_origin = None
+        self.drag_moved = False
+        if event.button()==Qt.RightButton:
+            self.hover_timer.stop()
+            self.shell_menu().popup(event.globalPosition().toPoint())
+        elif event.button()==Qt.LeftButton and self.draggable:
+            self.hover_timer.stop()
+            self.motion.stop()
+            self.drag_origin = event.globalPosition().toPoint()
+            self.drag_start = self.pos()
+
+    def move_island(self,event):
+        if not self.draggable or getattr(self,"drag_origin",None) is None:
+            return False
+        from PySide6.QtGui import QGuiApplication
+        from frontend.dock_orb import bounded
+        pos = event.globalPosition().toPoint()
+        delta = pos-self.drag_origin
+        if delta.manhattanLength()>=5 or self.drag_moved:
+            self.drag_moved = True
+            screen = QGuiApplication.screenAt(pos) or self.screen_ref
+            self.move(bounded(self.drag_start+delta,self.rect().size(),screen.availableGeometry()))
+        return self.drag_moved
+
+    def end_drag(self):
+        self.drag_origin = None
+        if getattr(self,"drag_moved",False):
+            self.drag_moved = False
+            self.persist_position(self.pos())
+            return True
+        return False

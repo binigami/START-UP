@@ -41,9 +41,8 @@ class ShelfLayout:
         head.addWidget(history)
         self.tools.buttons(head)
         head.addStretch(1)
-        self.orb_btn = _btn("Switch to Floating Orb", symbol="hub", compact=True)
-        self.orb_btn.clicked.connect(lambda: self.settings.set(
-            "island.mode", "notch" if self.settings.get("island.mode")=="orb" else "orb"))
+        self.orb_btn = _btn("Switch to Dock", symbol="hub", compact=True)
+        self.orb_btn.clicked.connect(lambda: self.settings.set("shell.mode","dock"))
         head.addWidget(self.orb_btn)
         self.settings_btn = _btn("Settings", symbol="gear", compact=True)
         self.settings_btn.clicked.connect(lambda: self._publish("settings.open", None))
@@ -166,6 +165,13 @@ class ShelfLayout:
 
 
     def toggle_media(self):
+        if self.orb_rest():
+            wheel = self.orb.wheel
+            if wheel.view=="Media":
+                wheel.hide()
+            else:
+                wheel.open_view("Media")
+            return
         if self.capture_active or (self.machine.job and self.machine.job.status == "processing"):
             return
         self.reveal()

@@ -64,6 +64,10 @@ class IslandRuntime(QObject):
             title = "Muted"
         if kind == "battery":
             title = "Charging" if data.get("ac") else "Low battery" if level <= 20 else "Unplugged"
+        if w.orb_rest():
+            from PySide6.QtWidgets import QToolTip
+            QToolTip.showText(w.orb.mapToGlobal(w.orb.rect().bottomLeft()),f"{title}  {level}%",w.orb)
+            return
         if w.machine.active[0] == "expanded":
             # Do not close an editor or media worker while its slider is in use.
             if w.media_panel and w.media_panel.isVisible():
