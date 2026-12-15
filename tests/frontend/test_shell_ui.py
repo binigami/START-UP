@@ -10,6 +10,10 @@ from tests.live_process import check_idle
 
 
 class FrontendChecks(unittest.TestCase):
+    def test_wave_controls(self):
+        from tests.frontend.media_checks import check_media
+        check_media(self)
+
     def test_full_app(self):
         # Drive the real launcher without importing Qt or test libraries in its process.
         import ctypes
@@ -250,6 +254,13 @@ class FrontendChecks(unittest.TestCase):
                     self.assertFalse(page.cover.pixmap().isNull())
                     self.assertFalse(page.volume.isEnabled() or page.light.isEnabled())
                     self._assert_clean(w, ("Back", "Media", "Play", "Next"))
+                page.render_state(dict(ready=True, sessions=["MSEdge"], app_id="MSEdge",
+                                       title="A"*500, artist="Song", duration=7323, position=3712,
+                                       shuffle=True, repeat=1, can_seek=True, can_toggle=True))
+                QTest.qWait(80)
+                self._assert_clean(w, ("Shuffle On", "Repeat One", "1:01:52", "2:02:03"))
+                page.buttons["repeat"].click()
+                self.assertEqual(page.buttons["repeat"].accessibleName(), "Repeat Off")
                 page.back.click()
                 self.assertTrue(w.header.isVisible() and page.isHidden())
                 w.rest()

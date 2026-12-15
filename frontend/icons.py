@@ -3,6 +3,10 @@ from PySide6.QtCore import Qt, QRectF, QPointF
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 
 LINES = {
+    "shuffle": "2 5 5 5 15 15 18 15|2 15 5 15 8 12|12 8 15 5 18 5|15 2 18 5 15 8|15 12 18 15 15 18",
+    "repeat": "3 10 3 6 15 6|12 3 15 6 12 9|17 10 17 14 5 14|8 11 5 14 8 17",
+    "one": "3 11 3 5 15 5|13 3 15 5 13 7|17 9 17 15 5 15|7 13 5 15 7 17|9 9 10 8 10 12",
+
     "media": "7 14 7 5 16 3 16 12|7 8 16 6",
     "previous": "5 4 5 16|15 4 7 10 15 16 15 4",
     "next": "15 4 15 16|5 4 13 10 5 16 5 4",

@@ -2,26 +2,21 @@
 import base64
 from contextlib import suppress
 
+from backend.workers.media_controls import execute, resolve, timeline
+
 MAX_ART = 512 * 1024
-
-
-def resolve(op):
-    if hasattr(type(op), "wait") and op.wait(3.0) == 0:
-        op.cancel()
-        raise TimeoutError()
-    return op.get()
 
 
 def artwork(reference):
     if not reference:
         return ""
     try:
-        from winrt.windows.storage.streams import DataReader
         stream = resolve(reference.open_read_async())
         try:
             size = stream.size
             if not 0 < size <= MAX_ART:
                 return ""
+            from winrt.windows.storage.streams import DataReader
             reader = DataReader(stream)
             try:
                 if resolve(reader.load_async(size)) != size:
@@ -47,12 +42,15 @@ def metadata(props):
 
 
 class Sessions:
-    def __init__(self, manager, notify):
+    def __init__(self, manager, notify, fetch=None):
+        self.fetch = fetch
+        self.revision = 0
         self.manager = manager
         self.notify = notify
         self.global_hooks = []
         self.track_hooks = []
         self.players = {}
+        self.cached = metadata(None)
         self.active = None
         self.preferred = None
         for event in ("sessions_changed", "current_session_changed"):
@@ -61,7 +59,12 @@ class Sessions:
     def listen(self, source, event, hooks):
         with suppress(Exception):
             remove = getattr(source, "remove_"+event)
-            token = getattr(source, "add_"+event)(lambda *_: self.notify())
+            def changed(*_):
+                if self.fetch:
+                    self.notify("tick" if event in ("timeline_properties_changed", "playback_info_changed") else "refresh")
+                else:
+                    self.notify()
+            token = getattr(source, "add_"+event)(changed)
             hooks.append((remove, token))
 
     @staticmethod
@@ -82,18 +85,10 @@ class Sessions:
         if app_id in self.players:
             self.preferred = app_id
 
-    def transport(self, action):
-        if self.active is None:
-            return
-        with suppress(Exception):
-            methods = {"next_track": "skip_next", "previous_track": "skip_previous",
-                       "play_pause": "toggle_play_pause"}
-            ok = resolve(getattr(self.active, "try_"+methods[action]+"_async")())
-            if not ok and action == "play_pause":
-                playing = self.active.get_playback_info().playback_status == 4
-                resolve(self.active.try_pause_async() if playing else self.active.try_play_async())
+    def transport(self, action, value=None):
+        return execute(self.active, action, value)
 
-    def snapshot(self):
+    def snapshot(self, fast=False):
         self.players = {}
         current = None
         with suppress(Exception):
@@ -120,21 +115,26 @@ class Sessions:
         session = self.players.get(selected)
         if self.active != session:
             self.clear(self.track_hooks)
+            fast = False
             self.active = session
+            self.cached = metadata(None)
             if session:
-                for event in ("media_properties_changed", "playback_info_changed"):
+                for event in ("media_properties_changed", "playback_info_changed", "timeline_properties_changed"):
                     self.listen(session, event, self.track_hooks)
         state = dict(app_id=selected, sessions=list(self.players), playing=False,
                      can_toggle=False, can_next=False, can_previous=False, **metadata(None))
         if session:
+            # Transport keys are available even when a browser omits capability bits.
+            state.update(can_toggle=True, can_next=True, can_previous=True)
             with suppress(Exception):
                 info = session.get_playback_info()
-                ctrl = info.controls
-                playing = info.playback_status == 4
-                state.update(playing=playing, can_next=bool(ctrl.is_next_enabled),
-                             can_previous=bool(ctrl.is_previous_enabled),
-                             can_toggle=bool(ctrl.is_play_pause_toggle_enabled or
-                                             (ctrl.is_pause_enabled if playing else ctrl.is_play_enabled)))
-            with suppress(Exception):
-                state.update(metadata(resolve(session.try_get_media_properties_async())))
+                state.update(playing=info.playback_status == 4, **timeline(session, info))
+            if not fast:
+                self.revision += 1
+                if self.fetch:
+                    self.fetch(session, self.revision)
+                else:
+                    with suppress(Exception):
+                        self.cached = metadata(resolve(session.try_get_media_properties_async()))
+            state.update(self.cached)
         return state

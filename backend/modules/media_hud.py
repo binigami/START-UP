@@ -18,7 +18,7 @@ def empty():
 
 class MediaHUD(BaseModule):
     commands = ("open", "close", "select", "volume", "brightness", "mute",
-                "play_pause", "previous_track", "next_track", "refresh")
+                "play_pause", "previous_track", "next_track", "seek", "shuffle", "repeat", "refresh")
 
     def __init__(self):
         self.lock = RLock()

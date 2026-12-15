@@ -41,9 +41,10 @@ def run_probe():
 
 class TestOCR(unittest.TestCase):
     def test_live(self):
-        from PySide6.QtGui import QImage, QFont, QPainter, QGuiApplication
+        from PySide6.QtGui import QImage, QFont, QPainter
+        from PySide6.QtWidgets import QApplication
         from PySide6.QtCore import Qt
-        app = QGuiApplication.instance() or QGuiApplication([])
+        app = QApplication.instance() or QApplication([])
         image = QImage(820, 180, QImage.Format_RGB32)
         image.fill(Qt.white)
         painter = QPainter(image)

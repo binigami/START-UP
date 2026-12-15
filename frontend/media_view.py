@@ -1,11 +1,26 @@
 """A single live player and two independent hardware controls."""
 import base64
-from PySide6.QtCore import Qt, Signal, QBuffer, QIODevice, QSize
+from PySide6.QtCore import Qt, QTimer, Signal, QBuffer, QIODevice, QSize
 from PySide6.QtGui import QImageReader
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QSlider
 from frontend.icons import icon, pixmap
 from frontend.shelf_widgets import _btn, _lab, _rounded_pixmap
 from frontend.themes import MUTED, SLIDER
+
+
+from frontend.widgets.wave_progress import WaveProgress, timestamp
+
+
+def source_name(raw):
+    name = raw or "System"
+    for token, label in (("msedge", "Microsoft Edge"), ("chrome", "Google Chrome"),
+                         ("spotify", "Spotify"), ("vlc", "VLC")):
+        if token in name.casefold():
+            suffix = name.rpartition(" (")[2]
+            if suffix.endswith(")") and suffix[:-1].isdigit():
+                return label+" ("+suffix
+            return label
+    return name.split("!")[-1].removesuffix(".exe")
 
 
 def cover_image(encoded):
@@ -37,6 +52,10 @@ class MediaView(QWidget):
         self.changed.connect(self.render_state, Qt.QueuedConnection)
         self.players = []
         self.current = ""
+        self.modes = {"shuffle": False, "repeat": 0}
+        self.pending = {}
+        self.confirm = QTimer(self, singleShot=True, interval=1250)
+        self.confirm.timeout.connect(self.reconcile)
         self.last_art = None
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -71,13 +90,14 @@ class MediaView(QWidget):
         self.title = _lab("", 13, True)
         self.artist = _lab("", 11, False, MUTED)
         for label in (self.title, self.artist):
-            label.setFixedWidth(244)
+            label.setFixedWidth(182)
             labels.addWidget(label)
         labels.addStretch()
         player.addLayout(labels, 1)
         self.buttons = {}
-        for text, symbol, command in (("Previous", "previous", "previous_track"),
-                                      ("Play", "play", "play_pause"), ("Next", "next", "next_track")):
+        for text, symbol, command in (("Shuffle", "shuffle", "shuffle"), ("Previous", "previous", "previous_track"),
+                                      ("Play", "play", "play_pause"), ("Next", "next", "next_track"),
+                                      ("Repeat", "repeat", "repeat")):
             button = _btn(text, symbol=symbol, compact=True)
             button.clicked.connect(lambda checked=False, key=command: self.issue(key))
             player.addWidget(button)
@@ -87,6 +107,18 @@ class MediaView(QWidget):
             "QPushButton{background:#38BDF8;border-radius:18px}"
             "QPushButton:hover{background:#7DD3FC} QPushButton:disabled{background:#24384A}")
 
+        clock = row()
+        self.elapsed = _lab("0:00", 11, True, MUTED)
+        self.total = _lab("0:00", 11, True, MUTED)
+        self.total.setAlignment(Qt.AlignVCenter | Qt.AlignRight)
+        self.wave = WaveProgress()
+        self.wave.elapsed.connect(self.elapsed.setText)
+        self.wave.seek.connect(lambda value: self.issue("seek", value))
+        self.elapsed.setFixedWidth(54)
+        self.total.setFixedWidth(54)
+        clock.addWidget(self.elapsed)
+        clock.addWidget(self.wave, 1)
+        clock.addWidget(self.total)
         self.readouts = {}
         for text, key, symbol in (("Volume", "volume", "speaker"), ("Brightness", "brightness", "sun")):
             band = row()
@@ -123,7 +155,30 @@ class MediaView(QWidget):
                 self.light = slider
 
     def issue(self, action, payload=None):
+        if action in self.modes:
+            current = self.modes[action]
+            payload = not current if action == "shuffle" else {0: 2, 2: 1, 1: 0}[current]
+            self.pending[action] = payload
+            self.paint_mode(action, payload)
+        if action in ("seek", "repeat", "shuffle"):
+            self.confirm.start()
         self.bus.publish("media."+action, payload)
+
+    def reconcile(self):
+        self.pending.clear()
+        if self.unsubscribe:
+            self.issue("refresh")
+
+    def paint_mode(self, key, value):
+        self.modes[key] = value
+        button = self.buttons[key]
+        button.setEnabled(bool(self.current))
+        mode = ("Off", "One", "All")[value] if key == "repeat" else ("On" if value else "Off")
+        hint = key.title()+" "+mode
+        button.setAccessibleName(hint)
+        button.setToolTip(hint)
+        symbol = "one" if key == "repeat" and value == 1 else key
+        button.setIcon(icon(symbol, "#38BDF8" if value else "#A6B4C9"))
 
     def cycle(self):
         if self.current in self.players:
@@ -140,6 +195,8 @@ class MediaView(QWidget):
         self.detach()
 
     def detach(self):
+        self.confirm.stop()
+        self.pending.clear()
         if self.unsubscribe:
             self.unsubscribe()
             self.unsubscribe = None
@@ -151,10 +208,13 @@ class MediaView(QWidget):
         if self.isHidden():
             return
         self.players = state.get("sessions", [])
+        if self.current != state.get("app_id", ""):
+            self.pending.clear()
+            self.confirm.stop()
         self.current = state.get("app_id", "")
-        source = self.current.split("!")[-1] or "System"
+        source = source_name(self.current)
         self.source.setText(self.source.fontMetrics().elidedText(source, Qt.ElideMiddle, 120))
-        self.source.setToolTip("Switch player · "+self.current)
+        self.source.setToolTip("Switch player · "+source)
         self.source.setEnabled(len(self.players) > 1)
         waiting = not state.get("ready")
         title = "Loading media" if waiting else "No active player"
@@ -174,8 +234,17 @@ class MediaView(QWidget):
         play.setIcon(icon("pause" if playing else "play", "#071521"))
         play.setToolTip("Pause" if playing else "Play")
         play.setAccessibleName(play.toolTip())
-        for action, cap in (("play_pause", "toggle"), ("previous_track", "previous"), ("next_track", "next")):
-            self.buttons[action].setEnabled(bool(state.get("can_"+cap)))
+        for action in ("play_pause", "previous_track", "next_track"):
+            self.buttons[action].setEnabled(bool(self.current))
+        self.wave.sync(state)
+        self.total.setText(timestamp(state.get("duration") or 0))
+        for key in ("shuffle", "repeat"):
+            reported = state.get(key)
+            if (state.get("action") == key and state.get("requested") == self.pending.get(key)
+                    and state.get("control_path") in ("rejected", "unsupported")):
+                self.pending.pop(key, None)
+                self.artist.setText("Player declined "+key)
+            self.paint_mode(key, self.pending.get(key, reported or 0))
         muted = state.get("muted")
         self.mute.setIcon(icon("muted" if muted else "speaker"))
         self.mute.setToolTip("Unmute" if muted else "Mute")

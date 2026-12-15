@@ -119,20 +119,65 @@ class MediaTests(unittest.TestCase):
         self.assertTrue(ok, "Alt+M is held by another process on this machine")
         user32.UnregisterHotKey(None, idx)
 
+    def probe(self, name):
+        import subprocess
+        subprocess.run([sys.executable, "-m", "backend.workers.media_probe",
+                        "WindowsProbe."+name], cwd=Path(__file__).resolve().parents[2],
+                       check=True, timeout=55)
+
     def test_streams(self):
-        from winrt.windows.storage.streams import InMemoryRandomAccessStream, DataWriter
-        import base64
-        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
-        for data in (b"", b"broken image", png, bytes(524289)):
-            stream = InMemoryRandomAccessStream()
-            writer = DataWriter(stream)
-            writer.write_bytes(data)
-            writer.store_async().get()
-            writer.detach_stream()
-            stream.seek(0)
-            ref = Mock()
-            ref.open_read_async.return_value.get.return_value = stream
-            self.assertEqual(base64.b64decode(artwork(ref)), png if data == png else b"")
+        self.probe("test_streams")
+
+    def test_live_players(self):
+        self.probe("test_live_players")
+
+    def test_transport_paths(self):
+        from backend.workers.media_controls import execute
+        item = player("MSEdge")
+        info = item.get_playback_info.return_value
+        send = Mock(return_value=True)
+        for status, verb in ((4, "pause"), (5, "play"), (3, "play")):
+            info.playback_status = status
+            method = getattr(item, "try_"+verb+"_async")
+            method.return_value.get.return_value = True
+            self.assertEqual(execute(item, "play_pause", send=send), verb)
+            method.return_value.get.assert_called()
+        send.assert_not_called()
+        item.try_play_async.return_value.get.return_value = False
+        item.try_toggle_play_pause_async.return_value.get.return_value = True
+        self.assertEqual(execute(item, "play_pause", send=send), "toggle_play_pause")
+        item.try_toggle_play_pause_async.side_effect = OSError()
+        item.try_skip_next_async.return_value.get.return_value = False
+        item.try_skip_previous_async.side_effect = RuntimeError()
+        for command, key in (("play_pause", 0xB3), ("next_track", 0xB0), ("previous_track", 0xB1)):
+            self.assertEqual(execute(item, command, send=send), f"SendInput/{key:#x}")
+            send.assert_called_with(key)
+
+    def test_modes_and_seek(self):
+        # Keep the enum projection off the shared pytest/Qt thread.
+        if "mode-probe" not in sys.argv:
+            import subprocess
+            subprocess.run([sys.executable, __file__, "mode-probe"], check=True, timeout=15)
+            return
+        from backend.workers.media_controls import execute
+        item = player("Music")
+        info = item.get_playback_info.return_value
+        info.controls.is_shuffle_enabled = info.controls.is_repeat_enabled = False
+        info.is_shuffle_active = False
+        execute(item, "shuffle")
+        item.try_change_shuffle_active_async.assert_called_once_with(True)
+        self.assertIs(item.try_change_shuffle_active_async.call_args.args[0], True)
+        for mode, expected in ((0, 2), (2, 1), (1, 0)):
+            info.auto_repeat_mode = mode
+            execute(item, "repeat")
+            item.try_change_auto_repeat_mode_async.assert_called_with(expected)
+            self.assertEqual(item.try_change_auto_repeat_mode_async.call_args.args[0].name,
+                             ("NONE", "TRACK", "LIST")[expected])
+        info.is_shuffle_active = info.auto_repeat_mode = None
+        self.assertEqual(execute(item, "shuffle"), "shuffle")
+        self.assertEqual(execute(item, "repeat"), "repeat")
+        execute(item, "seek", 12.25)
+        item.try_change_playback_position_async.assert_called_once_with(122500000)
 
     def test_rapid_close(self):
         hud = MediaHUD()
@@ -166,76 +211,6 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(len(commands), 4*176*3)
         self.assertTrue(all(0 <= args[1] <= 100 for args in commands if len(args)>1))
 
-    def test_live_players(self):
-        import time
-        import io
-        import wave
-        from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
-        from winrt.windows.media.playback import MediaPlayer
-        from winrt.windows.media.core import MediaSource
-        from winrt.windows.storage.streams import InMemoryRandomAccessStream, DataWriter
-
-        manager = Manager.request_async().get()
-        if any("python" in s.source_app_user_model_id.lower() for s in manager.get_sessions()):
-            self.skipTest("An unrelated Python media session is already active")
-
-        def make():
-            stream = InMemoryRandomAccessStream()
-            self.addCleanup(stream.close)
-            data = io.BytesIO()
-            with wave.open(data, "wb") as wav:
-                wav.setparams((1, 2, 8000, 0, "NONE", "NONE"))
-                wav.writeframes(bytes(480000))
-            writer = DataWriter(stream)
-            writer.write_bytes(data.getvalue())
-            writer.store_async().get()
-            writer.detach_stream()
-            stream.seek(0)
-            instance = MediaPlayer()
-            instance.is_muted = True
-            instance.source = MediaSource.create_from_stream(stream, "audio/wav")
-            instance.play()
-            return instance
-
-        hud = MediaHUD()
-        hud.on_load(ContextBus(), None, None)
-        self.addCleanup(hud.on_unload)
-
-        def own(state):
-            return [n for n in state["sessions"] if "python" in n.lower()]
-
-        def wait_for(predicate):
-            end = time.monotonic()+8
-            while time.monotonic() < end:
-                state = hud.get_state()
-                if predicate(state):
-                    return state
-                time.sleep(.05)
-            self.fail("Timed out waiting for Windows session change")
-
-        hud.send("open")
-        wait_for(lambda s: s["ready"])
-        a = make()
-        try:
-            first = own(wait_for(lambda s: len(own(s)) == 1))[0]
-            hud.select_session(first)
-            wait_for(lambda s: s["app_id"] == first and s.get("playing"))
-            hud.play_pause()
-            wait_for(lambda s: s["app_id"] == first and not s["playing"])
-            hud.play_pause()
-            wait_for(lambda s: s["app_id"] == first and s["playing"])
-            b = make()
-            try:
-                second = own(wait_for(lambda s: len(own(s)) == 2))[1]
-                hud.select_session(second)
-                wait_for(lambda s: s["app_id"] == second)
-            finally:
-                b.close()
-            wait_for(lambda s: len(own(s)) == 1)
-        finally:
-            a.close()
-        wait_for(lambda s: not own(s))
-
     def test_lifecycle(self):
         bus = ContextBus()
         config = Mock()
@@ -262,4 +237,7 @@ class MediaTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["mode-probe"]:
+        MediaTests("test_modes_and_seek").test_modes_and_seek()
+    else:
+        unittest.main()
