@@ -1,0 +1,55 @@
+"""Line icons in a 20-unit coordinate system, rasterized at high DPI."""
+from PySide6.QtCore import Qt, QRectF, QPointF
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+
+LINES = {
+    "download": "10 3 10 12|6 9 10 13 14 9|3 13 3 17 17 17 17 13",
+    "close": "5 5 15 15|15 5 5 15",
+    "copy": "6 13 3 13 3 3 13 3 13 6",
+    "folder": "2 16 2 4 8 4 10 6 18 6 18 16 2 16|3 9 17 9",
+    "ocr": "2 7 2 3 6 3|14 3 18 3 18 7|2 13 2 17 6 17|14 17 18 17 18 13|7 7 13 7|10 7 10 14",
+    "pin": "7 3 16 12 12 12 9 15 5 11 8 8 7 3|7 13 3 17",
+    "clipboard": "7 5 4 5 4 17 16 17 16 5 13 5|7 10 13 10|7 13 11 13",
+    "chevron_up": "5 12 10 7 15 12",
+    "chevron_left": "12 5 7 10 12 15",
+    "chevron_right": "8 5 13 10 8 15",
+    "check": "4 10 8 14 16 6",
+    "trash": "3 5 17 5|8 3 12 3|5 6 6 17 14 17 15 6|8 8 8 14|12 8 12 14",
+    "phone": "9 15 11 15",
+    "file": "4 2 12 2 16 6 16 18 4 18 4 2|11 2 11 7 16 7|7 11 13 11|7 14 11 14",
+    "compress": "3 3 8 8 3 8|8 8 8 3|17 17 12 12 17 12|12 12 12 17",
+    "convert": "3 7 16 7 13 4|17 13 4 13 7 16",
+    "merge": "3 4 9 4 9 10 3 10 3 4|11 10 17 10 17 16 11 16 11 10|3 13 3 16 7 16|13 4 17 4 17 7",
+}
+BOX = {"copy": (7,7,10,10), "clipboard": (7,2,6,4), "phone": (5,2,10,16)}
+
+
+def paint(p, name, rect, color="#E2E8F0"):
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.translate(rect.x(), rect.y())
+    p.scale(rect.width()/20, rect.height()/20)
+    p.setPen(QPen(QColor(color), 30/rect.width(), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setBrush(Qt.NoBrush)
+    if name in BOX:
+        p.drawRoundedRect(QRectF(*BOX[name]), 1.5, 1.5)
+    for line in LINES[name].split("|"):
+        coords = iter(map(int, line.split()))
+        points = [QPointF(x, y) for x, y in zip(coords, coords)]
+        for a, b in zip(points, points[1:]):
+            p.drawLine(a, b)
+    p.restore()
+
+
+def pixmap(name, size=16, color="#E2E8F0"):
+    canvas = QPixmap(size*2, size*2)
+    canvas.setDevicePixelRatio(2)
+    canvas.fill(Qt.transparent)
+    p = QPainter(canvas)
+    paint(p, name, QRectF(0, 0, size, size), color)
+    p.end()
+    return canvas
+
+
+def icon(name, color="#E2E8F0"):
+    return QIcon(pixmap(name, 16, color))

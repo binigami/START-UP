@@ -1,0 +1,129 @@
+"""Attach the Windows pill and tray to a running backend."""
+import os
+import sys
+
+from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtWidgets import QApplication
+
+from frontend.edge_window import EdgeWindow
+from frontend.tray_icon import TrayIcon
+
+
+class FrontendApp(QObject):
+    quit_requested = Signal()
+    capture = Signal(str)
+
+    def __init__(self, service):
+        # This raster-only surface uses the Windows GDI font engine at Qt's logical DPI.
+        os.environ.setdefault("QT_QPA_PLATFORM", "windows:fontengine=gdi")
+        self.app = QApplication.instance() or QApplication(sys.argv)
+        super().__init__()
+        self.app.setQuitOnLastWindowClosed(False)
+        self.app.setApplicationName("First Startup")
+        self.restart = False
+        self.service = service
+        self.window = EdgeWindow(service.bus, service.window_context.is_fullscreen,
+                                 service.registry.dispatch_drop, service.config.get("pill_top_offset"),
+                                 service.db.recent_shelf)
+        self.selector = None
+        self.pins = []
+        self.window.history_items = service.db.clipboard_items
+        self.capture.connect(self.start_capture)
+        self.window.setAccessibleName("First Startup")
+        self.stop_capture = service.bus.subscribe("capture.select", self.capture.emit)
+        self.unsubscribe = service.bus.subscribe("shell.toggle", self._toggle)
+        self.tray = TrayIcon(self.window, self.app, self.request_restart)
+        self.quit_requested.connect(self.app.quit)
+        service.hotkeys.start()
+
+    def start_capture(self, mode):
+        if self.selector is not None:
+            return
+        if self.window.machine.job and self.window.machine.job.status == "processing":
+            return
+        self.selector = True
+        self.window.rest()
+        self.window.capture_active = True
+        self.window.hide()
+        QTimer.singleShot(140, lambda: self.select_region(mode))
+
+    def select_region(self, mode):
+        from frontend.region_selector import RegionSelector
+        try:
+            self.selector = RegionSelector()
+        except RuntimeError:
+            self.restore()
+            return
+        self.selector.selected.connect(lambda image: self.accept_crop(mode, image))
+        self.selector.destroyed.connect(self.restore)
+        self.selector.show()
+        self.selector.raise_()
+        self.selector.activateWindow()
+
+    def restore(self):
+        self.selector = None
+        self.window.capture_active = False
+        self.window.suppressed = None
+        self.window.check_visibility()
+
+    def accept_crop(self, mode, image):
+        if mode == "pin":
+            from frontend.pinned_card import PinnedCard
+            pin = PinnedCard(image)
+            self.pins.append(pin)
+            pin.destroyed.connect(lambda: self.pins.remove(pin))
+            pin.show()
+            return
+        from backend.core.paths import TEMP_DIR, ensure_safe_write_path
+        from backend.core.models import SurfaceCard
+        path = ensure_safe_write_path(TEMP_DIR / "ocr_crop.png")
+        try:
+            with path.open("xb"):
+                pass
+            if not image.save(str(path)):
+                path.unlink(missing_ok=True)
+                raise OSError("Could not save selection")
+            self.service.bus.publish("capture.ocr", str(path))
+        except OSError as exc:
+            self.window.receive(SurfaceCard("Grab Text", str(exc)))
+
+    def _toggle(self, payload):
+        self.window.toggle_requested.emit()
+
+    def request_restart(self):
+        self.restart = True
+        self.app.quit()
+
+    def run(self, smoke_test=False):
+        if smoke_test:
+            from threading import Thread
+
+            def ready():
+                if (self.window.isVisible() and self.window.windowOpacity() > 0.99
+                        and not self.window.path.isEmpty()):
+                    print("PILL_VISIBLE", flush=True)
+
+            def read_command():
+                if sys.stdin and sys.stdin.readline().strip() == "quit":
+                    self.quit_requested.emit()
+
+            QTimer.singleShot(1500, ready)
+            QTimer.singleShot(30000, self.app.quit)
+            Thread(target=read_command, daemon=True).start()
+        try:
+            return self.app.exec()
+        finally:
+            self.close()
+
+    def close(self):
+        self.service.hotkeys.close()
+        self.stop_capture()
+        for pin in list(self.pins):
+            pin.close()
+        self.unsubscribe()
+        self.window.close_drops()
+        self.window.unsubscribe()
+        self.window.poll.stop()
+        self.window.close()
+        self.window.deleteLater()
+        self.tray.hide()

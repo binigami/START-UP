@@ -1,0 +1,67 @@
+"""Live Windows OCR with a private clipboard and isolated SQLite history."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from backend.core.paths import TEMP_DIR, ensure_safe_write_path
+
+
+def run_probe():
+    from tests.backend.test_clipboard_history import private_station
+    private_station()
+    from backend.core import clipboard
+    from backend.core.database import Database
+    from backend.core.event_bus import ContextBus
+    from backend.modules.capture_ocr import CaptureOCR
+    from threading import Event
+    crop = ensure_safe_write_path(TEMP_DIR / "ocr_crop.png")
+    with tempfile.TemporaryDirectory(dir=TEMP_DIR) as folder, Database(Path(folder)/"test.db") as db:
+        bus = ContextBus()
+        ready = Event()
+        bus.subscribe("shell.card", lambda card: ready.set())
+        plugin = CaptureOCR()
+        plugin.on_load(bus, db, None)
+        plugin.on_event("capture.ocr", str(crop))
+        assert ready.wait(30)
+        plugin.on_unload()
+        card = bus.get_latest("shell.card")
+        assert "Copied" in card.title, card
+        assert not crop.exists()
+        text = clipboard.read()[1][0]
+        assert "ORANGE" in text.upper() and "PLANET" in text.upper(), text
+        assert db.query_recent_context()[0].text == text
+        plugin.on_event("capture.hold", card)
+        assert db.recent_shelf()[0].text == text
+        print(text)
+
+
+class TestOCR(unittest.TestCase):
+    def test_live(self):
+        from PySide6.QtGui import QImage, QFont, QPainter, QGuiApplication
+        from PySide6.QtCore import Qt
+        app = QGuiApplication.instance() or QGuiApplication([])
+        image = QImage(820, 180, QImage.Format_RGB32)
+        image.fill(Qt.white)
+        painter = QPainter(image)
+        painter.setFont(QFont("Arial", 32))
+        painter.drawText(image.rect(), Qt.AlignCenter, "ORANGE PLANET")
+        painter.end()
+        crop = ensure_safe_write_path(TEMP_DIR / "ocr_crop.png")
+        with crop.open("xb") as stream:
+            pass
+        try:
+            self.assertTrue(image.save(str(crop)))
+            subprocess.run([sys.executable, __file__, "probe"], check=True, cwd=ROOT, timeout=45)
+        finally:
+            crop.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["probe"]:
+        run_probe()
+    else:
+        unittest.main()
