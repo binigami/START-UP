@@ -79,13 +79,13 @@ def draw(p, window):
             p.setBrush(tint(CYAN, alpha))
             radius = r + window.pulse * (1 if r == 3 else 2)
             p.drawEllipse(QRectF(21-radius, 15-radius, 2*radius, 2*radius))
-        label(p, QRect(35, 0, 86, 30), window.clock, 13, TEXT, True)
+        label(p, QRect(35, 0, 86, 30), window.tools.countdown or window.clock, 13, TEXT, True)
         if window.underMouse():
             for rect, mode in quick_actions():
                 rounded(p, rect, 13, ELEVATED)
                 paint(p, mode, rect.adjusted(5, 5, -5, -5), CYAN)
         else:
-            paint(p, "folder", QRect(155, 6, 18, 18), MUTED)
+            paint(p, "timer" if window.tools.countdown else "folder", QRect(155, 6, 18, 18), MUTED)
         return
 
     if card:

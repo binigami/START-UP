@@ -2,7 +2,7 @@
 
 Engineering and product baseline • 15 December 2026 • Windows 11 desktop and proposed Android companion
 
-This document has two byte-identical entry points, FULL_PROJECT_BLUEPRINT.txt and PROJECT_SPEC.md. Read sections 1–4 to understand what runs today. Section 5 defines the destination. Section 6 gives a new contributor a reproducible way to build, extend, test and publish it. The four delivery numbers used in commits describe working vertical slices. The two-digit catalog numbers describe end-user capabilities. Delivery #4 covers parts of catalog #02 and #03, for example. Never infer shipping status from a catalog number.
+This document has two byte-identical entry points, FULL_PROJECT_BLUEPRINT.txt and PROJECT_SPEC.md. Read sections 1–4 to understand what runs today. Section 5 defines the destination. Section 6 gives a new contributor a reproducible way to build, extend, test and publish it. The six delivery numbers used in commits describe working vertical slices. The two-digit catalog numbers describe end-user capabilities. Delivery #4 covers parts of catalog #02 and #03, for example. Never infer shipping status from a catalog number.
 
 ## 1. The product and its economics
 
@@ -20,7 +20,7 @@ Offer seven days of full use, followed by a one-time personal unlock at USD 3.99
 
 ### Privacy boundary and future peer model
 
-The four desktop slices work locally. There is no running Android companion, paired transport, cloud clipboard, storefront, automatic updater or production plugin marketplace in this checkout. The disabled phone badge is a placeholder. Current local SQLite rows and staged files are sensitive. Do not assume encrypted storage, malware screening or automatic secure erasure.
+The six desktop slices work locally. There is no running Android companion, paired transport, cloud clipboard, storefront, automatic updater or production plugin marketplace in this checkout. The unused phone placeholder has given way to the Focus and Notes triggers. Current local SQLite rows and staged files are sensitive. Do not assume encrypted storage, malware screening or automatic secure erasure.
 
 The proposed default is direct, local peer-to-peer transport without a content relay. Discover only when enabled. Pair in person using expiring QR material, compare identities on both screens and retain per-peer public identities in OS-protected storage. Authenticate each connection with a reviewed secure transport, rotate session keys and bind protocol version, device identity and permissions to the session. Never equate LAN presence with trust. Expose separate grants for clipboard, files, notifications, camera, audio and remote input. Let either device revoke a pairing or pause sharing. Default to a visible transfer request. Do not silently fall back to public servers when discovery fails.
 
@@ -94,6 +94,8 @@ Paths are relative to the checkout. Each Python entry describes responsibility. 
 
 ### backend/modules
 
+- `backend/modules/scratchpad.py` Local draft with trailing-edge commits and explicit clipboard exports.
+- `backend/modules/focus_timer.py` Deadline-driven focus sessions and on-demand machine vitals.
 - `backend/modules/__init__.py` Self-contained feature plugins.
 - `backend/modules/base.py` Plugin lifecycle and routing contract.
 - `backend/modules/call_focus_guard.py` Reserved. Call-aware focus controls.
@@ -113,6 +115,7 @@ Paths are relative to the checkout. Each Python entry describes responsibility. 
 
 ### backend/workers
 
+- `backend/workers/audit_documents.py` Real audit documents and independent decoders, always outside the GUI process.
 - `backend/workers/__init__.py` Ephemeral out-of-process workers.
 - `backend/workers/document_pdf.py` Offline flowing DOCX export for text, inline pictures and table rows.
 - `backend/workers/media_controls.py` GSMTC transport, system media keys and timeline snapshots.
@@ -131,6 +134,9 @@ Paths are relative to the checkout. Each Python entry describes responsibility. 
 
 ### frontend
 
+- `frontend/scratchpad_view.py` One local draft and a separate, scrollable list of reusable text.
+- `frontend/focus_view.py` Pomodoro controls and visible-only system readings.
+- `frontend/tool_pages.py` Lazy desk pages, keyboard focus and shared countdown indicators.
 - `frontend/__init__.py` Windows desktop pill, interactive previews and native tray controls.
 - `frontend/app.py` Attach the Windows pill and tray to a running backend.
 - `frontend/card_renderer.py` Paint the pill contents and derive hit regions from the same layout.
@@ -166,11 +172,13 @@ Paths are relative to the checkout. Each Python entry describes responsibility. 
 
 - `tests/__init__.py` Unmocked live verification suites.
 - `tests/audit_desktop.py` Drive the running main.py event loop, including native clicks and Qt MIME drops.
-- `tests/audit_files.py` Real audit documents and independent decoders, always outside the GUI process.
+- `tests/audit_files.py` Subprocess entry for the audit document worker.
 - `tests/audit_input.py` Physical Windows input confined to the audit's own windows.
 
 ### tests/backend
 
+- `tests/backend/test_scratchpad.py` Scratchpad storage and native clipboard integration.
+- `tests/backend/test_focus_timer.py` Focus lifecycle, clock and power tests.
 - `tests/backend/__init__.py` Test package marker.
 - `tests/backend/test_bridge_loopback.py` Reserved. Local peer transport loopback verification.
 - `tests/backend/test_capture_ocr.py` Live Windows OCR with a private clipboard and isolated SQLite history.
@@ -181,6 +189,7 @@ Paths are relative to the checkout. Each Python entry describes responsibility. 
 
 ### tests/frontend
 
+- `tests/frontend/tool_checks.py` Interactive desktop tool and shared page geometry assertions.
 - `tests/frontend/__init__.py` Test package marker.
 - `tests/frontend/media_checks.py` Drive actual Qt controls against a dedicated event bus.
 - `tests/frontend/test_shell_ui.py` Exercise the visible native pill and measure the full launcher at rest.
@@ -233,9 +242,31 @@ MediaHUD owns the queue, writers and process teardown. The child requests Global
 - media.shuffle carries an explicit boolean target. media.repeat carries Off=0, All=2, One=1. Cycle 0 → 2 → 1 → 0. The worker constructs the actual WinRT enum NONE, LIST or TRACK. Keep both buttons available for an active player despite conservative capability flags. Apply the local intent immediately, including rapid consecutive changes, publish a response, then reconcile. A player may decline or ignore a change. Do not claim Spotify compatibility from a local test alone. No session means no transport targets.
 - media.volume, media.mute and media.brightness operate on system hardware, not the selected track. Clamp levels to 0–100. Use Core Audio endpoint scalar/mute and WMI brightness for the matching primary panel, with DDC fallback for a compatible monitor. Unavailable devices disable the corresponding control. Avoid writing a laptop panel when a different display is primary. Test primary monitor changes, disconnected devices, sleep and wake. media.refresh requests fresh session information. Page close must release native handlers and child handles. Inspect the complete process tree while open, after Back and after repeated activation.
 
+### Delivery #5 | Focus Timer and System Glance
+
+Press Alt+T or click the timer icon. Choose Focus 25m, Break 5m or Long 15m. Custom reveals shortcuts for 15, 45 and 60 minutes plus a 1–180 minute input. Set chooses a focus duration. Start begins timing, Pause preserves fractional seconds and Resume continues. Reset restores the selected duration. Skip advances without a completion notification. Chime is optional and starts off. Back restores Shelf. Press the shortcut again to collapse. A running timer replaces the rest clock and puts a countdown in the Shelf, Media, Clipboard and Notes headers. Pause and reset remove it.
+
+BackendService sends focus.toggle. The registry loads focus_timer. Commands on focus.command are tuples beginning with start, pause, resume, reset, skip_phase, set_preset, chime or glance. The backend stores a monotonic deadline and schedules only the next second boundary while running. Each callback verifies its identity under a lock so cancelled ticks cannot alter a replacement session. focus.state carries phase, label, status, total and remaining seconds, plus the chime setting. On expiry a completed snapshot with zero seconds goes to focus.completed exactly once. The next phase is ready and idle. Focus queues a five-minute break. A break returns to the chosen focus duration. The shell.card event gives a short confirmation at rest or an unobtrusive tip over an open page so edits and media stay in place. Sessions do not survive process exit.
+
+FocusView requests focus.glance on entry and every three seconds while visible. Closing the page stops this refresh. Windows power status supplies battery percent and AC connection when available. A desktop without a battery shows No battery. App MB is summed process RSS including child workers. System RAM is machine-wide use. Network reports Windows connectivity without probing an external server. It cannot guarantee a particular website is reachable. The active glance reading can differ from the resting process tree measured by the launcher audit.
+
+### Delivery #6 | Quick Scratchpad and pinned snippets
+
+Alt+N or the note icon opens the Notes page. Quick Note supports Unicode and multiple lines. The count is in Python characters up to 10,000. Copy Note exports the whole draft. Clear empties it. Snippets opens an independent scroll area. Add Snippet opens a label and multiline text editor. Save returns to the list on success. Cancel abandons that form. Each row provides Copy, Edit and Delete. Whitespace-only fields and exact duplicate bodies are rejected. The saved list is independent of transient clipboard history. Copying a snippet can create a normal history entry subject to the existing filters. Deleting a snippet does not erase that clipboard copy.
+
+The scratchpad module owns scratchpad.command requests and scratchpad.state snapshots. The snapshot includes note, saved, snippets and message. Autosave replaces a single pending 400 ms timer and commits the latest draft under the Database lock. Normal unload flushes pending work. An abrupt process kill before the delay can lose the last edit. The scratchpad_notes table has a single row with id 1. pinned_snippets uses stable integer IDs and unique content. SQLite and clipboard text are local and unencrypted. Avoid storing passwords or other secrets. Storage failure and clipboard contention must never produce false success messages.
+
+### Shared integration and verification
+
+The six global shortcuts are Ctrl+Alt+Shift+P for visibility, Alt+O for OCR, Alt+P for pins, Alt+M for Media, Alt+T for Focus and Alt+N for Notes. ToolPages creates pages lazily and forwards background events to Qt signals. Keyboard activation is scoped to the tool pages. The active file job and region selector retain priority. ModuleRegistry.unregister(name) detaches owned subscriptions and drop routes before teardown. Updating an older custom config requires adding focus_timer and scratchpad to enabled_modules if absent.
+
+Run the eight suites in section 6 with the existing pill closed. The live audit uses a disposable copy of the checkout. It types into a real editor, waits for autosave, adds a snippet, verifies a clipboard round trip and checks one corresponding history entry. It runs the countdown during Media, history, merges, compression, pinning and OCR. The drift check compares every observed remaining value with elapsed monotonic time. The idle check runs after reset with the pages closed.
+
+Windows 11 verification on 2026-12-15: 29 tests passed across eight pytest suites in 81.31 s. The isolated live desktop audit exited 0. All six hotkeys, physical cursor input, native note typing, clipboard history, ten successive transformations, six OCR selections and movable reference pins passed. Focus recorded 73 ticks with 29 ms maximum deviation from the monotonic reference. The Media-open process tree measured 54.28 MB. Post-stress peak was 20.54 MB, settled RSS was 21.34 MB and both CPU samples were 0.0% with no residual workers. A separate start_app.bat launch was visible at the top center and hit-tested. The trimmed resting process tree sampled 9.27 MB and 0.0% CPU over five seconds. These readings are machine-specific. FFmpeg was unavailable, so the audit covered the missing-codec path.
+
 ## 5. End-state product catalogue
 
-These numbers index capabilities, independently of the four delivery milestones above. Treat every entry as proposed unless it explicitly identifies a delivered subset. All shortcuts beyond section 4 are proposed defaults subject to conflict checks. Each expected result is an acceptance criterion. The last pillar separates power actions from visibility and software distribution from extensibility. #58 illustrates the open extension slot.
+These numbers index capabilities, independently of the six delivery milestones above. Treat every entry as proposed unless it explicitly identifies a delivered subset. All shortcuts beyond section 4 are proposed defaults subject to conflict checks. Each expected result is an acceptance criterion. The last pillar separates power actions from visibility and software distribution from extensibility. #58 illustrates the open extension slot.
 
 ### Pillar 1 · Living top pill and ambient awareness
 
@@ -483,7 +514,7 @@ These numbers index capabilities, independently of the four delivery milestones 
 
 ### Pillar 4 · Focus, study and workspace mastery
 
-#### #35 Pomodoro and focus timer
+#### #35 Pomodoro and focus timer (desktop countdown implemented)
 
 - **Trigger** Choose focus and break lengths, then start a round.
 - **Surface** A remaining-time badge expands to Pause, Skip and End.
@@ -504,7 +535,7 @@ These numbers index capabilities, independently of the four delivery milestones 
 - **Expected result** Wheel input clamps opacity to 35–100%. Copy exports the picture and closing frees it.
 - **Implementation** Retain the crop in the Qt card, hide the shell during selection and remove closed window references. Test repeated pins and display disconnect.
 
-#### #38 Scratchpad and notes drawer
+#### #38 Scratchpad and notes drawer (desktop draft and snippets implemented)
 
 - **Trigger** Open Notes and type a short thought or paste a citation.
 - **Surface** Expand one editor with autosave state, recent notes and search.
@@ -719,7 +750,7 @@ For heavy work define an explicit worker request, result, error and cancellation
 Keep the same PowerShell environment. Save current clipboard work and close unrelated media players before the controlled tests. Live tests move the cursor, change clipboard contents and exercise desktop shortcuts. Avoid typing during them.
 
 ```powershell
-& $python -m pytest tests/backend/test_core_backend.py tests/backend/test_file_transformer.py tests/backend/test_capture_ocr.py tests/backend/test_clipboard_history.py tests/backend/test_media_hud.py tests/frontend/test_shell_ui.py -v
+& $python -m pytest tests/backend/test_core_backend.py tests/backend/test_file_transformer.py tests/backend/test_capture_ocr.py tests/backend/test_clipboard_history.py tests/backend/test_media_hud.py tests/backend/test_focus_timer.py tests/backend/test_scratchpad.py tests/frontend/test_shell_ui.py -v
 if ($LASTEXITCODE) { throw 'Regression suite failed' }
 & $python -m backend.workers.media_probe WindowsProbe.test_live_players
 if ($LASTEXITCODE) { throw 'Player fixture failed' }
@@ -729,7 +760,7 @@ if ($LASTEXITCODE) { throw 'Desktop audit failed' }
 git diff --check
 ```
 
-Review the six suites separately. Core checks path safety, persistence and routing. Transformer covers generated documents and output handling. Capture checks actual OCR and cleanup. History tests filtering and deduplication. Media checks control projections, timing, fallback and lifecycle. Shell checks layouts and input. The separate audit stresses the live desktop. Keep its tracked audit helpers. Inspect first-party source with AST import checks and a 349-line maximum. Do not count installed packages as application code.
+Review the eight suites separately. Core checks path safety, persistence and routing. Transformer covers generated documents and output handling. Capture checks actual OCR and cleanup. History tests filtering and deduplication. Media checks control projections, timing, fallback and lifecycle. Focus checks native shortcut registration, phase transitions and independent teardown. Scratchpad checks SQLite reload, Unicode and clipboard integration. Shell checks layouts and input. The separate audit stresses the live desktop. Keep its tracked audit helpers. Inspect first-party source with AST import checks and a 349-line maximum. Do not count installed packages as application code.
 
 For real-player acceptance open one seekable track in Spotify and one in Edge. Press Alt+M and identify each source separately. Seek to 25%, 75% and back to 10%, including one drag across several timestamps. Compare the player's position with the local label after the lock expires. Toggle Shuffle twice and cycle repeat through all three states. Check the player itself after each acknowledgement. A provider may decline commands even when the UI is responsive. Record provider version, timeline availability, requested target, boolean result and observed state. Test track changes during the lock, close the player and confirm old data disappears.
 

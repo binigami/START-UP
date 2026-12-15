@@ -72,6 +72,8 @@ class MediaView(QWidget):
         self.back.clicked.connect(window.close_media)
         head.addWidget(self.back)
         head.addWidget(_lab("Media", 13, True))
+        if hasattr(window, "tools"):
+            window.tools.badge(head)
         head.addStretch()
         self.source = _btn("System", symbol="chevron_right")
         self.source.setFixedWidth(168)

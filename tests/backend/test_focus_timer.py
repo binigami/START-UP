@@ -1,0 +1,85 @@
+"""Focus lifecycle, clock and power tests."""
+import time
+import unittest
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from threading import Event
+from unittest.mock import patch
+from backend.service import BackendService
+from backend.modules.focus_timer import FocusTimer
+
+
+class FocusTests(unittest.TestCase):
+    def test_independent_unload(self):
+        with BackendService() as service:
+            bus = service.bus
+            names = ("file_transformer", "shelf_memory", "capture_ocr", "clipboard_history", "media_hud")
+            retained = {name: service.registry.owners[name][0] for name in names}
+            listeners = {topic: tuple(bus._listeners[topic]) for module in retained.values()
+                         for topic in module.capabilities().topics}
+            bus.publish("focus.command", ("start",))
+            timer = service.registry.owners["focus_timer"][0]
+            for module, channel in (("focus_timer", "focus.command"), ("scratchpad", "scratchpad.command")):
+                self.assertTrue(service.registry.unregister(module))
+                self.assertFalse(service.registry.unregister(module))
+                self.assertFalse(bus._listeners[channel])
+                for topic, callbacks in listeners.items():
+                    self.assertTrue(callbacks)
+                    self.assertEqual(tuple(bus._listeners[topic]), callbacks)
+            self.assertIsNone(timer.timer)
+            self.assertEqual(set(service.registry.loaded), set(retained.values()))
+
+    def test_native_bindings(self):
+        import ctypes
+        user = ctypes.windll.user32
+        with BackendService() as service:
+            for index, (modifier, code, _) in enumerate(service.hotkeys.bindings, 700):
+                self.assertTrue(user.RegisterHotKey(None, index, modifier | 0x4000, code),
+                                (modifier, chr(code)))
+                user.UnregisterHotKey(None, index)
+
+    def test_clock(self):
+        with BackendService() as service:
+            timer = next(m for m in service.registry.loaded if isinstance(m, FocusTimer))
+            bindings = {(a, b) for a, b, _ in service.hotkeys.bindings}
+            self.assertEqual(len(bindings), 6)
+            self.assertIn((1, ord("T")), bindings)
+            for mode, minutes, expected in [
+                ("focus", None, 25), ("break", None, 5), ("long", None, 15),
+                ("custom", -10, 1), ("custom", 0, 1), ("custom", 9999, 180),
+                ("custom", None, 25), ("custom", 45, 45), ("custom", 60, 60)
+            ]:
+                timer.set_preset(mode, minutes)
+                self.assertEqual(timer.get_state()["remaining"], expected * 60)
+            for _ in range(20):
+                timer.start()
+                timer.pause()
+                self.assertIsNone(timer.timer)
+                timer.resume()
+                timer.reset()
+                self.assertIsNone(timer.timer)
+            done = Event()
+            calls = []
+            stop = service.bus.subscribe("focus.completed", lambda s: (calls.append(s), done.set()))
+            timer.start(1)
+            with timer.lock:
+                timer.deadline = time.monotonic() + .1
+            self.assertTrue(done.wait(2))
+            self.assertEqual(calls[0]["remaining"], 0)
+            self.assertEqual(timer.get_state()["phase"], "break")
+            self.assertIsNone(timer.timer)
+            timer.skip_phase()
+            self.assertEqual(timer.get_state()["phase"], "focus")
+            self.assertEqual(len(calls), 1)
+            stop()
+            with patch("backend.modules.focus_timer.power", return_value=(None, None)):
+                self.assertIsNone(timer.get_system_glance()["battery"])
+            self.assertGreater(timer.get_system_glance()["rss"], 0)
+        self.assertFalse(service.bus._listeners["focus.command"])
+        self.assertIsNone(timer.timer)
+
+
+if __name__ == "__main__":
+    unittest.main()

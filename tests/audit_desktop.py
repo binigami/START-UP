@@ -71,8 +71,8 @@ def history(ui):
         assert (clipboard.copy_file if value == file else clipboard.copy_text)(value)
         settle(1.4)
     rows = db.clipboard_items()
-    assert sorted(x.text for x in rows) == sorted((text, url, file))
-    assert len([x for x in db.query_recent_context() if x.source == "pc_clipboard"]) == 3
+    assert sorted(x.text for x in rows) == sorted((text, url, file, "Quick snippet 2026"))
+    assert len([x for x in db.query_recent_context() if x.source == "pc_clipboard"]) == 4
     click(w, QPoint(w.width()//2, 2))
     wait(w.header.isVisible)
     settle(.4)
@@ -81,7 +81,8 @@ def history(ui):
     view = w.history_panel
     for i, item in enumerate(view.items):
         click(view.rows[i][1])
-        assert clipboard.read() == (item.kind, (item.text,))
+        assert w.bus.get_latest("history.copied"), (i, item.kind)
+        wait(lambda: clipboard.read() == (item.kind, (item.text,)), 2)
     click(view.rows[0][2])
     assert db.clipboard_items()[0].pinned
     click("Back")
@@ -181,7 +182,11 @@ def boundaries(w):
 
 def exercise(ui):
     w = ui.window
+    import time
+    ticks = []
+    unsubscribe = w.bus.subscribe("focus.state", lambda s: ticks.append((time.monotonic(), s)))
     sensor(ui)
+    assert w.tools.countdown
     ui.tray.build_menu()
     for action, state in zip(ui.tray.menu.actions(), ("rest", "peek", "expanded", "drop_action", "drop_action")):
         action.trigger()
@@ -207,4 +212,14 @@ def exercise(ui):
     settle(.5)
     print("10 successive transformations passed")
     captures(ui)
+    unsubscribe()
+    running = [(at, s["remaining"]) for at, s in ticks if s["status"] == "running"]
+    assert len(running) > 10 and w.tools.countdown
+    first, initial = running[0]
+    drift = max(abs(initial - left - (at - first)) for at, left in running)
+    print(f"Focus during media, history, transformations and captures: {len(running)} ticks, max drift {drift:.3f}s")
+    assert drift < 1.05
+    w.bus.publish("focus.command", ("reset",))
+    assert not w.tools.countdown
+    settle(.5)
     assert not set(sys.modules).intersection({"fitz", "PIL", "docx", "pptx", "openpyxl", "winrt"})

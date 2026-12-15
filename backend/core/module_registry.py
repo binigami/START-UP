@@ -15,6 +15,7 @@ class ModuleRegistry:
         self.loaded = []
         self.subscriptions = []
         self.drop_handlers = []
+        self.owners = {}
 
     def discover(self):
         result = {}
@@ -47,10 +48,11 @@ class ModuleRegistry:
             try:
                 module.on_load(self.bus, self.db, self.config)
                 self.loaded.append(module)
+                self.owners[name] = (module, [])
                 for topic in caps.topics:
                     def receive(payload, owner=module, channel=topic):
                         owner.on_event(channel, payload)
-                    self.subscriptions.append(self.bus.subscribe(topic, receive))
+                    self.owners[name][1].append(self.bus.subscribe(topic, receive))
                 if caps.accepts_drops:
                     self.drop_handlers.append(module)
             except Exception:
@@ -71,14 +73,26 @@ class ModuleRegistry:
             raise failure
         return False
 
+    def unregister(self, name):
+        entry = self.owners.pop(name, None)
+        if not entry:
+            return False
+        module, stops = entry
+        for stop in stops:
+            stop()
+        if module in self.drop_handlers:
+            self.drop_handlers.remove(module)
+        self.loaded.remove(module)
+        try:
+            module.on_unload()
+        except Exception:
+            logging.exception("Plugin shutdown failed")
+        return True
+
     def close(self):
         self.drop_handlers.clear()
         for unsubscribe in self.subscriptions:
             unsubscribe()
         self.subscriptions.clear()
-        for module in reversed(self.loaded):
-            try:
-                module.on_unload()
-            except Exception:
-                logging.exception("Plugin shutdown failed")
-        self.loaded.clear()
+        for name in reversed(tuple(self.owners)):
+            self.unregister(name)

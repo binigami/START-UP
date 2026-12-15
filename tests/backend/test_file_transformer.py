@@ -3,7 +3,6 @@ from pathlib import Path
 import os
 import subprocess
 import sys
-import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -229,12 +228,14 @@ def verify_live():
                 db.execute("DELETE FROM context_items WHERE instr(text, ?) > 0", (folder.name,))
 
 
-class TransformerChecks(unittest.TestCase):
-    def test_worker_and_shelf(self):
-        verify_live()
+if __name__ != "__main__":
+    # Keep test discovery out of the measured service subprocess.
+    import unittest
 
-
-if __name__ == "__main__":
+    class TransformerChecks(unittest.TestCase):
+        def test_worker_and_shelf(self):
+            verify_live()
+else:
     if len(sys.argv) == 1:
         verify_live()
     elif sys.argv[1] == "fixtures":

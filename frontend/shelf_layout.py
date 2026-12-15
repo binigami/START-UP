@@ -2,6 +2,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QSlider, QVBoxLayout, QWidget
 from frontend.shelf_widgets import StripScroll, TILE_H, _btn, _lab
+from frontend.tool_pages import ToolPages
 from frontend.themes import EMERALD, MUTED, font
 
 PRESETS = {"500 KB": 500000, "1 MB": 1000000, "2 MB": 2000000}
@@ -22,8 +23,10 @@ class ShelfLayout:
         head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(8)
         self.title_label = _lab("Shelf · 0", 13, True)
-        self.title_label.setFixedWidth(82)
+        self.title_label.setFixedWidth(76)
         head.addWidget(self.title_label)
+        self.tools = ToolPages(self)
+        self.tools.badge(head)
         head.addStretch(1)
         for name, mode in (("Grab Text", "ocr"), ("Pin Screen", "pin")):
             button = _btn(name, symbol=mode, compact=True)
@@ -36,10 +39,8 @@ class ShelfLayout:
         history = _btn("Clipboard", symbol="clipboard", compact=True)
         history.clicked.connect(self.show_history)
         head.addWidget(history)
-        phone = _btn("Send to Phone", symbol="phone")
-        phone.setEnabled(False)
-        phone.setToolTip("Phone pairing is not available yet")
-        head.addWidget(phone)
+        self.tools.buttons(head)
+        head.addStretch(1)
         self.clear_btn = _btn("Clear", symbol="trash", compact=True)
         self.collapse_btn = _btn("Collapse", symbol="chevron_up", compact=True)
         self.clear_btn.clicked.connect(self._on_clear)
@@ -164,6 +165,7 @@ class ShelfLayout:
         if self.media_panel is not None and not self.media_panel.isHidden():
             self.rest()
             return
+        self.tools.hide()
         self.drawer()
         if self.history_panel:
             self.history_panel.hide()
@@ -178,5 +180,19 @@ class ShelfLayout:
 
     def close_media(self):
         self.media_panel.hide()
+        self._sync_mode(None)
+        self.hint_label.setVisible(not self.items)
+
+    def show_history(self):
+        from frontend.clipboard_view import ClipboardView
+        self._hide_studio(None)
+        if self.history_panel is None:
+            self.history_panel = ClipboardView(self)
+            self.root_layout.addWidget(self.history_panel)
+        self.history_panel.refresh()
+        self.history_panel.show()
+
+    def close_history(self):
+        self.history_panel.hide()
         self._sync_mode(None)
         self.hint_label.setVisible(not self.items)

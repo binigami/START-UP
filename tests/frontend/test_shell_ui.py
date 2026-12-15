@@ -241,6 +241,8 @@ class FrontendChecks(unittest.TestCase):
                 QTest.qWait(80)
                 self._assert_clean(w, ("Clipboard", "Back"))
                 w.close_history()
+                from tests.frontend.tool_checks import check_tools
+                check_tools(self, w)
                 w.media_btn.click()
                 QTest.qWait(350)
                 page = w.media_panel
@@ -269,6 +271,7 @@ class FrontendChecks(unittest.TestCase):
                 QTest.mouseClick(w, Qt.LeftButton, pos=quick_actions()[0][0].center())
                 QTest.qWait(500)
                 self.assertFalse(w.isVisible())
+                self._assert_clean(ui.selector, ())
                 QTest.keyClick(ui.selector, Qt.Key_Escape)
                 QTest.qWait(500)
                 self.assertTrue(w.isVisible())
@@ -278,6 +281,7 @@ class FrontendChecks(unittest.TestCase):
                 QTest.mouseRelease(ui.selector, Qt.LeftButton, pos=QPoint(180, 90))
                 QTest.qWait(450)
                 self.assertTrue(ui.pins[0].isVisible())
+                self._assert_clean(ui.pins[0], ())
                 ui.pins[0].close()
                 w.rest()
                 self._settle(w, QTest)
@@ -320,7 +324,7 @@ class FrontendChecks(unittest.TestCase):
 
         for wd in widgets:
             rect = window_rect(wd)
-            if wd in (w.strip, w.merge_grid_widget) or w.strip.isAncestorOf(wd) or w.merge_grid_widget.isAncestorOf(wd):
+            if any(root is wd or root.isAncestorOf(wd) for root in (getattr(w,"strip",None), getattr(w,"merge_grid_widget",None)) if root is not None):
                 continue
             self.assertTrue(win.contains(rect),
                             f"{wd.__class__.__name__}({getattr(wd, 'text', lambda: '')()!r}) clipped: {rect} outside {win}")

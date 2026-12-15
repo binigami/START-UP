@@ -20,6 +20,10 @@ class Database:
             PRAGMA max_page_count=8192;
             CREATE TABLE IF NOT EXISTS context_items (
                 id INTEGER PRIMARY KEY, kind TEXT, text TEXT, created_at REAL);
+            CREATE TABLE IF NOT EXISTS scratchpad_notes (
+                id INTEGER PRIMARY KEY CHECK(id=1), content TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS pinned_snippets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, content TEXT NOT NULL UNIQUE);
             CREATE TABLE IF NOT EXISTS transfer_logs (
                 id INTEGER PRIMARY KEY, peer TEXT, status TEXT, created_at REAL);
         """)

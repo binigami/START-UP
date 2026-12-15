@@ -62,7 +62,7 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
         self.reposition()
         self._hide_studio(None)
         self.machine.changed.connect(self.transition)
-        self.card_received.connect(self.machine.offer, Qt.QueuedConnection)
+        self.card_received.connect(self.tools.offer, Qt.QueuedConnection)
         self.unsubscribe = bus.subscribe("shell.card", self.receive)
         self.toggle_requested.connect(self.toggle, Qt.QueuedConnection)
         self.capture_active = False
@@ -134,6 +134,7 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
         return QRect(screen.x() + (screen.width() - width) // 2, screen.y() + self.offset, width, height)
 
     def transition(self, state, card):
+        self.tools.hide()
         if self.media_panel:
             self.media_panel.hide()
         if self.history_panel:
@@ -328,17 +329,3 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
     def finish_fade(self):
         if self.suppressed:
             self.hide()
-
-    def show_history(self):
-        from frontend.clipboard_view import ClipboardView
-        self._hide_studio(None)
-        if self.history_panel is None:
-            self.history_panel = ClipboardView(self)
-            self.root_layout.addWidget(self.history_panel)
-        self.history_panel.refresh()
-        self.history_panel.show()
-
-    def close_history(self):
-        self.history_panel.hide()
-        self._sync_mode(None)
-        self.hint_label.setVisible(not self.items)

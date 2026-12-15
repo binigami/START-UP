@@ -78,7 +78,7 @@ def isolated():
         if "--suites" in sys.argv:
             for test in ("backend/test_core_backend", "backend/test_file_transformer",
                          "backend/test_capture_ocr", "backend/test_clipboard_history", "backend/test_media_hud",
-                         "frontend/test_shell_ui"):
+                         "backend/test_focus_timer", "backend/test_scratchpad", "frontend/test_shell_ui"):
                 subprocess.run([sys.executable, "-u", f"tests/{test}.py"], cwd=root, check=True)
         else:
             from ctypes import wintypes

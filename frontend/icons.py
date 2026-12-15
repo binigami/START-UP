@@ -3,6 +3,12 @@ from PySide6.QtCore import Qt, QRectF, QPointF
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 
 LINES = {
+    "timer": "8 2 12 2|10 2 10 5|15 6 17 4|10 8 10 12 13 13",
+    "reset": "3 3 3 8 8 8|3 8 6 4 12 3 17 7 17 13 13 17 7 17 4 14",
+    "note": "4 2 16 2 16 13 11 18 4 18 4 2|11 18 11 13 16 13|7 6 13 6|7 9 11 9",
+    "battery": "2 6 16 6 16 14 2 14 2 6|18 9 18 11|5 9 5 11 10 11 10 9 5 9",
+    "wifi": "2 7 6 5 10 4 14 5 18 7|5 10 10 8 15 10|8 13 10 12 12 13|10 16 10 17",
+    "add": "3 10 17 10|10 3 10 17",
     "shuffle": "2 5 5 5 15 15 18 15|2 15 5 15 8 12|12 8 15 5 18 5|15 2 18 5 15 8|15 12 18 15 15 18",
     "repeat": "3 10 3 6 15 6|12 3 15 6 12 9|17 10 17 14 5 14|8 11 5 14 8 17",
     "one": "3 11 3 5 15 5|13 3 15 5 13 7|17 9 17 15 5 15|7 13 5 15 7 17|9 9 10 8 10 12",
@@ -46,6 +52,8 @@ def paint(p, name, rect, color="#E2E8F0"):
     if name == "media":
         p.drawEllipse(QRectF(2, 13, 5, 4))
         p.drawEllipse(QRectF(11, 11, 5, 4))
+    elif name == "timer":
+        p.drawEllipse(QRectF(3, 5, 14, 14))
     elif name == "sun":
         p.drawEllipse(QRectF(6, 6, 8, 8))
     if name in BOX:

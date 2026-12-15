@@ -19,6 +19,7 @@ class ClipboardView(QWidget):
         self.title = _lab("Clipboard", 13, True, TEXT)
         header.addWidget(back)
         header.addWidget(self.title, 1)
+        window.tools.badge(header)
         for name, step in (("Previous", -4), ("Next", 4)):
             button = _btn(name, symbol="chevron_left" if step < 0 else "chevron_right", compact=True)
             button.clicked.connect(lambda _, n=step: self.refresh(n))

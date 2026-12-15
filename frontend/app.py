@@ -122,6 +122,7 @@ class FrontendApp(QObject):
         self.service.hotkeys.close()
         self.stop_capture()
         self.stop_media()
+        self.window.tools.close()
         if self.window.media_panel:
             self.window.media_panel.detach()
         for pin in list(self.pins):

@@ -19,6 +19,8 @@ class BackendService:
         self.registry = ModuleRegistry(self.bus, self.db, self.config)
         self.hotkeys = HotkeyManager([
             (0x0007, ord("P"), self._request_toggle),
+            (1, ord("T"), lambda: self.bus.publish("focus.toggle", None)),
+            (1, ord("N"), lambda: self.bus.publish("scratchpad.toggle", None)),
             (1, ord("M"), lambda: self.bus.publish("media.toggle", None)),
             (1, ord("O"), lambda: self.bus.publish("capture.select", "ocr")),
             (1, ord("P"), lambda: self.bus.publish("capture.select", "pin")),
