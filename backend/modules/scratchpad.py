@@ -30,14 +30,18 @@ class Scratchpad(BaseModule):
         return False
 
     def on_event(self, topic, command):
-        name, *args = command
-        if name in ("save_note", "clear_note", "copy_note", "add_snippet",
-                    "update_snippet", "delete_snippet", "copy_snippet"):
-            with self.lock:
-                try:
-                    getattr(self, name)(*args)
-                except Error:
-                    self._state("Storage unavailable")
+        if not isinstance(command, (tuple, list)) or not command or not isinstance(command[0], str):
+            return
+        name, args = command[0], command[1:]
+        arity = {"save_note": 1, "clear_note": 0, "copy_note": 0, "add_snippet": 2,
+                 "update_snippet": 3, "delete_snippet": 1, "copy_snippet": 1}
+        if name not in arity or len(args) != arity[name]:
+            return
+        with self.lock:
+            try:
+                getattr(self, name)(*args)
+            except Error:
+                self._state("Storage unavailable")
 
     def _state(self, message=""):
         self.bus.publish("scratchpad.state", dict(note=self.note, snippets=tuple(self.rows),

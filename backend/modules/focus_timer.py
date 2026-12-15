@@ -12,9 +12,10 @@ def power():
     status = (ctypes.c_ubyte * 12)()
     if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
         return None, None
-    if status[1] & 128 or status[2] > 100:
-        return None, None
-    return status[2], status[0] == 1 if status[0] < 2 else None
+    has_battery = not status[1] & 128 and status[2] <= 100
+    battery = status[2] if has_battery else None
+    ac = status[0] == 1 if status[0] < 2 else None
+    return battery, ac
 
 
 class FocusTimer(BaseModule):
@@ -30,10 +31,16 @@ class FocusTimer(BaseModule):
         self.set_preset("focus")
 
     def on_event(self, topic, command):
-        action, *args = command
-        if action in ("start", "pause", "resume", "reset", "skip_phase", "set_preset"):
-            getattr(self, action)(*args)
-        elif action == "chime":
+        if not isinstance(command, (tuple, list)) or not command or not isinstance(command[0], str):
+            return
+        action, args = command[0], command[1:]
+        if action == "start":
+            self.start(*args[:2])
+        elif action in ("pause", "resume", "reset", "skip_phase"):
+            getattr(self, action)()
+        elif action == "set_preset" and args:
+            self.set_preset(args[0], args[1] if len(args) > 1 else None)
+        elif action == "chime" and args:
             self.chime = bool(args[0])
             self._emit()
         elif action == "glance":
@@ -65,7 +72,7 @@ class FocusTimer(BaseModule):
         with self.lock:
             default = {"break": 5, "long": 15}.get(mode, 25)
             try:
-                count = max(1, min(180, int(minutes)))
+                count = max(1, min(180, int(minutes))) if not isinstance(minutes, bool) else default
             except (TypeError, ValueError, OverflowError):
                 count = default
             self.phase = "break" if mode in ("break", "long") else "focus"
@@ -139,6 +146,7 @@ class FocusTimer(BaseModule):
         self.bus.publish("focus.completed", done)
         self.bus.publish("shell.card", SurfaceCard(done["label"] + " complete",
                                                   self.label + " ready · Alt+T", priority=5, status="focus"))
+        self._stop()
         if self.chime:
             ctypes.windll.user32.MessageBeep(0x40)
 
@@ -153,6 +161,7 @@ class FocusTimer(BaseModule):
                 rss += child.memory_info().rss
             except psutil.Error:
                 pass
+        battery = battery if battery is not None and 0 <= battery <= 100 else None
         return dict(battery=battery, ac=ac, rss=rss / 1e6,
                     ram=psutil.virtual_memory().percent,
                     online=bool(ctypes.windll.wininet.InternetGetConnectedState(None, 0)))

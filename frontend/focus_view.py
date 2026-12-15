@@ -103,6 +103,7 @@ class FocusView(QWidget):
             self.values.append(value)
         self.refresh = QTimer(self, interval=3000)
         self.refresh.timeout.connect(self.glance)
+        self.stop_state = self.bus.subscribe("focus.state", self.render)
         self.render(self.bus.get_latest("focus.state"))
 
     def send(self, *command):
@@ -131,7 +132,7 @@ class FocusView(QWidget):
             self.phase.setText("UNAVAILABLE")
             self.go.setEnabled(False)
             return
-        self.clock.setText(stamp(state["remaining"]))
+        self.clock.setText(stamp(state["remaining"]) if state["status"] != "completed" else "00:00")
         self.phase.setText(state["label"].upper()[:12])
         self.track.setRange(0, state["total"])
         self.track.setValue(state["total"] - state["remaining"])
@@ -162,3 +163,6 @@ class FocusView(QWidget):
 
     def detach(self):
         self.refresh.stop()
+        if self.stop_state is not None:
+            self.stop_state()
+            self.stop_state = None
