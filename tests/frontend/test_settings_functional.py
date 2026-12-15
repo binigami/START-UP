@@ -14,6 +14,9 @@ from contextlib import contextmanager
 def isolated_service():
     with tempfile.TemporaryDirectory(dir=ensure_safe_write_path(TEMP_DIR)) as tmp:
         service = BackendService()
+        from backend.core.database import Database
+        service.db.close()
+        service.db = service.registry.db = Database(Path(tmp)/"state.db")
         service.settings.close()
         store = SettingsStore(service.bus, Path(tmp)/"prefs.db")
         service.settings = service.config.settings = service.db.settings = store
@@ -150,7 +153,10 @@ class FunctionalSettings(unittest.TestCase):
             self.assertEqual(w.last_tab, "Focus" if tab=="Last tab" else tab)
             w.rest()
         s.set("tools.pin_default_opacity", 60)
-        ui.accept_crop("pin", QPixmap(120,80))
+        sample = QPixmap(120,80)
+        sample.fill(0xff2277bb)
+        ui.accept_crop("pin", sample)
+        self.assertEqual(ui.board.items()[0].source, "pinboard")
         self.assertAlmostEqual(ui.pins[-1].windowOpacity(), .6, places=2)
         ui.pins[-1].close()
         w.drawer()

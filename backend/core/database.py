@@ -84,16 +84,29 @@ class Database:
                 ORDER BY pinned DESC,created_at DESC,id DESC LIMIT -1 OFFSET ?)""", (self.history_limit(),))
             self._cap("context_items")
 
+    def pinboard_add(self, item):
+        with self.lock, self.conn:
+            self.conn.execute("DELETE FROM context_items WHERE source='pinboard' AND text=?", (item.text,))
+            self.conn.execute("""INSERT INTO context_items(kind,text,created_at,source,pinned)
+                VALUES (?,?,?,'pinboard',1)""", (item.kind,item.text,item.created_at))
+            old = self.conn.execute("""SELECT id,kind,text FROM context_items WHERE source='pinboard'
+                ORDER BY id DESC LIMIT -1 OFFSET ?""",(min(50,self.history_limit()),)).fetchall()
+            self.conn.executemany("DELETE FROM context_items WHERE id=?", [(row[0],) for row in old])
+        return [text for _,kind,text in old if kind=='file']
+
     def recent_shelf(self):
         with self.lock:
             rows = self.conn.execute("""SELECT kind,text,created_at,source,pinned FROM context_items
-                WHERE source IN ('pc_drop','file_transformer','ocr_hold')
+                WHERE source IN ('pc_drop','file_transformer','ocr_hold','pinboard')
                 ORDER BY created_at DESC,id DESC""")
-            return [ContextItem(*row) for row in rows]
+            items = {}
+            for row in rows:
+                items.setdefault(row[1], ContextItem(*row))
+            return list(items.values())
 
     def remove_shelf(self, item=None):
         with self.lock, self.conn:
-            sql = "DELETE FROM context_items WHERE source IN ('pc_drop','file_transformer','ocr_hold')"
+            sql = "DELETE FROM context_items WHERE source IN ('pc_drop','file_transformer','ocr_hold','pinboard')"
             if item is None:
                 self.conn.execute(sql)
             else:

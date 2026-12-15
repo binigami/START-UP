@@ -194,7 +194,6 @@ class FrontendChecks(unittest.TestCase):
                     paths.append(src)
                 for path in paths:
                     service.db.record_context_item(ContextItem("file", str(path), source="pc_drop", pinned=True))
-                    self.addCleanup(self.clean_record, str(path))
                 w.load_studio(None)
                 w.machine.navigate("expanded")
                 self._settle(w, QTest)
@@ -265,11 +264,11 @@ class FrontendChecks(unittest.TestCase):
                     self._assert_clean(w, ("Back", "Media", "Play", "Next"))
                 page.render_state(dict(ready=True, sessions=["MSEdge"], app_id="MSEdge",
                                        title="A"*500, artist="Song", duration=7323, position=3712,
-                                       shuffle=True, repeat=1, can_seek=True, can_toggle=True))
+                                       loop_enabled=True, can_seek=True, can_toggle=True))
                 QTest.qWait(80)
-                self._assert_clean(w, ("Shuffle On", "Repeat One", "1:01:52", "2:02:03"))
-                page.buttons["repeat"].click()
-                self.assertEqual(page.buttons["repeat"].accessibleName(), "Repeat Off")
+                self._assert_clean(w, ("Loop: Track", "1:01:52", "2:02:03"))
+                page.buttons["loop"].click()
+                self.assertEqual(page.buttons["loop"].accessibleName(), "Loop: Off")
                 page.back.click()
                 self.assertTrue(w.header.isVisible() and page.isHidden())
                 w.rest()
@@ -292,13 +291,6 @@ class FrontendChecks(unittest.TestCase):
                 ui.pins[0].close()
                 w.rest()
                 self._settle(w, QTest)
-
-    @staticmethod
-    def clean_record(path):
-        from backend.core.database import Database
-        with Database() as db:
-            from backend.core.models import ContextItem
-            db.remove_shelf(ContextItem("file", path))
 
     @staticmethod
     def _settle(w, QTest):

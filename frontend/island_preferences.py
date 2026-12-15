@@ -88,7 +88,13 @@ class IslandPreferences:
         self.setGeometry(rect)
 
     def target(self, state, display=None):
-        screen = (display or self.screen_ref).geometry()
+        try:
+            screen = (display or self.screen_ref).geometry()
+        except RuntimeError:
+            from PySide6.QtGui import QGuiApplication
+            self.screen_ref = QGuiApplication.primaryScreen()
+            self.screen_ref.geometryChanged.connect(self.reposition)
+            screen = self.screen_ref.geometry()
         width, height = [round(v*self.zoom(state)) for v in SIZES[state]]
         if state == "rest":
             height = 2 if self.sensor else 26 if self.slim else height
@@ -127,6 +133,9 @@ class IslandPreferences:
             if view == "Clipboard":
                 self.show_history()
 
+    def orb_rest(self):
+        return self.settings.get("island.mode") == "orb" and self.machine.active[0] == "rest"
+
     def check_visibility(self):
         self.update_strip()
         clock = strftime("%I:%M %p").lstrip("0")
@@ -134,6 +143,15 @@ class IslandPreferences:
             self.clock = clock
             self.update()
         suppress = self.capture_active or self.hidden_by_user or self.is_fullscreen()
+        if self.orb_rest():
+            if hasattr(self, "orb"):
+                self.orb.setVisible(not suppress)
+                if suppress:
+                    self.orb.wheel.hide()
+            self.fade.stop()
+            self.suppressed = True
+            self.hide()
+            return
         if suppress == self.suppressed:
             return
         self.suppressed = suppress

@@ -1,5 +1,6 @@
 """Media commands and snapshots. The Windows runtime stays in a page-scoped child."""
-from threading import RLock, Thread
+from threading import RLock, Thread, Timer
+from time import monotonic, time
 from backend.core.models import ModuleCapabilities
 from backend.modules.base import BaseModule
 
@@ -17,7 +18,7 @@ def empty():
 
 
 class MediaHUD(BaseModule):
-    commands = ("ambient", "open", "close", "select", "volume", "brightness", "mute",
+    commands = ("loop", "ambient", "open", "close", "select", "volume", "brightness", "mute",
                 "play_pause", "previous_track", "next_track", "seek", "shuffle", "repeat", "refresh")
 
     def __init__(self):
@@ -28,7 +29,11 @@ class MediaHUD(BaseModule):
         self.threads = set()
         self.closed = False
         self.launch = RLock()
-        self.ambient = self.page = False
+        self.ambient = self.page = self.loop_enabled = False
+        self.loop_timer = None
+        self.next_seek = 0.
+        self.loop_session = ""
+        self.seek_anchor = None
 
     def capabilities(self):
         return ModuleCapabilities("media_hud", tuple("media."+key for key in self.commands))
@@ -42,12 +47,19 @@ class MediaHUD(BaseModule):
 
     def on_event(self, topic, payload):
         action = topic.split(".")[1]
+        if action == "loop":
+            with self.lock:
+                self.loop_enabled = bool(payload and self.state.get("app_id"))
+                self.loop_session = self.state.get("app_id")
+                self.schedule_loop()
+                self.bus.publish("media.state", self.get_state())
+            return
         if action in ("ambient", "open", "close"):
             if action == "ambient":
                 self.ambient = bool(payload)
             else:
                 self.page = action == "open"
-            if not (self.page or self.ambient):
+            if not (self.page or self.ambient or self.loop_enabled):
                 self.stop()
             elif self.channel is None:
                 self.send("open")
@@ -60,7 +72,7 @@ class MediaHUD(BaseModule):
 
     def get_state(self):
         with self.lock:
-            return dict(self.state, sessions=list(self.state["sessions"]))
+            return dict(self.state, loop_enabled=self.loop_enabled, sessions=list(self.state["sessions"]))
 
     def get_volume(self):
         return self.get_state()["volume"]
@@ -111,18 +123,70 @@ class MediaHUD(BaseModule):
                     return
             self.channel.put((action, value))
 
+    def schedule_loop(self):
+        """Schedule a single deadline from each timeline event, even with the drawer closed."""
+        with self.lock:
+            if self.loop_timer:
+                self.loop_timer.cancel()
+                self.loop_timer = None
+            s = self.state
+            duration = s.get("duration") or 0
+            if not self.loop_enabled or self.closed or not s.get("playing") or duration <= 3:
+                return
+            rate = s.get("rate", 1)
+            if not rate or rate <= 0:
+                return
+            age = max(0, time() - (s.get("updated_at") or time()))
+            delay = (duration - (s.get("position") or 0) - 1.2)/rate - age
+            if delay <= 0.000001 and monotonic() >= self.next_seek:
+                self.next_seek = monotonic()+2
+                self.send("seek", 0)
+                return
+            def restart():
+                with self.lock:
+                    if self.loop_timer is timer and self.loop_enabled and not self.closed:
+                        self.loop_timer = None
+                        self.next_seek = monotonic()+2
+                        self.send("seek", 0)
+            if delay > 0:
+                timer = Timer(max(delay, self.next_seek-monotonic()), restart)
+                timer.daemon = True
+                self.loop_timer = timer
+                timer.start()
+
     def stop(self):
         with self.lock:
+            self.loop_enabled = False
+            self.schedule_loop()
             if self.channel is not None:
                 self.channel.put(None)
                 self.channel = None
+            self.seek_anchor = None
             self.state = empty()
             self.bus.publish("media.state", self.get_state())
 
     def _publish(self, channel, state):
         with self.lock:
             if self.channel is channel:
+                # Some players acknowledge seeks but retain the old timeline until
+                # a subsequent playback event. Keep the accepted position meanwhile.
+                track = (state.get("app_id"), state.get("title"), state.get("duration"))
+                stamp = state.get("updated_at") or 0
+                if state.get("control_path") == "seek" and state.get("requested") is not None:
+                    self.seek_anchor = track, stamp, time(), state["requested"]
+                if self.seek_anchor:
+                    identity, old_stamp, when, target = self.seek_anchor
+                    if identity != track or stamp > old_stamp:
+                        self.seek_anchor = None
+                    else:
+                        state = dict(state, position=target, updated_at=when)
                 self.state = state
+                if self.loop_enabled and state.get("app_id") != self.loop_session:
+                    self.loop_enabled = False
+                    if not self.page and not self.ambient:
+                        self.stop()
+                        return
+                self.schedule_loop()
                 self.bus.publish("media.state", self.get_state())
 
     def _run(self, channel):

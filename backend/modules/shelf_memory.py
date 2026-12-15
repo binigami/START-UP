@@ -13,7 +13,7 @@ from backend.modules.base import BaseModule
 class ShelfMemory(BaseModule):
     def capabilities(self):
         return ModuleCapabilities("shelf_memory", ("shelf.remove", "shelf.clear", "shelf.copy", "shelf.hold", "shelf.pin", "shelf.clear_unpinned",
-                                  "clipboard.poll"), True, frozenset({"*"}))
+                                  "clipboard.poll", "pinboard.active"), True, frozenset({"*"}))
 
     def on_load(self, bus, db, config):
         self.bus, self.db = bus, db
@@ -76,8 +76,14 @@ class ShelfMemory(BaseModule):
         return False
 
     def on_event(self, topic, payload):
+        if topic == "pinboard.active":
+            if payload:
+                self.stop.set()
+            return
         if topic in ("shelf.clear", "shelf.remove"):
             if topic == "shelf.clear" or isinstance(payload, ContextItem):
+                with self.lock:
+                    self.last = None
                 self.db.remove_shelf(payload if topic == "shelf.remove" else None)
         elif topic == "shelf.copy":
             if payload.kind == "file":

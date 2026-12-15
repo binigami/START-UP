@@ -111,6 +111,8 @@ class IslandInput:
             msg = wintypes.MSG.from_address(int(message))
             if msg.message == 0x218:
                 self.runtime.monitor.power_event(msg.wParam, msg.lParam)
+            elif msg.message == 0x219:
+                self.runtime.monitor.commands.put(("refresh", None))
             elif msg.message == 0x1A:
                 QTimer.singleShot(0, self.apply_preferences)
         return super().nativeEvent(kind, message)

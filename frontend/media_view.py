@@ -52,8 +52,7 @@ class MediaView(QWidget):
         self.changed.connect(self.render_state, Qt.QueuedConnection)
         self.players = []
         self.current = ""
-        self.modes = {"shuffle": False, "repeat": 0}
-        self.pending = {}
+        self.loop_enabled = False
         self.confirm = QTimer(self, singleShot=True, interval=1250)
         self.confirm.timeout.connect(self.reconcile)
         self.last_art = None
@@ -97,9 +96,9 @@ class MediaView(QWidget):
         labels.addStretch()
         player.addLayout(labels, 1)
         self.buttons = {}
-        for text, symbol, command in (("Shuffle", "shuffle", "shuffle"), ("Previous", "previous", "previous_track"),
+        for text, symbol, command in (("Previous", "previous", "previous_track"),
                                       ("Play", "play", "play_pause"), ("Next", "next", "next_track"),
-                                      ("Repeat", "repeat", "repeat")):
+                                      ("Loop", "repeat", "loop")):
             button = _btn(text, symbol=symbol, compact=True)
             button.clicked.connect(lambda checked=False, key=command: self.issue(key))
             player.addWidget(button)
@@ -157,30 +156,25 @@ class MediaView(QWidget):
                 self.light = slider
 
     def issue(self, action, payload=None):
-        if action in self.modes:
-            current = self.modes[action]
-            payload = not current if action == "shuffle" else {0: 2, 2: 1, 1: 0}[current]
-            self.pending[action] = payload
-            self.paint_mode(action, payload)
-        if action in ("seek", "repeat", "shuffle"):
+        if action == "loop":
+            payload = not self.loop_enabled
+            self.paint_loop(payload)
+        elif action == "seek":
             self.confirm.start()
         self.bus.publish("media."+action, payload)
 
     def reconcile(self):
-        self.pending.clear()
         if self.unsubscribe:
             self.issue("refresh")
 
-    def paint_mode(self, key, value):
-        self.modes[key] = value
-        button = self.buttons[key]
+    def paint_loop(self, enabled):
+        self.loop_enabled = enabled
+        button = self.buttons["loop"]
         button.setEnabled(bool(self.current))
-        mode = ("Off", "One", "All")[value] if key == "repeat" else ("On" if value else "Off")
-        hint = key.title()+" "+mode
+        hint = "Loop: Track" if enabled else "Loop: Off"
         button.setAccessibleName(hint)
         button.setToolTip(hint)
-        symbol = "one" if key == "repeat" and value == 1 else key
-        button.setIcon(icon(symbol, "#38BDF8" if value else "#A6B4C9"))
+        button.setIcon(icon("one" if enabled else "repeat", "#38BDF8" if enabled else "#A6B4C9"))
 
     def cycle(self):
         if self.current in self.players:
@@ -198,7 +192,6 @@ class MediaView(QWidget):
 
     def detach(self):
         self.confirm.stop()
-        self.pending.clear()
         if self.unsubscribe:
             self.unsubscribe()
             self.unsubscribe = None
@@ -211,7 +204,6 @@ class MediaView(QWidget):
             return
         self.players = state.get("sessions", [])
         if self.current != state.get("app_id", ""):
-            self.pending.clear()
             self.confirm.stop()
         self.current = state.get("app_id", "")
         source = source_name(self.current)
@@ -240,13 +232,7 @@ class MediaView(QWidget):
             self.buttons[action].setEnabled(bool(self.current))
         self.wave.sync(state)
         self.total.setText(timestamp(state.get("duration") or 0))
-        for key in ("shuffle", "repeat"):
-            reported = state.get(key)
-            if (state.get("action") == key and state.get("requested") == self.pending.get(key)
-                    and state.get("control_path") in ("rejected", "unsupported")):
-                self.pending.pop(key, None)
-                self.artist.setText("Player declined "+key)
-            self.paint_mode(key, self.pending.get(key, reported or 0))
+        self.paint_loop(bool(state.get("loop_enabled")))
         muted = state.get("muted")
         self.mute.setIcon(icon("muted" if muted else "speaker"))
         self.mute.setToolTip("Unmute" if muted else "Mute")

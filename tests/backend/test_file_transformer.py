@@ -85,6 +85,9 @@ def drive(folder):
         service.bus, folder / "transform.db")
     with service:
         service.settings.set("tools.shelf_auto_copy", False)
+        from backend.core import clipboard
+        baseline = clipboard.read()
+        assert baseline is not None
         sequence = u.GetClipboardSequenceNumber()
         done = Event()
         clipboard_changed = Event()
@@ -107,6 +110,7 @@ def drive(folder):
         slider = job("file.compress", dict(input_path=str(pdf), quality_percent=30), COMPRESSED_DIR)
         assert slider.stat().st_size <= pdf.stat().st_size * .30
         assert service.bus.get_latest("shell.card").title == "File saved"
+        assert clipboard.read() == baseline, "Disabled auto-copy changed the clipboard"
         assert sequence == u.GetClipboardSequenceNumber()
         service.settings.set("tools.shelf_auto_copy", True)
         print("Slider bytes", slider.stat().st_size)
@@ -160,7 +164,6 @@ def drive(folder):
             assert 0 < chained.stat().st_size <= 2000000
             assert service.db.recent_shelf()[0].text == str(chained)
         assert held.parent == STAGING_DIR / "shelf" and held.read_bytes() == images[0].read_bytes()
-        from backend.core import clipboard
         service.bus.publish("shelf.copy", service.bus.get_latest("shelf.held"))
         assert clipboard.read() == ("file", (str(held),))
         service.bus.publish("shelf.pin", service.bus.get_latest("shelf.held"))

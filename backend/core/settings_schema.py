@@ -46,6 +46,11 @@ def desktop_schema():
     add("appearance.visualizer_style", "Visualizer", "Style the playback meter.", "Bars",
         "segmented", ("Pixels", "Bars"))
     category, group = "Island", "Placement"
+    add("island.mode", "Display mode", "Switch between the top notch and floating orb.",
+        "notch", "segmented", ("notch","orb"))
+    for axis, default in (("x",80),("y",180)):
+        add("orb."+axis, "Orb "+axis, "Saved desktop coordinate", default,
+            "slider", min=-100000, max=100000, internal=True)
     add("island.position", "Position", "Align the island.", "Center",
         "segmented", ("Left", "Center", "Right"))
     add("island.edge_margin", "Edge margin", "Inset from the left or right edge.", 24,

@@ -143,7 +143,10 @@ class Studio(ShelfLayout):
             self.ready_label.setVisible(self.ready_badge)
 
     def _on_clear(self):
+        owned = [it.text for it in self.items if it.source == "pinboard" and it.kind == "file"]
         self._publish("shelf.clear", None)
+        if owned:
+            self.board.remove_files(owned)
         self.batch = ()
         if hasattr(self, "drawer"):
             self.drawer()
@@ -156,6 +159,8 @@ class Studio(ShelfLayout):
         cur = next((it for it in self.items if it.text == path), None)
         if cur is not None:
             self._publish("shelf.remove", cur)
+            if cur.source == "pinboard" and cur.kind == "file":
+                self.board.remove_files([cur.text])
         self.batch = ()
         if hasattr(self, "drawer"):
             self.drawer()
@@ -187,7 +192,8 @@ class Studio(ShelfLayout):
 
     def load_studio(self, card):
         self.items = self.recent_shelf()
-        self.thumbnails = {it.text: thumbnail_image(it.text) for it in self.items if it.kind == "file"}
+        preview = self.board.preview if hasattr(self,"board") else thumbnail_image
+        self.thumbnails = {it.text: preview(it.text) for it in self.items if it.kind == "file"}
         self.select(0)
         self._rebuild_strip()
         if card and card.status == "complete":
@@ -251,7 +257,12 @@ class Studio(ShelfLayout):
         for i, item in enumerate(self.items):
             tile = ShelfTile(item.text, self.thumbnails.get(item.text), i == self.index, self.strip, item.kind)
             tile.clicked.connect(self._on_tile_click)
-            tile.save_requested.connect(self._on_save)
+            if item.kind == "file":
+                tile.save_requested.connect(self._on_save)
+            else:
+                tile.save_requested.connect(lambda _, it=item: self._publish("shelf.copy", it))
+            if hasattr(self,"board"):
+                tile.ocr_requested.connect(self.board.ocr)
             tile.remove_requested.connect(self._on_remove)
             self.strip_layout.addWidget(tile)
         self.strip.setFixedSize(max(1, len(self.items)*84), 96)

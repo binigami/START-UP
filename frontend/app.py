@@ -24,6 +24,10 @@ class FrontendApp(QObject):
         self.window = EdgeWindow(service.bus, service.window_context.is_fullscreen,
                                  service.registry.dispatch_drop, service.config.get("pill_top_offset"),
                                  service.db.recent_shelf, service.settings)
+        from frontend.floating_orb import FloatingOrb
+        self.orb = FloatingOrb(self.window)
+        from frontend.pinboard_shelf import Pinboard
+        self.board = Pinboard(service.bus, service.db, service.db.path.parent / "pinboard", ui=self)
         self.settings_window = None
         self.preferences.connect(self.open_settings)
         self.stop_settings = service.bus.subscribe("settings.open", lambda _: self.preferences.emit())
@@ -61,6 +65,7 @@ class FrontendApp(QObject):
         self.selector = True
         self.window.rest()
         self.window.capture_active = True
+        self.orb.hide()
         self.window.hide()
         QTimer.singleShot(140, lambda: self.select_region(mode))
 
@@ -86,6 +91,7 @@ class FrontendApp(QObject):
     def accept_crop(self, mode, image):
         if mode == "pin":
             from frontend.pinned_card import PinnedCard
+            self.board.capture(image)
             pin = PinnedCard(image)
             pin.setWindowOpacity(max(90/255, self.service.settings.get("tools.pin_default_opacity") / 100))
             self.pins.append(pin)
@@ -117,7 +123,7 @@ class FrontendApp(QObject):
             from threading import Thread
 
             def ready():
-                if (self.window.isVisible() and self.window.windowOpacity() > 0.99
+                if self.orb.isVisible() or (self.window.isVisible() and self.window.windowOpacity() > 0.99
                         and not self.window.path.isEmpty()):
                     print("PILL_VISIBLE", flush=True)
 
@@ -140,6 +146,10 @@ class FrontendApp(QObject):
         self.stop_settings()
         if self.settings_window is not None:
             self.settings_window.close()
+        self.board.close()
+        self.window.machine.changed.disconnect(self.window.transition)
+        self.window.machine.timer.stop()
+        self.orb.shutdown()
         self.window.screens.close()
         self.window.runtime.close()
         self.window.tools.close()

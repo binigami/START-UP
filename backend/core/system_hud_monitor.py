@@ -1,6 +1,6 @@
 """Desktop-only Core Audio sampler and Windows power notification bridge."""
 import ctypes as c
-from queue import Empty, Queue
+from queue import Queue
 from threading import Thread
 from uuid import UUID
 
@@ -90,7 +90,8 @@ class SystemHudMonitor:
     def run(self):
         from backend.workers.media_devices import open_endpoint, endpoint_value, brightness, ole
         from contextlib import ExitStack
-        from time import monotonic
+        from backend.core.volume_events import VolumeEvents
+        listener = VolumeEvents(self.commands)
         handles = ExitStack()
         endpoint = None
         initialized = ole.CoInitializeEx(None, 0) >= 0
@@ -105,12 +106,11 @@ class SystemHudMonitor:
                         pass
                 if enabled or action in ("volume", "delta"):
                     try:
-                        # Reuse the apartment-local endpoint between idle reads.
-                        # Refresh periodically for default-device changes and before writes.
-                        if endpoint is None or action != "read" or monotonic() >= expires:
+                        if endpoint is None or action == "refresh":
                             handles.close()
                             endpoint = open_endpoint(handles)
-                            expires = monotonic() + 15
+                            if enabled:
+                                listener.listen(endpoint, handles)
                         if action == "delta":
                             current, _ = endpoint_value(endpoint, "read", None)
                             action, value = "volume", min(100, max(0, current+value))
@@ -121,13 +121,10 @@ class SystemHudMonitor:
                     handles.close()
                     endpoint = None
                     self.previous.pop("volume", None)
-                try:
-                    cmd = self.commands.get(timeout=.85 if enabled else None)
-                    if cmd is None:
-                        return
-                    action, value = cmd
-                except Empty:
-                    action, value = "read", None
+                cmd = self.commands.get()
+                if cmd is None:
+                    return
+                action, value = cmd
         finally:
             handles.close()
             if initialized:

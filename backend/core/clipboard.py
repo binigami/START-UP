@@ -41,8 +41,20 @@ def eligible(text, protect=True):
         r"|://[^/ ]+:[^/ ]+@|^[a-z0-9_+/=-]{32,}$", value)
 
 
+def _acquire(owner):
+    """Allow a competing clipboard viewer to finish after a change notification."""
+    if _open(owner):
+        return True
+    from time import sleep
+    for delay in (.004, .008, .016, .032):
+        sleep(delay)
+        if _open(owner):
+            return True
+    return False
+
+
 def read():
-    if not _open(None):
+    if not _acquire(None):
         return None
     try:
         for marker in ("ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "Clipboard Viewer Ignore"):
@@ -83,7 +95,7 @@ def _write(fmt, data):
     if not owner:
         return False
     try:
-        if not _open(owner):
+        if not _acquire(owner):
             return False
         try:
             handle = _alloc(2, len(data))

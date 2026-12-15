@@ -1,7 +1,7 @@
 """Shared shelf widgets: buttons/labels, ShelfTile card, MergeCell."""
 from pathlib import Path
 
-from PySide6.QtCore import Property, QPropertyAnimation, QEasingCurve, QEvent, QMimeData, QRectF, Qt, QUrl, Signal
+from PySide6.QtCore import Property, QPropertyAnimation, QEasingCurve, QEvent, QRectF, Qt, Signal
 from PySide6.QtGui import QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget, QScrollArea
 
@@ -80,7 +80,7 @@ def _badge_pixmap(suffix, w, h):
 def _corner(text, bg, parent):
     c = QLabel(parent._img)
     c.setPixmap(pixmap(text))
-    c.setToolTip("Save As" if text == "download" else "Remove")
+    c.setToolTip({"download":"Save As", "close":"Remove", "ocr":"OCR Text", "copy":"Copy"}[text])
     c.setAccessibleName(c.toolTip())
     c.setFixedSize(28, 28)
     c.setAlignment(Qt.AlignCenter)
@@ -97,6 +97,7 @@ class ShelfTile(QWidget):
     clicked = Signal(str)
     save_requested = Signal(str)
     remove_requested = Signal(str)
+    ocr_requested = Signal(str)
 
     def __init__(self, path, image, selected=False, parent=None, kind="file"):
         super().__init__(parent)
@@ -135,12 +136,36 @@ class ShelfTile(QWidget):
         except OSError:
             caption = "Missing"
         self._size.setText(caption if kind == "file" else "Text")
-        self._save = _corner("download", "rgba(10,14,22,200)", self)
+        if kind != "file":
+            self._name.hide()
+            self._img.clear()
+            self._img.setFixedSize(64,60)
+            self._img.setFont(font(10))
+            self._img.setTextFormat(Qt.PlainText)
+            self._img.setWordWrap(True)
+            self._img.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+            self._img.setStyleSheet("background:#F1F5F9;color:#18243A;border-radius:6px;padding:5px")
+            self._img.setText("\n".join(path.splitlines()[:4])[:120])
+            self._size.setText("Link" if kind=="url" else "Text")
+            self.setToolTip("")
+        self.dot = QLabel(self._img)
+        self.dot.setGeometry(28,0,8,8)
+        color = "#FB7185" if kind=="file" else "#A78BFA" if kind=="url" else "#38BDF8"
+        self.dot.setStyleSheet(f"background:{color};border:1px solid #FFFFFF;border-radius:4px")
+        self.dot.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._ocr = _corner("ocr", "rgba(10,14,22,210)", self)
+        self._ocr.move(22,22)
+        self._ocr.hide()
+        self.image_card = kind=="file" and p.suffix.lower() in IMAGES
+        self._save = _corner("download" if kind=="file" else "copy", "rgba(10,14,22,200)", self)
         self._save.setObjectName("saveBtn")
         self._save.move(0, 0)
         self._remove = _corner("close", "rgba(120,20,20,210)", self)
         self._remove.setObjectName("removeBtn")
-        self._remove.move(36, 0)
+        self._remove.move(44, 0)
+        for button in (self._save, self._ocr, self._remove):
+            button.setFixedSize(20,20)
+            button.setStyleSheet(button.styleSheet().replace("14px","10px"))
         for c in (self._save, self._remove):
             c.setHidden(True)
         self._press = None
@@ -155,18 +180,24 @@ class ShelfTile(QWidget):
                            "ShelfTile:hover{background:#23364B}")
 
     def enterEvent(self, event):
-        self._save.setVisible(self.kind == "file")
+        self._save.show()
+        self.dot.hide()
+        self._ocr.setVisible(self.image_card)
         self._remove.setVisible(True)
         super().enterEvent(event)
 
     def leaveEvent(self, event):
+        self.dot.show()
+        self._ocr.hide()
         self._save.setVisible(False)
         self._remove.setVisible(False)
         super().leaveEvent(event)
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
-            if obj is self._save:
+            if obj is self._ocr:
+                self.ocr_requested.emit(self.path)
+            elif obj is self._save:
                 self.save_requested.emit(self.path)
             elif obj is self._remove:
                 self.remove_requested.emit(self.path)
@@ -184,14 +215,8 @@ class ShelfTile(QWidget):
     def mouseMoveEvent(self, event):
         if self._press is not None and (event.position().toPoint() - self._press).manhattanLength() >= 10:
             self._press = None
-            from PySide6.QtGui import QDrag
-            drag = QDrag(self)
-            mime = QMimeData()
-            if self.kind == "file":
-                mime.setUrls([QUrl.fromLocalFile(self.path)])
-            else:
-                mime.setText(self.path)
-            drag.setMimeData(mime)
+            from frontend.pinboard_drag import make_drag
+            drag = make_drag(self,self.kind,self.path)
             drag.exec(Qt.CopyAction)
             drag.deleteLater()
 

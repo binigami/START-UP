@@ -25,14 +25,10 @@ def check_media(test):
         state = dict(ready=True, app_id="MSEdge.test", sessions=["MSEdge.test"], playing=True,
                      duration=120, position=1, rate=1, can_seek=True)
         page.render_state(state)
-        test.assertTrue(page.buttons["shuffle"].isEnabled() and page.buttons["repeat"].isEnabled())
-        page.buttons["shuffle"].click()
-        test.assertIs(host.bus.get_latest("media.shuffle"), True)
-        for expected in (2, 1, 0):
-            page.buttons["repeat"].click()
-            test.assertEqual(host.bus.get_latest("media.repeat"), expected)
-        page.render_state(dict(state, shuffle=False))
-        test.assertEqual(page.buttons["shuffle"].accessibleName(), "Shuffle On")
+        test.assertNotIn("shuffle", page.buttons)
+        for expected in (True, False):
+            page.buttons["loop"].click()
+            test.assertIs(host.bus.get_latest("media.loop"), expected)
         QTest.qWait(1150)
         test.assertEqual(page.elapsed.text(), "0:02")
         bar = page.wave

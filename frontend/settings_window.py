@@ -96,6 +96,8 @@ class SettingsWindow(QWidget):
         self.rows, self.groups = {}, {}
         groups = {}
         for key, item in store.schema.items():
+            if item.get("internal"):
+                continue
             groups.setdefault((item["category"], item["group"]), []).append(key)
         for group, names in groups.items():
             title = _lab(group[1], 12, True, CYAN)

@@ -109,6 +109,26 @@ class WindowsProbe(unittest.TestCase):
                     stop()
             hud.play_pause()
             wait_for(lambda s: s["app_id"] == first and s["playing"])
+            # Exercise the deadline against our muted 30-second session alone.
+            hud.on_event("media.open", None)
+            hud.send("seek", 27.0)
+            wait_for(lambda s: s["app_id"] == first and s.get("position", 0) >= 26.9)
+            looped = Event()
+            def restarted(snapshot):
+                if (snapshot.get("app_id") == first and snapshot.get("action") == "seek"
+                        and snapshot.get("requested") == 0 and snapshot.get("control_path") == "seek"):
+                    looped.set()
+            unsubscribe = hud.bus.subscribe("media.state", restarted)
+            try:
+                hud.on_event("media.loop", True)
+                hud.on_event("media.close", None)
+                self.assertTrue(looped.wait(5), "Loop did not seek the muted fixture")
+                wait_for(lambda _: a.playback_session.position.total_seconds() < 2)
+                print("LOOP observed", a.playback_session.position.total_seconds(), flush=True)
+            finally:
+                unsubscribe()
+                hud.on_event("media.open", None)
+                hud.on_event("media.loop", False)
             b = make()
             try:
                 second = own(wait_for(lambda s: len(own(s)) == 2))[1]

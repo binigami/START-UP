@@ -241,3 +241,24 @@ if __name__ == "__main__":
         MediaTests("test_modes_and_seek").test_modes_and_seek()
     else:
         unittest.main()
+
+def test_track_loop():
+    from backend.modules.media_hud import MediaHUD
+    from backend.core.event_bus import ContextBus
+    hud = MediaHUD()
+    hud.on_load(ContextBus(), None, None)
+    calls = []
+    hud.send = lambda *args: calls.append(args)
+    hud.page = True
+    hud.state = dict(app_id="Edge", sessions=["Edge"], duration=10, position=8.8, playing=True)
+    hud.on_event("media.loop", True)
+    assert calls == [("seek", 0)]
+    hud.schedule_loop()
+    assert len(calls) == 1
+    hud.on_event("media.loop", False)
+    for change in (dict(playing=False), dict(duration=3), dict(position=1)):
+        hud.state = dict(app_id="Edge", sessions=["Edge"], duration=10, position=9, playing=True) | change
+        hud.on_event("media.loop", True)
+        hud.on_event("media.loop", False)
+    assert len(calls) == 1 and hud.loop_timer is None
+    hud.on_unload()

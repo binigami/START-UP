@@ -81,16 +81,14 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
         self.toggle_requested.connect(self.toggle, Qt.QueuedConnection)
         self.capture_active = False
         self.drop_result.connect(self.show_result, Qt.QueuedConnection)
-        self.poll = QTimer(self, interval=1500)
-        self.poll.timeout.connect(self.check_visibility)
-        self.poll.start()
         if settings:
             self.screens = Screens(self)
             self.runtime = IslandRuntime(self)
             self.preferences.connect(self.apply_preferences)
             self.tools.stops.append(bus.subscribe("settings.changed", self.preferences.emit))
             self.apply_preferences()
-        self.check_visibility()
+        from frontend.desktop_events import DesktopEvents
+        self.poll = DesktopEvents(self)
         QTimer.singleShot(900, self.release_panel)
 
     def animation(self, prop):
@@ -148,7 +146,10 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
 
     def screen_changed(self, screen):
         if self.screen_ref:
-            self.screen_ref.geometryChanged.disconnect(self.reposition)
+            try:
+                self.screen_ref.geometryChanged.disconnect(self.reposition)
+            except RuntimeError:
+                pass  # Removed monitor already released by Qt.
         self.screen_ref = screen
         if screen:
             screen.geometryChanged.connect(self.reposition)
