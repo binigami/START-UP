@@ -23,7 +23,7 @@ def measure(child):
     for p in psutil.process_iter(["cmdline", "name"]):
         if "python" in (p.info["name"] or "").lower():
             args = " ".join(p.info["cmdline"] or [])
-            assert not any(worker in args for worker in ("pdf_image_worker", "ocr_worker")), p.pid
+            assert not any(worker in args for worker in ("pdf_image_worker", "ocr_worker", "backend.workers.media_worker")), p.pid
     for p in tree:
         p.cpu_percent()
     rss = []
@@ -77,7 +77,8 @@ def isolated():
         safe(root/"data/staging").mkdir(parents=True)
         if "--suites" in sys.argv:
             for test in ("backend/test_core_backend", "backend/test_file_transformer",
-                         "backend/test_capture_ocr", "backend/test_clipboard_history", "frontend/test_shell_ui"):
+                         "backend/test_capture_ocr", "backend/test_clipboard_history", "backend/test_media_hud",
+                         "frontend/test_shell_ui"):
                 subprocess.run([sys.executable, "-u", f"tests/{test}.py"], cwd=root, check=True)
         else:
             from ctypes import wintypes

@@ -237,6 +237,21 @@ class FrontendChecks(unittest.TestCase):
                 QTest.qWait(80)
                 self._assert_clean(w, ("Clipboard", "Back"))
                 w.close_history()
+                w.media_btn.click()
+                QTest.qWait(350)
+                page = w.media_panel
+                self.assertTrue(page.isVisible())
+                self.assertFalse(w.header.isVisible())
+                self._assert_clean(w, ("Back", "Media", "Volume", "Brightness"))
+                for art in ("", "not-base64!", "YmFk"):
+                    page.render_state(dict(ready=True, title="x"*500, artist="اردو", art=art,
+                                           sessions=["a"*500, "b"], app_id="b"))
+                    QTest.qWait(30)
+                    self.assertFalse(page.cover.pixmap().isNull())
+                    self.assertFalse(page.volume.isEnabled() or page.light.isEnabled())
+                    self._assert_clean(w, ("Back", "Media", "Play", "Next"))
+                page.back.click()
+                self.assertTrue(w.header.isVisible() and page.isHidden())
                 w.rest()
                 QTest.qWait(350)
                 from frontend.card_renderer import quick_actions

@@ -134,6 +134,8 @@ class EdgeWindow(Previews, Studio, MergePicker, DropTarget, QWidget):
         return QRect(screen.x() + (screen.width() - width) // 2, screen.y() + self.offset, width, height)
 
     def transition(self, state, card):
+        if self.media_panel:
+            self.media_panel.hide()
         if self.history_panel:
             self.history_panel.hide()
         self.merge_mode = False

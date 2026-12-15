@@ -12,6 +12,7 @@ from frontend.tray_icon import TrayIcon
 class FrontendApp(QObject):
     quit_requested = Signal()
     capture = Signal(str)
+    media = Signal()
 
     def __init__(self, service):
         # This raster-only surface uses the Windows GDI font engine at Qt's logical DPI.
@@ -28,6 +29,8 @@ class FrontendApp(QObject):
         self.selector = None
         self.pins = []
         self.window.history_items = service.db.clipboard_items
+        self.media.connect(self.window.toggle_media)
+        self.stop_media = service.bus.subscribe("media.toggle", lambda _: self.media.emit())
         self.capture.connect(self.start_capture)
         self.window.setAccessibleName("First Startup")
         self.stop_capture = service.bus.subscribe("capture.select", self.capture.emit)
@@ -118,6 +121,9 @@ class FrontendApp(QObject):
     def close(self):
         self.service.hotkeys.close()
         self.stop_capture()
+        self.stop_media()
+        if self.window.media_panel:
+            self.window.media_panel.detach()
         for pin in list(self.pins):
             pin.close()
         self.unsubscribe()

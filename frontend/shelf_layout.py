@@ -29,6 +29,10 @@ class ShelfLayout:
             button = _btn(name, symbol=mode, compact=True)
             button.clicked.connect(lambda _, m=mode: self._publish("capture.select", m))
             head.addWidget(button)
+        self.media_panel = None
+        self.media_btn = _btn("Media", symbol="media", compact=True)
+        self.media_btn.clicked.connect(self.toggle_media)
+        head.addWidget(self.media_btn)
         history = _btn("Clipboard", symbol="clipboard", compact=True)
         history.clicked.connect(self.show_history)
         head.addWidget(history)
@@ -151,3 +155,28 @@ class ShelfLayout:
         self.hint_label.setVisible(False)
         root.addWidget(self.hint_label)
         self.root_layout = root
+
+
+    def toggle_media(self):
+        if self.capture_active or (self.machine.job and self.machine.job.status == "processing"):
+            return
+        self.reveal()
+        if self.media_panel is not None and not self.media_panel.isHidden():
+            self.rest()
+            return
+        self.drawer()
+        if self.history_panel:
+            self.history_panel.hide()
+        self.merge_mode = False
+        self.shelf_view = "shelf"
+        self._hide_studio(None)
+        if self.media_panel is None:
+            from frontend.media_view import MediaView
+            self.media_panel = MediaView(self)
+            self.root_layout.addWidget(self.media_panel)
+        self.media_panel.show()
+
+    def close_media(self):
+        self.media_panel.hide()
+        self._sync_mode(None)
+        self.hint_label.setVisible(not self.items)

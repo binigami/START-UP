@@ -1,0 +1,4 @@
+# Windows-only fixtures for test_media_hud.py
+winrt-Windows.Media==4!10.0.28000.3231
+winrt-Windows.Media.Core==4!10.0.28000.3231
+winrt-Windows.Media.Playback==4!10.0.28000.3231

@@ -100,6 +100,23 @@ def sensor(ui):
     wait(lambda: not w.isVisible())
     key(17, 18, 16, 80)
     wait(w.isVisible)
+    key(18, ord("M"))
+    wait(lambda: w.media_panel is not None and w.media_panel.isVisible())
+    wait(lambda: (ui.service.bus.get_latest("media.state") or {}).get("ready"), 15)
+    import psutil
+    settle(1.5)
+    process = psutil.Process()
+    tree = [process, *process.children(recursive=True)]
+    if process.parent() and process.parent().name().lower() == "python.exe":
+        tree.append(process.parent())
+    assert any("backend.workers.media_worker" in p.cmdline() for p in tree)
+    rss = sum(p.memory_info().rss for p in tree)
+    print(f"Media open RSS {rss/1e6:.2f} MB")
+    assert rss < 65000000
+    key(18, ord("M"))
+    wait(lambda: w.machine.active[0] == "rest" and w.media_panel.isHidden())
+    settle(.4)
+    print("Alt+M opened and dismissed Media")
     back.close()
     print("Corner click-through, y=2 click, collapse and visibility shortcut passed")
 

@@ -3,6 +3,14 @@ from PySide6.QtCore import Qt, QRectF, QPointF
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 
 LINES = {
+    "media": "7 14 7 5 16 3 16 12|7 8 16 6",
+    "previous": "5 4 5 16|15 4 7 10 15 16 15 4",
+    "next": "15 4 15 16|5 4 13 10 5 16 5 4",
+    "play": "6 3 16 10 6 17 6 3",
+    "pause": "7 4 7 16|13 4 13 16",
+    "speaker": "2 8 6 8 10 4 10 16 6 12 2 12 2 8|13 7 14 10 13 13|16 5 18 10 16 15",
+    "muted": "2 8 6 8 10 4 10 16 6 12 2 12 2 8|13 8 17 12|13 12 17 8",
+    "sun": "10 1 10 3|10 17 10 19|1 10 3 10|17 10 19 10|4 4 5 5|15 15 16 16|4 16 5 15|15 5 16 4",
     "download": "10 3 10 12|6 9 10 13 14 9|3 13 3 17 17 17 17 13",
     "close": "5 5 15 15|15 5 5 15",
     "copy": "6 13 3 13 3 3 13 3 13 6",
@@ -31,6 +39,11 @@ def paint(p, name, rect, color="#E2E8F0"):
     p.scale(rect.width()/20, rect.height()/20)
     p.setPen(QPen(QColor(color), 30/rect.width(), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     p.setBrush(Qt.NoBrush)
+    if name == "media":
+        p.drawEllipse(QRectF(2, 13, 5, 4))
+        p.drawEllipse(QRectF(11, 11, 5, 4))
+    elif name == "sun":
+        p.drawEllipse(QRectF(6, 6, 8, 8))
     if name in BOX:
         p.drawRoundedRect(QRectF(*BOX[name]), 1.5, 1.5)
     for line in LINES[name].split("|"):
