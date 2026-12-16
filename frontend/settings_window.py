@@ -4,28 +4,51 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLineEdit,
                                QScrollArea, QPushButton, QFrame, QMessageBox)
 from frontend.shelf_widgets import _lab, _btn
-from frontend.themes import font, CYAN, MUTED
 from frontend.settings_widgets import SettingRow
 from frontend.settings_preview import IslandPreview
+from frontend.theme_tokens import ThemeTokens as T
 
-
-STYLE = """
-QWidget#preferences {background:#0E1117}
-QFrame#rail {background:#121720;border-right:1px solid #253140}
-QFrame#row {background:#161B24;border:1px solid #252F3B;border-radius:14px}
-QLineEdit,QComboBox {color:#E2E8F0;background:#1C2532;border:1px solid #344052;
-                    border-radius:12px;padding:0 10px;selection-background-color:#176088}
-QLineEdit:focus,QComboBox:focus {border-color:#38BDF8}
-QComboBox QAbstractItemView {color:white;background:#1C2532;selection-background-color:#144861}
-QPushButton#nav {text-align:left;padding-left:14px;border:0;
-                  color:#B7C7DB;border-radius:12px;background:transparent}
-QPushButton#nav:hover {background:#1C2939;color:#FFFFFF}
-QPushButton#nav:checked {color:#7DD3FC;background:#143047;border-left:3px solid #38BDF8}
-QScrollArea {border:none;background:transparent}
-QScrollBar:vertical {width:7px;background:transparent}
-QScrollBar::handle:vertical {background:#435268;border-radius:3px;min-height:24px}
-QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0}
+_STYLE_TMPL = """
+QWidget#preferences {{background:{base.name()};}}
+QFrame#rail {{background:{rail.name()};border-right:1px solid {rim.name()}}}
+QFrame#row {{background:{row.name()};border:1px solid {row_rim.name()};border-radius:14px}}
+QLineEdit,QComboBox {{color:{text.name()};background:{input_bg.name()};border:1px solid {border.name()};
+                    border-radius:12px;padding:0 10px;selection-background-color:#176088}}
+QLineEdit:focus,QComboBox:focus {{border-color:{cyan.name()}}}
+QComboBox QAbstractItemView {{color:white;background:{input_bg.name()};selection-background-color:#144861}}
+QPushButton#nav {{text-align:left;padding-left:14px;border:0;
+                  color:{muted.name()};border-radius:12px;background:transparent}}
+QPushButton#nav:hover {{background:{hover.name()};color:{text.name()}}}
+QPushButton#nav:checked {{color:{cyan.name()};background:{active.name()};border-left:3px solid {cyan.name()}}}
+QScrollArea {{border:none;background:transparent}}
+QScrollBar:vertical {{width:7px;background:transparent}}
+QScrollBar::handle:vertical {{background:{bar_handle.name()};border-radius:3px;min-height:24px}}
+QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {{height:0}}
 """
+
+def _style(contrast=False):
+    base = T.SURFACE_BASE
+    rail = T.SURFACE_GLASS
+    rim = T.RIM_BOTTOM
+    row = T.SURFACE_ELEVATED
+    row_rim = T.BORDER_SUBTLE
+    text = T.TEXT_PRIMARY
+    input_bg = T.SURFACE_BASE
+    border = T.BORDER_SUBTLE
+    cyan = T.ACCENT_CYAN
+    muted = T.TEXT_MUTED
+    hover = T.SURFACE_HOVER
+    active = T.SURFACE_ACTIVE
+    bar_handle = T.BORDER_ACTIVE
+    if contrast:
+        rim = T.BORDER_ACTIVE
+        muted = T.TEXT_PRIMARY
+        hover = T.SURFACE_ACTIVE
+        active = T.SURFACE_HOVER
+    return _STYLE_TMPL.format(base=base, rail=rail, rim=rim, row=row,
+                              row_rim=row_rim, text=text, input_bg=input_bg,
+                              border=border, cyan=cyan, muted=muted,
+                              hover=hover, active=active, bar_handle=bar_handle)
 
 
 class SettingsWindow(QWidget):
@@ -37,7 +60,7 @@ class SettingsWindow(QWidget):
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle("First Startup  ·  Settings")
         self.setObjectName("preferences")
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(_style())
         self.resize(800, 560)
         self.setMinimumSize(780, 490)
         root = QHBoxLayout(self)
@@ -72,7 +95,7 @@ class SettingsWindow(QWidget):
             sidebar.addWidget(button)
             self.nav[category] = button
         sidebar.addStretch()
-        sidebar.addWidget(_lab("First Startup", 12, True, MUTED))
+        sidebar.addWidget(_lab("First Startup", 12, True, T.TEXT_MUTED))
         panel = QVBoxLayout()
         panel.setContentsMargins(24, 24, 16, 16)
         panel.setSpacing(12)
@@ -100,7 +123,7 @@ class SettingsWindow(QWidget):
                 continue
             groups.setdefault((item["category"], item["group"]), []).append(key)
         for group, names in groups.items():
-            title = _lab(group[1], 12, True, CYAN)
+            title = _lab(group[1], 12, True, T.ACCENT_CYAN)
             title.setFixedHeight(26)
             content.addWidget(title)
             self.groups[group] = (title, names)
@@ -114,7 +137,7 @@ class SettingsWindow(QWidget):
         self.reset = _btn("Reset All Settings", symbol="reset")
         self.reset.clicked.connect(self.confirm_reset)
         content.addWidget(self.reset, 0, Qt.AlignLeft)
-        self.empty = _lab("No matching settings. Try a different word.", 13, False, MUTED)
+        self.empty = _lab("No matching settings. Try a different word.", 13, False, T.TEXT_MUTED)
         content.addWidget(self.empty)
         content.addStretch()
         self.search.textChanged.connect(self.filter)

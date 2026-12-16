@@ -6,7 +6,8 @@ from PySide6.QtGui import QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget, QScrollArea
 
 from frontend.card_renderer import label
-from frontend.themes import BORDER, MUTED, TEXT, font, tint
+from frontend.theme_tokens import ThemeTokens as T
+from frontend.themes import font
 from frontend.thumbnails import IMAGES, badge_tag
 
 from frontend.icons import icon, pixmap
@@ -40,7 +41,7 @@ def _lab(text, size=12, bold=False, color=None):
     l = QLabel(text)
     l.setTextFormat(Qt.PlainText)
     l.setFont(font(size, bold))
-    color = color or TEXT
+    color = color or T.TEXT_PRIMARY
     if color is not None:
         l.setStyleSheet(f"color:{color.name()};")
     return l
@@ -70,9 +71,9 @@ def _badge_pixmap(suffix, w, h):
     qp = QPainter(canvas)
     qp.setRenderHint(QPainter.Antialiasing)
     qp.setBrush(color)
-    qp.setPen(QPen(BORDER, 1))
+    qp.setPen(QPen(T.BORDER_SUBTLE, 1))
     qp.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 8, 8)
-    label(qp, canvas.rect().adjusted(0, 0, -w, -h), tag, 11, TEXT, True, Qt.AlignCenter)
+    label(qp, canvas.rect().adjusted(0, 0, -w, -h), tag, 11, T.TEXT_PRIMARY, True, Qt.AlignCenter)
     qp.end()
     return canvas
 
@@ -150,7 +151,7 @@ class ShelfTile(QWidget):
             self.setToolTip("")
         self.dot = QLabel(self._img)
         self.dot.setGeometry(28,0,8,8)
-        color = "#FB7185" if kind=="file" else "#A78BFA" if kind=="url" else "#38BDF8"
+        color = "#FB7185" if kind=="file" else "#A78BFA" if kind=="url" else T.ACCENT_CYAN.name()
         self.dot.setStyleSheet(f"background:{color};border:1px solid #FFFFFF;border-radius:4px")
         self.dot.setAttribute(Qt.WA_TransparentForMouseEvents)
         self._ocr = _corner("ocr", "rgba(10,14,22,210)", self)
@@ -173,8 +174,8 @@ class ShelfTile(QWidget):
 
     def set_selected(self, on):
         self._sel = on
-        rim = "#38BDF8" if on else "#293341"
-        bg = "#142E43" if on else "#161B24"
+        rim = T.BORDER_ACTIVE if on else T.BORDER_SUBTLE
+        bg = T.SURFACE_BASE if on else T.SURFACE_GLASS
         self.setAttribute(Qt.WA_StyledBackground)
         self.setStyleSheet(f"ShelfTile{{background:{bg};border:1px solid {rim};border-radius:12px}}"
                            "ShelfTile:hover{background:#23364B}")
@@ -244,7 +245,7 @@ class MergeCell(QWidget):
         lay.addWidget(self._img, 0, Qt.AlignHCenter)
         name = QLabel(self._img.fontMetrics().elidedText(Path(path).name, Qt.ElideRight, 92), self)
         name.setAlignment(Qt.AlignCenter)
-        name.setStyleSheet(f"color:{MUTED.name()};")
+        name.setStyleSheet(f"color:{T.TEXT_MUTED.name()};")
         lay.addWidget(name)
         self._check = QLabel(self._img)
         self._check.setPixmap(pixmap("check", 14, "#071521"))

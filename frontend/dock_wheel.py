@@ -3,13 +3,14 @@ from math import atan2, degrees, cos, sin, radians
 from pathlib import Path
 import ctypes
 from PySide6.QtCore import Qt, QPoint, QTimer, Signal, QVariantAnimation, QPropertyAnimation, QEasingCurve, Property
-from PySide6.QtGui import QCursor
+from PySide6.QtGui import QCursor, QColor
 from PySide6.QtWidgets import QWidget, QApplication
 from backend.core.file_conversion_rules import shell_actions
 from frontend.dock_radial_views import RadialViews, LISTS
 from frontend.dock_popups import QuickNote, AddSnippet
 from frontend.dock_painter import render, polar
 from frontend.pinboard_drag import make_drag
+from frontend.theme_tokens import ThemeTokens as T
 
 
 from frontend.drop_actions import jobs, local_files

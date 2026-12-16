@@ -5,7 +5,17 @@ from PySide6.QtGui import QPainter, QColor, QPen
 from PySide6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QComboBox, QPushButton,
                                QButtonGroup, QFileDialog, QSlider, QFrame, QCheckBox)
 from frontend.shelf_widgets import _lab, _btn
-from frontend.themes import CYAN, MUTED, SLIDER, font
+from frontend.theme_tokens import ThemeTokens as T
+from frontend.themes import font
+
+# Slider & toggle QSS built from tokens
+SLIDER = f"""
+QSlider::groove:horizontal {{height:6px;border-radius:3px;background:{T.SURFACE_BASE.name()}}}
+QSlider::sub-page:horizontal {{background:{T.ACCENT_CYAN.name()};border-radius:3px}}
+QSlider::handle:horizontal {{background:{T.TEXT_PRIMARY.name()};border:2px solid {T.ACCENT_CYAN.name()};
+width:12px;margin:-5px 0;border-radius:8px}}
+QSlider::handle:horizontal:hover {{background:{T.ACCENT_CYAN.name()}}}
+"""
 
 
 
@@ -26,11 +36,11 @@ class Switch(QPushButton):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(QPen(QColor("#BAE6FD"), 1) if self.hasFocus() else Qt.NoPen)
-        p.setBrush(CYAN if self.isChecked() else QColor("#405064"))
+        p.setPen(QPen(T.ACCENT_CYAN, 1) if self.hasFocus() else Qt.NoPen)
+        p.setBrush(T.ACCENT_CYAN if self.isChecked() else T.SURFACE_HOVER)
         p.drawRoundedRect(QRectF(1, 2, 44, 24), 12, 12)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#082337" if self.isChecked() else "#F1F5F9"))
+        p.setBrush(T.SURFACE_ACTIVE if self.isChecked() else T.TEXT_PRIMARY)
         p.drawEllipse(QRectF(25 if self.isChecked() else 4, 5, 18, 18))
         p.end()
 
@@ -108,7 +118,7 @@ class SettingRow(QFrame):
         caption = QVBoxLayout()
         caption.setSpacing(4)
         caption.addWidget(_lab(item["title"], 13, True))
-        hint = _lab(item["description"], 11, False, MUTED)
+        hint = _lab(item["description"], 11, False, T.TEXT_MUTED)
         hint.setWordWrap(True)
         caption.addWidget(hint)
         layout.addLayout(caption, 1)
@@ -130,7 +140,7 @@ class SettingRow(QFrame):
             widget.setRange(item["min"], item["max"])
             widget.setStyleSheet(SLIDER)
             widget.setFixedWidth(136)
-            self.readout = _lab("", 12, True, CYAN)
+            self.readout = _lab("", 12, True, T.TEXT_PRIMARY)
             self.readout.setFixedWidth(50)
             layout.addWidget(self.readout)
             widget.valueChanged.connect(self.commit)
@@ -148,7 +158,7 @@ class SettingRow(QFrame):
             layout.addWidget(reset)
             layout.addWidget(preview)
         else:
-            widget = _lab("", 12, True, CYAN)
+            widget = _lab("", 12, True, T.TEXT_PRIMARY)
             widget.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.widget = widget
         widget.setAccessibleName(item["title"])

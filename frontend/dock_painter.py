@@ -1,10 +1,11 @@
 """The same logical 260-unit polar grid drives painting and hit testing."""
 from math import cos, sin, radians
 from PySide6.QtCore import Qt, QRect, QRectF, QPoint, QPointF
-from PySide6.QtGui import QPainter, QColor, QPen, QPainterPath
+from PySide6.QtGui import QPainter, QColor, QPen, QPainterPath, QBrush, QLinearGradient
 from frontend.dock_radial_views import LISTS, TOOL_SYMBOLS
 from frontend.icons import paint
 from frontend.themes import font
+from frontend.theme_tokens import ThemeTokens as T
 
 SKY = "#38BDF8"
 
@@ -34,14 +35,23 @@ def sector(p,w,i,label):
     path.arcTo(QRectF(-121,-121,242,242),angle,2-step)
     path.arcTo(QRectF(-inner,-inner,inner*2,inner*2),180-angle,step-2)
     path.closeSubpath()
-    p.setPen(QPen(QColor(SKY) if active else QColor(255,255,255,48),1))
-    p.setBrush(QColor("#4F46E5") if active else QColor(15,18,26,248))
+
+    # Obsidian glass surface with specular rim
+    grad = T.specular_glass_gradient(QRectF(-121,-121,242,242), is_elevated=active)
+    p.setBrush(grad)
+    p.setPen(QPen(T.BORDER_ACTIVE if active else T.BORDER_SUBTLE, 1))
     p.drawPath(path)
+
+    # Top specular rim highlight
+    rim = T.top_rim_gradient(QRectF(-121, -121, 242, 242))
+    p.setPen(QPen(QBrush(rim), 1))
+    p.drawPath(path)
+
     p.translate(0,-85)
     p.rotate(-i*step)
     if w.view in ("Main","More"):
-        paint(p,TOOL_SYMBOLS.get(label,"hub" if label=="More" else "note"),QRect(-9,-18,18,18),"#F8FAFC")
-        text(p,label,11)
+        paint(p,TOOL_SYMBOLS.get(label,"hub" if label=="More" else "note"),QRect(-9,-18,18,18),T.ACCENT_CYAN if active else T.TEXT_PRIMARY)
+        text(p,label,11,color=T.TEXT_PRIMARY)
     elif w.view in LISTS:
         image = w.thumbs[i]
         if image is not None and not image.isNull():

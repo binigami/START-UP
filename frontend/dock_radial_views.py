@@ -2,6 +2,7 @@
 from time import time
 from pathlib import Path
 from frontend.dock_popups import FullNoteViewer, CustomFocus, QuickNote
+from frontend.theme_tokens import ThemeTokens as T
 
 TOOLS = ("Shelf","OCR","Pin","Clipboard","Media","Focus","Notes","Settings","Eyedropper","Markup")
 SYMBOLS = ("folder","ocr","pin","clipboard","media","timer","note","gear","eyedropper","capture")

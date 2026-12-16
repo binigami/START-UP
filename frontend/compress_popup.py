@@ -7,7 +7,7 @@ from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QSlider, QVBoxLayout
 
 from frontend.shelf_widgets import _btn, _lab
-from frontend.themes import CYAN, MUTED, SLIDER
+from frontend.theme_tokens import ThemeTokens as T
 
 
 def size_label(value: int) -> str:
@@ -36,13 +36,19 @@ class CompressPopup(QDialog):
         self.name.setTextFormat(Qt.PlainText)
         self.name.setText(self.name.fontMetrics().elidedText(self.file.name,Qt.ElideMiddle,360))
         self.name.setToolTip(str(self.file))
-        self.original = _lab("Checking file…",12,False,MUTED)
+        self.original = _lab("Checking file…",12,False,T.TEXT_MUTED)
         self.window_label = _lab("Estimating safe window…",13,True)
-        self.hint = _lab("",12,False,MUTED)
-        self.target = _lab("",14,True,CYAN)
+        self.hint = _lab("",12,False,T.TEXT_MUTED)
+        self.target = _lab("",14,True,T.ACCENT_CYAN)
         self.slider = QSlider(Qt.Horizontal)
         self.slider.setAccessibleName("Target size")
-        self.slider.setStyleSheet(SLIDER)
+        self.slider.setStyleSheet(f"""
+QSlider::groove:horizontal {{height:6px;border-radius:3px;background:{T.SURFACE_BASE.name()}}}
+QSlider::sub-page:horizontal {{background:{T.ACCENT_CYAN.name()};border-radius:3px}}
+QSlider::handle:horizontal {{background:{T.TEXT_PRIMARY.name()};border:2px solid {T.ACCENT_CYAN.name()};
+width:12px;margin:-5px 0;border-radius:8px}}
+QSlider::handle:horizontal:hover {{background:{T.ACCENT_CYAN.name()}}}
+""")
         self.slider.setEnabled(False)
         self.slider.setFixedHeight(26)
         self.slider.valueChanged.connect(self.refresh)

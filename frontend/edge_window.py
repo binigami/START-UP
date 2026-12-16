@@ -2,7 +2,7 @@
 from time import strftime
 
 from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QGuiApplication, QPainter, QPainterPath, QPen, QColor, QLinearGradient
 from PySide6.QtWidgets import QWidget
 
 from backend.core.models import SurfaceCard
@@ -12,7 +12,7 @@ from frontend.shelf_tile import Studio
 from frontend.merge_picker import MergePicker
 from frontend.drop_target import DropTarget
 from frontend.state_machine import SIZES, StateMachine
-from frontend.themes import BORDER, GLASS
+from frontend.theme_tokens import ThemeTokens as T
 from frontend.island_preferences import IslandPreferences
 
 
@@ -241,7 +241,7 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setBrush(GLASS)
-        p.setPen(QPen(Qt.white if self.high_contrast else BORDER, 1))
+        p.setPen(QPen(Qt.white if self.high_contrast else T.BORDER_SUBTLE, 1))
         p.drawPath(self.path)
         p.setClipPath(self.path)
         p.setOpacity(self._ink)

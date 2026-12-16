@@ -182,20 +182,32 @@ class DockOrb(QWidget):
 
     def enterEvent(self,event):
         self.setWindowOpacity(1)
+        # Visual tactile pop effect on hover
+        self.update()
 
     def leaveEvent(self,event):
         self.setWindowOpacity(self.store.get("dock.opacity")/100)
+        self.update()
 
     def paintEvent(self,event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.scale(self.width()/52,self.height()/52)
-        p.setBrush(QColor(14,17,23,241))
-        p.setPen(QPen(QColor(255,255,255,65),1))
+        size = self.width()
+        pop = 1.05 if self.underMouse() else 1.0
+        p.translate(size/2, size/2)
+        p.scale(size/52 * pop, size/52 * pop)
+        p.translate(-26, -26)
+
+        # Outer Glass Layer
+        p.setBrush(QColor(11,14,20,245))
+        p.setPen(QPen(QColor(255,255,255,40),1))
         p.drawEllipse(1,1,50,50)
-        p.setBrush(QColor(56,189,248,25))
-        p.setPen(QPen(QColor(125,211,252,115),1))
+
+        # Core Radial Ambient Glow
+        p.setBrush(QColor(56,189,248,35))
+        p.setPen(QPen(QColor(125,211,252,140),1))
         p.drawEllipse(6,6,40,40)
+
         paint(p,"hub",QRect(14,14,24,24),"#BAE6FD")
         status = (self.focus or {}).get("status")
         if status in ("running","paused"):

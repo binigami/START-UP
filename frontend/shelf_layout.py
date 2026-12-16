@@ -3,7 +3,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from frontend.shelf_widgets import StripScroll, TILE_H, _btn, _lab
 from frontend.tool_pages import ToolPages
-from frontend.themes import EMERALD, MUTED, font
+from frontend.themes import font
+from frontend.theme_tokens import ThemeTokens as T
 
 
 
@@ -41,6 +42,7 @@ class ShelfLayout:
         head.setSpacing(4)
         self.title_label = _lab("Shelf · 0", 13, True)
         self.title_label.setFixedWidth(56)
+        self.title_label.setStyleSheet(f"color:{T.TEXT_PRIMARY.name()};")
         head.addWidget(self.title_label)
         self.tools = ToolPages(self)
         self.tools.badge(head)
@@ -123,8 +125,8 @@ class ShelfLayout:
         self.strip.setAutoFillBackground(False)
         self.strip_scroll.viewport().setAutoFillBackground(False)
         root.addWidget(self.strip_scroll)
-        self.status_label = _lab("", 12, False, MUTED)
-        self.ready_label = _lab("Ready to Paste (Ctrl+V)", 11, True, EMERALD)
+        self.status_label = _lab("", 12, False, T.TEXT_MUTED)
+        self.ready_label = _lab("Ready to Paste (Ctrl+V)", 11, True, T.ACCENT_EMERALD)
         self.ready_label.setVisible(False)
         st = QHBoxLayout()
         self.status_label.setMinimumWidth(0)

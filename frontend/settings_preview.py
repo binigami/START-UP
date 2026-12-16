@@ -7,8 +7,8 @@ from frontend.island_preferences import outline
 from frontend.accessibility import meter
 from frontend.settings_widgets import row, Segments
 from frontend.shelf_widgets import _lab
-from frontend.themes import CYAN, MUTED, font
-
+from frontend.themes import font
+from frontend.theme_tokens import ThemeTokens as T
 
 class IslandPreview(QFrame):
     def __init__(self, store):
@@ -21,7 +21,7 @@ class IslandPreview(QFrame):
         layout.setContentsMargins(14, 12, 14, 12)
         layout.addStretch()
         bottom = row()
-        bottom.addWidget(_lab("Live preview", 12, True, MUTED), 1)
+        bottom.addWidget(_lab("Live preview", 12, True, T.TEXT_MUTED), 1)
         toggle = Segments(("Resting", "Open"), self.mode)
         toggle.buttons["Resting"].setChecked(True)
         bottom.addWidget(toggle)
@@ -64,7 +64,7 @@ class IslandPreview(QFrame):
             else:
                 p.setOpacity(get("dock.opacity")/100)
                 p.scale(get("dock.orb_size")/52,get("dock.orb_size")/52)
-            p.setPen(QPen(CYAN,1))
+            p.setPen(QPen(T.ACCENT_CYAN,1))
             p.setBrush(QColor("#121926"))
             radius = 15 if self.opened else 26
             p.drawEllipse(QRectF(-radius,-radius,2*radius,2*radius))
@@ -83,7 +83,7 @@ class IslandPreview(QFrame):
         top = get("island.edge_margin_px") + (0 if notch else get("appearance.distance_from_top"))
         p.translate(x.get(side,x["Center"]),10+top*.4)
         if not self.opened and get("island.hidden_until_hover"):
-            p.fillRect(QRectF(0,0,120,4), CYAN)
+            p.fillRect(QRectF(0,0,120,4), T.ACCENT_CYAN)
             p.end()
             return
         p.scale(z, z)
@@ -99,7 +99,7 @@ class IslandPreview(QFrame):
             for i,label in enumerate(labels):
                 paint(p,TOOL_SYMBOLS[label],QRect(16+i*24,14,18,18),"#e0f2fe")
             if len(labels)<10:
-                p.setPen(CYAN)
+                p.setPen(T.ACCENT_CYAN)
                 p.setFont(font(12,True))
                 p.drawText(254,28,"More")
             p.translate(18,49)
@@ -109,12 +109,12 @@ class IslandPreview(QFrame):
             p.end()
             return
         p.setPen(Qt.NoPen)
-        p.setBrush(CYAN)
+        p.setBrush(T.ACCENT_CYAN)
         p.drawEllipse(QRectF(12, 10, 6, 6))
         p.setPen(QColor("#F8FAFC"))
         p.setFont(font(round(11*scale), True))
         p.drawText(26, 17, "Media" if self.opened else "10:24")
-        meter(p, width-36, 13, get("appearance.visualizer_style"), CYAN)
+        meter(p, width-36, 13, get("appearance.visualizer_style"), T.ACCENT_CYAN)
         p.end()
 
 
