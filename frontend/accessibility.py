@@ -1,7 +1,7 @@
 """Scale from original logical widget metrics, never from a previous zoom."""
 from PySide6.QtWidgets import QWidget, QLabel, QPushButton
 from PySide6.QtCore import QSize
-from frontend.themes import MUTED
+from frontend.theme_tokens import ThemeTokens as T
 
 
 def typography(root, text, contrast, zoom=1.0):

@@ -6,7 +6,7 @@ from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication, QWidget, QSlider
 from backend.core.models import SurfaceCard
 from backend.core.system_hud_monitor import SystemHudMonitor
-from frontend.themes import SLIDER
+from frontend.theme_tokens import ThemeTokens as T
 
 
 class IslandRuntime(QObject):
@@ -20,7 +20,13 @@ class IslandRuntime(QObject):
         self.reversing = False
         self.monitor = SystemHudMonitor(window.bus, window.settings)
         self.slider = QSlider(Qt.Horizontal, window)
-        self.slider.setStyleSheet(SLIDER)
+        self.slider.setStyleSheet(f"""
+QSlider::groove:horizontal {{height:6px;border-radius:3px;background:{T.SURFACE_BASE.name()}}}
+QSlider::sub-page:horizontal {{background:{T.ACCENT_CYAN.name()};border-radius:3px}}
+QSlider::handle:horizontal {{background:{T.TEXT_PRIMARY.name()};border:2px solid {T.ACCENT_CYAN.name()};
+width:12px;margin:-5px 0;border-radius:8px}}
+QSlider::handle:horizontal:hover {{background:{T.ACCENT_CYAN.name()}}}
+""")
         self.slider.setRange(0, 100)
         self.slider.setAccessibleName("Device level")
         self.slider.hide()

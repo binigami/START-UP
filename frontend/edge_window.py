@@ -240,7 +240,7 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setBrush(GLASS)
+        p.setBrush(T.specular_glass_gradient(self.rect()))
         p.setPen(QPen(Qt.white if self.high_contrast else T.BORDER_SUBTLE, 1))
         p.drawPath(self.path)
         p.setClipPath(self.path)
