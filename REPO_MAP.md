@@ -75,7 +75,8 @@ A quick reference for the START-UP project structure.
 - `shelf_tile.py`: Shelf content tiles.
 - `shelf_widgets.py`: Shelf UI widgets.
 - `state_machine.py`: Shell surface state machine.
-- `themes.py`: Palette and typography.
+- `theme_tokens.py`: Centralized obsidian-glass palette, specular rims, accents, and animation tokens.
+- `themes.py`: Legacy palette and typography.
 - `thumbnails.py`: Shelf thumbnail caching.
 - `tool_pages.py`: Drawer tool page registry.
 - `tray_icon.py`: Tray application icon.
