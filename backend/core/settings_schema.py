@@ -74,7 +74,10 @@ def desktop_schema():
     group = "Interaction"
     add("island.auto_close_enabled", "Auto-collapse", "Close the bar after inactivity.", True)
     add("island.auto_close_sec", "Auto-collapse delay", "Seconds before the bar collapses.", 3.0,
-        "slider", min=1.0, max=8.0, step=0.5, unit=" s")
+        "slider", min=1.0, max=15.0, step=0.5, unit=" s")
+    add("island.pinned_tools", "Pinned bar tools", "Tools shown directly on the main bar; the rest live under More.",
+        ["Shelf","Media","Focus","Notes"],"checklist",
+        options=("Shelf","Media","Focus","Clipboard","OCR","Pin","Notes","Eyedropper","Markup","Settings"))
     add("island.media_progress_style", "Progress style", "Style the media progress bar.", "Wave Bar",
         "segmented", ("Wave Bar", "Minimal Line", "Segmented"))
     category, group = "Dock", "Desktop shell"
@@ -82,14 +85,20 @@ def desktop_schema():
     group = "Floating dock"
     add("dock.orb_size","Orb size","Diameter of the resting dock.",52,"slider",min=44,max=68,unit=" px")
     add("dock.wheel_size","Wheel size","Diameter of all radial menus.",270,"slider",min=220,max=360,unit=" px")
+    add("dock.hub_gap_px","Dock-to-wheel gap","Space between the center hub and the wedges.",14,
+        "slider",min=4,max=32,unit=" px")
     add("dock.visible_wedges", "Visible options", "Items shown at once in paged wheels.", 6,
         "segmented", (4, 6, 8))
     add("dock.auto_close_enabled", "Auto-close", "Close the wheel after inactivity.", True)
-    add("dock.auto_close_sec", "Auto-close delay", "Seconds before the wheel closes.", 2.5,
-        "slider", min=1.0, max=8.0, step=0.5, unit=" s")
+    add("dock.auto_close_sec", "Auto-close delay", "Seconds before the wheel closes.", 3.0,
+        "slider", min=1.0, max=15.0, step=0.5, unit=" s")
     add("dock.opacity","Idle opacity","Brightens on hover.",90,"slider",min=40,max=100,unit="%")
     add("dock.snap","Snap to screen edges","Move to the nearest edge after dragging.",False)
     add("dock.scroll","Scroll direction","Page through Shelf and Clipboard.","Natural","select",("Natural","Reversed"))
+    add("dock.watch_downloads","Watch Downloads","Hold newly saved files from your Downloads folder on the Shelf.",False)
+    add("dock.pinned_tools","Pinned dock tools","Tools shown directly on the main wheel; the rest live under More.",
+        ["Shelf","Media","Focus","Clipboard","Notes"],"checklist",
+        options=("Shelf","Media","Focus","Clipboard","OCR","Pin","Notes","Eyedropper","Markup","Settings"))
     add("dock.media_progress_style", "Progress style", "Style the circular media bar.", "Circular Ring",
         "segmented", ("Circular Ring", "Segmented Arc", "Thick Glow Arc"))
     category, group = "Tools", "Focus Timer"

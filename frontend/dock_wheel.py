@@ -2,13 +2,13 @@
 from math import atan2, degrees, cos, sin, radians
 from pathlib import Path
 import ctypes
-from PySide6.QtCore import Qt, QPoint, QTimer, Signal, QVariantAnimation, QEasingCurve
+from PySide6.QtCore import Qt, QPoint, QTimer, Signal, QVariantAnimation, QPropertyAnimation, QEasingCurve, Property
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QWidget, QApplication
 from backend.core.file_conversion_rules import get_valid_wheel_actions
 from frontend.dock_radial_views import RadialViews, LISTS
-from frontend.dock_popups import QuickNote
-from frontend.dock_painter import render
+from frontend.dock_popups import QuickNote, AddSnippet
+from frontend.dock_painter import render, polar
 from frontend.pinboard_drag import make_drag
 
 
@@ -46,6 +46,7 @@ class DockWheel(RadialViews,QWidget):
         self.page = 0
         self.pages = 1
         self.pressed = None
+        self.hub = ""
         self.tick = QTimer(self,interval=250)
         self.tick.timeout.connect(self.update)
         self.monitor = QTimer(self,interval=150)
@@ -55,8 +56,42 @@ class DockWheel(RadialViews,QWidget):
         self.turn = QVariantAnimation(self,duration=170)
         self.turn.setEasingCurve(QEasingCurve.OutCubic)
         self.turn.valueChanged.connect(lambda _:self.update())
+        self._reveal_scale = 1.0
+        self.reveal = QPropertyAnimation(self,b"revealScale",self,duration=200)
+        self.reveal.setEasingCurve(QEasingCurve.OutCubic)
+        self.reveal.valueChanged.connect(lambda _:self.update())
+        self.reveal_anim = QPropertyAnimation(self,b"windowOpacity",self,duration=200)
+        self.reveal_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.reveal_anim.finished.connect(self._finish_close)
+        self._closing = False
+        self._hot_offset = 0.0
+        self.pop = QVariantAnimation(self,duration=180)
+        self.pop.setEasingCurve(QEasingCurve.OutBack)
+        self.pop.valueChanged.connect(self._set_pop)
         self.updated.connect(self.refresh)
         self.resize_wheel()
+
+    def _set_pop(self,value):
+        self._hot_offset = value
+
+    def animate_pop(self):
+        if self.orb.host.reduced:
+            self.pop.stop()
+            self._set_pop(7.0)
+            return
+        self.pop.stop()
+        self.pop.setStartValue(0.0)
+        self.pop.setEndValue(7.0)
+        self.pop.start()
+
+    def set_reveal_scale(self,value):
+        self._reveal_scale = value
+        self.update()
+
+    revealScale = Property(float, lambda self: self._reveal_scale, set_reveal_scale)
+
+    def inner(self):
+        return 41+int(self.orb.store.get("dock.hub_gap_px",14))
 
     def resize_wheel(self):
         n = self.orb.store.get("dock.wheel_size")
@@ -66,16 +101,31 @@ class DockWheel(RadialViews,QWidget):
 
     def present(self,anchor):
         from frontend.dock_orb import bounded
+        self._closing = False
         self.anchor = anchor
         center = anchor.geometry().center()
         screen = QApplication.screenAt(center) or QApplication.primaryScreen()
         self.move(bounded(center-self.rect().center(),self.size(),screen.availableGeometry()))
         self.show()
         self.raise_()
+        if not self.orb.host.reduced:
+            self._reveal()
         if not self.monitor.isActive():
             self.activateWindow()
         self._start_inactivity_timer()
         self.update()
+
+    def _reveal(self):
+        self.reveal.stop()
+        self.reveal_anim.stop()
+        if self.revealScale<1:
+            self.reveal.setStartValue(self.revealScale)
+            self.reveal.setEndValue(1.0)
+            self.reveal.start()
+        if self.windowOpacity()<0.999:
+            self.reveal_anim.setStartValue(self.windowOpacity())
+            self.reveal_anim.setEndValue(1.0)
+            self.reveal_anim.start()
 
     def _start_inactivity_timer(self):
         enabled = self.orb.store.get("dock.auto_close_enabled", True)
@@ -92,8 +142,7 @@ class DockWheel(RadialViews,QWidget):
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        self.hot = -1
-        self.update()
+        self._set_hot(-1)
         if not self.monitor.isActive():
             self._start_inactivity_timer()
         super().leaveEvent(event)
@@ -120,26 +169,34 @@ class DockWheel(RadialViews,QWidget):
         return ((pos.x()-self.width()/2)**2+(pos.y()-self.height()/2)**2)**.5*260/self.width()
 
     def hit(self,pos):
-        if not self.labels or not 44<=self.radius(pos)<=129:
+        if not self.labels or not self.inner_px()<=self.radius(pos)<=129:
             return -1
         x,y = pos.x()-self.width()/2,pos.y()-self.height()/2
         step = 360/len(self.labels)
         return int(((degrees(atan2(y,x))+90+step/2)%360)/step)
 
+    def inner_px(self):
+        return self.inner()*self.width()/260
+
     def choose(self,pos):
         i = self.hit(pos)
         if i>=0:
             self.activate(i)
-        elif self.radius(pos)>44 or self.view=="Main":
+        elif self.radius(pos)>self.inner() or self.view=="Main":
             self.hide()
-        elif self.view in LISTS and pos.y()<self.height()*.54:
-            if self.view == "Notes":
+        elif self.view=="Notes":
+            if pos.x()<=self.width()/2:
                 self.hide()
-                if not self.orb.note:
-                    self.orb.note = QuickNote(self.bus)
-                self.orb.note.popup(self.orb)
+                if not self.orb.snippet:
+                    self.orb.snippet = AddSnippet(self.bus)
+                self.orb.snippet.popup(self.orb)
             else:
-                self.cycle(1)
+                self.hide()
+                self.open_view("Main")
+        elif self.view in LISTS and pos.y()<self.height()*.54:
+            self.cycle(1)
+        elif self.view in LISTS:
+            self.open_view("Main")
         elif self.view=="Files" and self.from_shelf:
             self.open_view("Shelf")
         else:
@@ -149,18 +206,25 @@ class DockWheel(RadialViews,QWidget):
         if event.button()==Qt.LeftButton:
             self.pressed = event.position().toPoint()
 
+    def _set_hot(self,i):
+        if self.hot==i:
+            return
+        self.hot = i
+        if i>=0:
+            self.animate_pop()
+        else:
+            self.pop.stop()
+            self._set_pop(0.0)
+        self.update()
+
     def mouseMoveEvent(self,event):
-        i = self.hit(event.position())
-        if self.hot!=i:
-            self.hot = i
-            self.update()
+        self._set_hot(self.hit(event.position()))
         if self.pressed is not None and self.view in LISTS:
             index = self.hit(self.pressed)
             if index>=0 and (event.position().toPoint()-self.pressed).manhattanLength()>=10:
                 item = self.rows[index]
                 self.pressed = None
                 if self.view == "Notes":
-                    self.pressed = None
                     return
                 drag = make_drag(self,item.kind,item.get("text", item.get("content","")) if isinstance(item, dict) else item.text)
                 self.hide()
@@ -174,8 +238,7 @@ class DockWheel(RadialViews,QWidget):
                 duration = self.media.get("duration", 0)
                 if duration:
                     angle = degrees(atan2(pos.y()-self.height()/2, pos.x()-self.width()/2))
-                    fraction = (90 - angle + 45) % 360 / 360.0
-                    target = fraction * duration
+                    target = polar(angle) * duration
                     self.bus.publish("media.seek", target)
                 self.pressed = None
                 self.update()
@@ -193,13 +256,53 @@ class DockWheel(RadialViews,QWidget):
         if event.key()==Qt.Key_Escape:
             self.hide()
 
+    def dismiss(self):
+        if self._closing or not self.isVisible():
+            self._closing = False
+            super().hide()
+            return
+        self._closing = True
+        self.turn.stop()
+        self.pop.stop()
+        self.reveal.stop()
+        self.reveal_anim.stop()
+        if self.orb.host.reduced:
+            self._closing = False
+            super().hide()
+            return
+        self.reveal.setStartValue(max(0.2,self.revealScale))
+        self.reveal.setEndValue(0.78)
+        self.reveal.start()
+        self.reveal_anim.setStartValue(self.windowOpacity())
+        self.reveal_anim.setEndValue(0.0)
+        self.reveal_anim.start()
+
+    def _finish_close(self):
+        if not self._closing:
+            return
+        self._closing = False
+        super().hide()
+        self.setWindowOpacity(1.0)
+        self._reveal_scale = 1.0
+
+    def hide(self):
+        if self.isVisible() and not self._closing:
+            self.dismiss()
+        else:
+            super().hide()
+
     def focusOutEvent(self,event):
         if not self.monitor.isActive():
             self.hide()
 
     def hideEvent(self,event):
+        self.pop.stop()
+        self._set_pop(0.0)
         self.pressed = None
+        self.tick.stop()
+        self.monitor.stop()
         self.release_view()
+        super().hideEvent(event)
 
     def check_drag(self):
         pos = self.mapFromGlobal(QCursor.pos())
@@ -220,8 +323,7 @@ class DockWheel(RadialViews,QWidget):
             event.accept()
 
     def dragMoveEvent(self,event):
-        self.hot = self.hit(event.position())
-        self.update()
+        self._set_hot(self.hit(event.position()))
         event.setDropAction(Qt.CopyAction)
         event.accept()
 
@@ -241,3 +343,4 @@ class DockWheel(RadialViews,QWidget):
 
     def paintEvent(self,event):
         render(self)
+

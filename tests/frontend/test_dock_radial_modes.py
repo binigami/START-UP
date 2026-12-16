@@ -51,10 +51,10 @@ def test_cancel_and_settings(dock):
         w.popup(("one.pdf",),host)
         assert w.monitor.isActive() and "PDF" not in w.labels
         ui.app.sendEvent(w,QDragLeaveEvent())
-        QTest.qWait(180)
+        QTest.qWait(280)
         assert not w.isVisible() and not w.monitor.isActive()
     w.popup(("one.jpg",),o)
-    QTest.qWait(210)
+    QTest.qWait(600)
     assert not w.isVisible()
     ui.open_settings()
     panel=ui.settings_window
@@ -103,11 +103,13 @@ def test_views(dock):
     assert w.focus["status"]=="idle"
     w.open_view("Notes")
     assert w.view == "Notes"
-    # Click the "+ Quick Note" hub in the center
+    # Click the "+ Add Snippet" hub in the center: Dock Notes is snippet-only.
     QTest.mouseClick(w, Qt.LeftButton, pos=w.rect().center())
-    assert o.note.isVisible()
-    o.note.editor.setPlainText("Private fixture")
-    o.note.close()
+    assert o.snippet is not None and o.snippet.isVisible()
+    o.snippet.label_edit.setPlainText("From hub")
+    o.snippet.body.setPlainText("Hub snippet body")
+    o.snippet.save()
+    QTest.qWait(150)
     assert not ui.window.isVisible()
     # Notes wheel lists real snippets with DB ids; viewer edits/deletes by ID
     ui.service.bus.publish("scratchpad.command", ("add_snippet", "Idea", "Ship the widget"))
@@ -115,7 +117,7 @@ def test_views(dock):
     ui.service.bus.publish("scratchpad.command", ("add_snippet", "Second", "Another snippet"))
     QTest.qWait(150)
     w.open_view("Notes")
-    assert w.view == "Notes" and len(w.rows) == 2
+    assert w.view == "Notes" and len(w.rows) == 3
     saved = {r["label"]: r for r in w.rows}
     assert int(saved["Idea"]["id"]) > 0 and saved["Idea"]["content"] == "Ship the widget"
     # Open the viewer on the newest wedge, edit, and save it back
@@ -161,7 +163,7 @@ def test_views(dock):
     w.mouseReleaseEvent(evt)
     stop()
     assert len(seeked) == 1 and 0.0 <= seeked[0] <= 200.0
-    assert abs(seeked[0] - 75.0) < 2.0  # right of the arc is 37.5% through the track
+    assert abs(seeked[0] - 50.0) < 2.0  # right of center is 25% through the track (unified polar helper)
 
 
 def test_media_and_escape(dock):
@@ -184,6 +186,7 @@ def test_media_and_escape(dock):
     w.choose(w.point(3))
     assert bus.get_latest("media.loop") is False
     QTest.keyClick(w,Qt.Key_Escape)
+    QTest.qWait(300)
     assert not w.isVisible() and not ui.window.isVisible() and o.isVisible()
     assert not w.stops and not w.monitor.isActive()
 
@@ -200,6 +203,7 @@ def test_shelf_to_files_and_back(dock):
     w.choose(w.rect().center()+QPoint(0,23))
     assert w.view=="Main"
     w.choose(w.rect().center())
+    QTest.qWait(300)
     assert not w.isVisible() and o.isVisible()
 
 

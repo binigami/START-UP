@@ -3,7 +3,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QRectF, QSignalBlocker
 from PySide6.QtGui import QPainter, QColor, QPen
 from PySide6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QComboBox, QPushButton,
-                               QButtonGroup, QFileDialog, QSlider, QFrame)
+                               QButtonGroup, QFileDialog, QSlider, QFrame, QCheckBox)
 from frontend.shelf_widgets import _lab, _btn
 from frontend.themes import CYAN, MUTED, SLIDER, font
 
@@ -51,6 +51,37 @@ class Segments(QWidget):
             line.addWidget(b)
 
 
+class Checklist(QWidget):
+    """Multi-select grid; reports the full list of checked option names."""
+    def __init__(self, options, value, commit):
+        super().__init__()
+        self.options = list(options)
+        self.commit = commit
+        self.buttons = {}
+        grid = QHBoxLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(8)
+        for option in self.options:
+            box = QCheckBox(str(option))
+            box.setFont(font(12))
+            box.setChecked(option in list(value or []))
+            box.toggled.connect(self._commit)
+            self.buttons[option] = box
+            grid.addWidget(box)
+        grid.addStretch()
+
+    def _commit(self, _=False):
+        self.commit(self.checked())
+
+    def checked(self):
+        return [o for o, b in self.buttons.items() if b.isChecked()]
+
+    def setChecked(self, value):
+        value = list(value or [])
+        for option, box in self.buttons.items():
+            box.setChecked(option in value)
+
+
 class SettingRow(QFrame):
     def __init__(self, item, owner):
         super().__init__()
@@ -87,6 +118,9 @@ class SettingRow(QFrame):
             self.readout.setFixedWidth(50)
             layout.addWidget(self.readout)
             widget.valueChanged.connect(self.commit)
+        elif kind == "checklist":
+            widget = Checklist(item["options"], owner.store.get(item["key"]), self.commit)
+            widget.setLayoutDirection(Qt.LeftToRight)
         elif kind == "file_picker":
             widget = _btn("Built-in Bell", symbol="folder")
             widget.setFixedWidth(132)
@@ -121,6 +155,8 @@ class SettingRow(QFrame):
             elif kind == "slider":
                 widget.setValue(value)
                 self.readout.setText(str(value) + self.item.get("unit", ""))
+            elif kind == "checklist":
+                widget.setChecked(value)
             elif kind == "file_picker":
                 value = "" if value == "builtin" else value
                 widget.setToolTip(value or "Choose a WAV file")

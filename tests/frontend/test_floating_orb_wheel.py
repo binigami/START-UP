@@ -23,7 +23,7 @@ def test_orb():
             QTest.mouseClick(orb, Qt.LeftButton)
             wheel = orb.wheel
             assert wheel.isVisible() and w.screen_ref.availableGeometry().contains(wheel.geometry())
-            for i in range(8):
+            for i in range(len(wheel.labels)):
                 assert wheel.hit(wheel.point(i)) == i
             QTest.mouseClick(wheel, Qt.LeftButton, pos=wheel.point(0))
             assert wheel.view == "Shelf" and not w.isVisible()

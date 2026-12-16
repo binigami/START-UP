@@ -1,5 +1,7 @@
 """Resting Dock, positioning and transitions between exclusive desktop shells."""
-from PySide6.QtCore import Qt, QRect, QPoint
+import os
+from pathlib import Path
+from PySide6.QtCore import Qt, QRect, QRectF, QPoint, QTimer, QFileSystemWatcher
 from PySide6.QtGui import QPainter, QColor, QPen
 from PySide6.QtWidgets import QWidget, QMenu, QApplication
 from frontend.icons import paint
@@ -30,6 +32,16 @@ class DockOrb(QWidget):
         self.setCursor(Qt.OpenHandCursor)
         self.setAccessibleName("Floating Dock")
         self.origin = self.note = None
+        self.snippet = None
+        self.focus = {}
+        self._countdown_left = 0.0
+        self.focus_bus_stop = host.bus.subscribe("focus.state", self._focus_state)
+        self.focus_timer = QTimer(self)
+        self.focus_timer.timeout.connect(self._focus_tick)
+        self._seen_downloads = set()
+        self.downloads = QFileSystemWatcher(self)
+        self.downloads.directoryChanged.connect(self._downloads_changed)
+        self._sync_downloads_watch()
         self.wheel = DockWheel(self)
         self.menu = QMenu(self)
         self.menu.setStyleSheet(MENU)
@@ -41,6 +53,68 @@ class DockOrb(QWidget):
         self.changed({"key":"dock.orb_size"})
         host.check_visibility()
 
+    def _focus_state(self,state):
+        self.focus = state or {}
+        status = self.focus.get("status")
+        if status in ("running","paused"):
+            total = max(1,self.focus.get("total",1))
+            remaining = self.focus.get("remaining",total)
+            self._countdown_left = remaining/total if total else 0.0
+            if status=="running" and not self.focus_timer.isActive():
+                self.focus_timer.start(1000)
+            elif status!="running":
+                self.focus_timer.stop()
+        else:
+            self._countdown_left = 0.0
+            self.focus_timer.stop()
+        self.update()
+
+    def _focus_tick(self):
+        self.focus = self.host.bus.get_latest("focus.state") or {}
+        status = self.focus.get("status")
+        if status=="running":
+            remaining = max(0,self.focus.get("remaining",0)-1)
+            total = max(1,self.focus.get("total",1))
+            self._countdown_left = remaining/total
+            self.focus["remaining"] = remaining
+        elif status=="paused":
+            self.focus_timer.stop()
+        else:
+            self.focus_timer.stop()
+            self._countdown_left = 0.0
+        self.update()
+
+    def _sync_downloads_watch(self):
+        folder = Path.home() / "Downloads"
+        watched = self.downloads.directories()
+        if self.store.get("dock.watch_downloads") and folder.exists():
+            if str(folder) not in watched:
+                self.downloads.addPath(str(folder))
+        else:
+            if str(folder) in watched:
+                self.downloads.removePath(str(folder))
+
+    def _downloads_changed(self,*_):
+        if not self.store.get("dock.watch_downloads"):
+            return
+        folder = Path.home() / "Downloads"
+        paths = []
+        try:
+            for child in folder.iterdir():
+                if child.is_file():
+                    try:
+                        stamp = (child.stat().st_mtime, child.stat().st_size)
+                    except OSError:
+                        continue
+                    key = (str(child), stamp[0], stamp[1])
+                    if key not in self._seen_downloads:
+                        self._seen_downloads.add(key)
+                        paths.append(str(child))
+        except OSError:
+            return
+        if paths:
+            self.host.bus.publish("shelf.hold", dict(paths=paths))
+
     def changed(self,event):
         key = event["key"]
         get = self.store.get
@@ -50,6 +124,8 @@ class DockOrb(QWidget):
             self.setWindowOpacity(get("dock.opacity")/100)
             self.place(QPoint(get("orb.x"),get("orb.y")))
             self.wheel.resize_wheel()
+        if key=="dock.watch_downloads":
+            self._sync_downloads_watch()
         if key=="shell.mode":
             self.wheel.hide()
             if self.note:
@@ -104,6 +180,19 @@ class DockOrb(QWidget):
         p.setPen(QPen(QColor(125,211,252,115),1))
         p.drawEllipse(6,6,40,40)
         paint(p,"hub",QRect(14,14,24,24),"#BAE6FD")
+        status = (self.focus or {}).get("status")
+        if status in ("running","paused"):
+            total = max(1,self.focus.get("total",1))
+            fraction = self._countdown_left or self.focus.get("remaining",total)/total
+            fraction = max(0.0,min(1.0,fraction))
+            p.setPen(QPen(QColor("#38BDF8"),2.2,Qt.SolidLine,Qt.RoundCap))
+            p.drawArc(QRectF(4,4,44,44),90*16,-round(5760*fraction))
+            remaining = self.focus.get("remaining",0)
+            minutes, seconds = divmod(max(0,int(remaining)),60)
+            from frontend.themes import font
+            p.setFont(font(9,True))
+            p.setPen(QColor("#E2E8F0"))
+            p.drawText(QRectF(0,20,52,12),Qt.AlignCenter,f"{minutes:02}:{seconds:02}")
         p.end()
 
     def mousePressEvent(self,e):
@@ -156,10 +245,14 @@ class DockOrb(QWidget):
             self.host.bus.publish(topic,spec)
 
     def shutdown(self):
+        self.focus_bus_stop()
+        self.focus_timer.stop()
         self.unsubscribe()
         self.host.preferences.disconnect(self.changed)
         if self.note:
             self.note.close()
+        if self.snippet:
+            self.snippet.close()
         self.wheel.close()
         self.wheel.deleteLater()
         self.close()

@@ -35,7 +35,9 @@ def test_capture(tmp_path):
             board.capture(image)
             board.capture(image)
             items = board.items()
-            assert len(items) == 2 and items[1].text == "sample"
+            # Plain clipboard text no longer mirrors into the Shelf; only the
+            # captured screenshot (a pinboard.add) lands on the shelf.
+            assert len(items) == 1 and "sample" not in [i.text for i in items]
             assert QImage(items[0].text).size() == image.size()
         finally:
             board.close()
@@ -71,17 +73,16 @@ if __name__ == "__main__":
         try:
             app.clipboard().setText("A private test")
             QTest.qWait(180)
-            assert board.items()[0].text == "A private test"
             app.clipboard().setText("password: sample")
-            QTest.qWait(180)
             image = QImage(180,100,QImage.Format_RGB32)
             image.fill(0xff38bdf8)
             app.clipboard().setImage(image)
             QTest.qWait(180)
-            assert len(board.items()) == 2 and QImage(board.items()[0].text).size()==image.size()
-            assert clipboard.copy_file(__file__)
-            QTest.qWait(180)
-            assert Path(board.items()[0].text) == Path(__file__)
+            # Strict separation: plain text and sensitive copies stay in the
+            # Clipboard history; only the explicit screenshot capture reaches the Shelf.
+            items = board.items()
+            assert len(items) == 1 and QImage(items[0].text).size()==image.size()
+            assert "A private test" not in [i.text for i in items]
         finally:
             board.close()
             for module in modules:

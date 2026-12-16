@@ -1,7 +1,8 @@
 """The same logical 260-unit polar grid drives painting and hit testing."""
-from PySide6.QtCore import Qt, QRect, QRectF, QPoint
+from math import cos, sin, radians
+from PySide6.QtCore import Qt, QRect, QRectF, QPoint, QPointF
 from PySide6.QtGui import QPainter, QColor, QPen, QPainterPath
-from frontend.dock_radial_views import SYMBOLS, LISTS
+from frontend.dock_radial_views import LISTS, TOOL_SYMBOLS
 from frontend.icons import paint
 from frontend.themes import font
 
@@ -15,25 +16,51 @@ def text(p,label,y,size=11,width=68,color="#F8FAFC"):
     p.drawText(QRect(-width//2,y-9,width,18),Qt.AlignCenter,value)
 
 
+def polar(angle,n=1):
+    """Unified polar angle: 0.0 at 12 o'clock, clockwise to 1.0 around 360 degrees."""
+    return ((angle+90.0)%360.0)/360.0*n
+
+
+def wave(p,w,fraction):
+    """Wavy sine progress arc inside the hub, ending in a crisp white leading dot."""
+    steps = max(2,round(fraction*160))
+    pts = []
+    for i in range(steps+1):
+        f = fraction*i/steps
+        r = 37.0+2.4*sin(f*360.0*9.0)
+        a = radians(f*360.0-90.0)
+        pts.append(QPointF(r*cos(a),r*sin(a)))
+    path = QPainterPath()
+    path.moveTo(pts[0])
+    for q in pts[1:]:
+        path.lineTo(q)
+    p.setPen(QPen(QColor(SKY),2.4,Qt.SolidLine,Qt.RoundCap))
+    p.drawPath(path)
+    p.setBrush(QColor(255,255,255,235))
+    p.setPen(Qt.NoPen)
+    p.drawEllipse(pts[-1],2.7,2.7)
+
+
 def sector(p,w,i,label):
     step = 360/len(w.labels)
     active = w.hot==i
+    inner = w.inner()
     p.save()
     p.rotate(i*step)
-    p.translate(0,-7 if active else 0)
+    p.translate(0,-(getattr(w,"hotOffset",0.0) or 0.0) if active else 0)
     path = QPainterPath()
     angle = 90+step/2-1
     path.arcMoveTo(QRectF(-121,-121,242,242),angle)
     path.arcTo(QRectF(-121,-121,242,242),angle,2-step)
-    path.arcTo(QRectF(-45,-45,90,90),180-angle,step-2)
+    path.arcTo(QRectF(-inner,-inner,inner*2,inner*2),180-angle,step-2)
     path.closeSubpath()
     p.setPen(QPen(QColor(SKY) if active else QColor(255,255,255,48),1))
     p.setBrush(QColor("#4F46E5") if active else QColor(15,18,26,248))
     p.drawPath(path)
     p.translate(0,-85)
     p.rotate(-i*step)
-    if w.view=="Main":
-        paint(p,SYMBOLS[i],QRect(-9,-18,18,18),"#F8FAFC")
+    if w.view in ("Main","More"):
+        paint(p,TOOL_SYMBOLS.get(label,"hub" if label=="More" else "note"),QRect(-9,-18,18,18),"#F8FAFC")
         text(p,label,11)
     elif w.view in LISTS:
         image = w.thumbs[i]
@@ -79,9 +106,12 @@ def hub(p,w):
     elif w.view=="Notes":
         paint(p,"note",QRect(-10,-24,20,20),SKY)
         text(p,f"Page {w.page+1} / {w.pages}",7)
-        paint(p,"plus",QRect(-20,16,12,12),"#34D399")
-        p.translate(5,0)
-        text(p,"Quick",22,10,38,"#34D399")
+        paint(p,"plus",QRect(-26,16,12,12),"#34D399")
+        paint(p,"chevron_left",QRect(14,16,12,12),SKY)
+        p.translate(-20,0)
+        text(p,"Add",30,9,36,"#34D399")
+        p.translate(40,0)
+        text(p,"Back",30,9,36,SKY)
         return
     elif w.view=="Audio":
         if getattr(w,"audio_page",0)==1:
@@ -91,8 +121,11 @@ def hub(p,w):
             text(p,"Mixer",-8,11,72,SKY)
             text(p,("Master %d%%" % master) if master is not None else "Master n/a",10,10,72)
     elif w.view in ("Media","Focus"):
-        p.setPen(QPen(QColor(SKY),3,Qt.SolidLine,Qt.RoundCap))
-        p.drawArc(QRectF(-41,-41,82,82),90*16,-round(5760*w.progress()))
+        if w.view=="Focus":
+            p.setPen(QPen(QColor(SKY),3,Qt.SolidLine,Qt.RoundCap))
+            p.drawArc(QRectF(-41,-41,82,82),90*16,-round(5760*w.progress()))
+        else:
+            wave(p,w,w.progress())
         if w.view=="Focus":
             m,s = divmod(w.focus.get("remaining",0),60)
             text(p,w.focus.get("label","Focus"),-16,10,62,SKY)
@@ -118,8 +151,9 @@ def render(w):
     p = QPainter(w)
     p.setRenderHint(QPainter.Antialiasing)
     p.setRenderHint(QPainter.SmoothPixmapTransform)
+    scale = w.width()/260*(getattr(w,"revealScale",1.0) or 1.0)
     p.translate(w.width()/2,w.height()/2)
-    p.scale(w.width()/260,w.height()/260)
+    p.scale(scale,scale)
     p.save()
     if w.turn.state()==w.turn.State.Running:
         p.rotate(w.turn.currentValue() or 0.)

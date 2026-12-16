@@ -5,6 +5,7 @@ from frontend.dock_popups import FullNoteViewer, CustomFocus, QuickNote
 
 TOOLS = ("Shelf","OCR","Pin","Clipboard","Media","Focus","Notes","Settings","Eyedropper","Markup")
 SYMBOLS = ("folder","ocr","pin","clipboard","media","timer","note","gear","eyedropper","capture")
+TOOL_SYMBOLS = dict(zip(TOOLS,SYMBOLS))
 LISTS = ("Clipboard","Shelf","Notes")
 
 
@@ -13,7 +14,6 @@ class RadialViews:
         self.tick.stop()
         self.monitor.stop()
         self.turn.stop()
-        self.hot = -1
         for stop in self.stops:
             stop()
         self.stops.clear()
@@ -21,11 +21,29 @@ class RadialViews:
             self.bus.publish("media.close",None)
         if self.view=="Audio":
             self.bus.publish("audio.close",None)
+        self.pop.stop()
+        self._set_pop(0.0)
         self.art = self.art_key = None
         self.rows = []
+        self.hub = ""
         self.view = ""
+        self.hot = -1
 
     def open_view(self,name):
+        if name=="More":
+            pinned = tuple(self.orb.store.get("dock.pinned_tools"))
+            self.release_view()
+            self.paths = ()
+            self.page = 0
+            self.hub = "more"
+            self.view = "More"
+            self.labels = tuple(t for t in TOOLS if t not in pinned) or ("Back",)
+            self.rows = []
+            self.thumbs = [None] * len(self.labels)
+            self.update()
+            if not self.isVisible():
+                self.present(self.orb)
+            return
         if name in ("OCR","Pin","Settings","Eyedropper","Markup","Mixer","Output"):
             self.hide()
             if name=="Settings":
@@ -43,8 +61,9 @@ class RadialViews:
         self.paths = ()
         self.page = 0
         self.view = name
-        self.labels = TOOLS
+        self.labels = self.main_labels() if name == "Main" else TOOLS
         if name in LISTS:
+            self.hub = "notes" if name == "Notes" else ""
             if name == "Notes":
                 self.stops.append(self.bus.subscribe("scratchpad.state",lambda _:self.updated.emit()))
             else:
@@ -57,6 +76,14 @@ class RadialViews:
         self.refresh()
         if not self.isVisible():
             self.present(self.orb)
+
+    def main_labels(self):
+        pinned = tuple(self.orb.store.get("dock.pinned_tools"))
+        extra = tuple(t for t in TOOLS if t not in pinned)
+        return list(pinned) + (["More"] if extra else [])
+
+    def symbols(self):
+        return [TOOL_SYMBOLS.get(label,"hub" if label=="More" else "note") for label in self.labels]
 
     def refresh(self):
         if self.view in LISTS:
@@ -126,7 +153,7 @@ class RadialViews:
         return min(1,max(0,elapsed/(m.get("duration") or 1)))
 
     def activate(self,i):
-        if self.view=="Main":
+        if self.view in ("Main","More"):
             self.open_view(self.labels[i])
         elif self.view in LISTS:
             item = self.rows[i]

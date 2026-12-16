@@ -9,6 +9,11 @@ PRESETS = {"500 KB": 500000, "1 MB": 1000000, "2 MB": 2000000}
 
 
 class ShelfLayout:
+    def toggle_overflow(self):
+        self._overflow_open = not getattr(self, "_overflow_open", False)
+        self.overflow_bar.setVisible(self._overflow_open)
+        self.more_btn.setText("<" if self._overflow_open else "More")
+
     def _build_studio(self):
         host = self
         root = QVBoxLayout(host)
@@ -28,33 +33,69 @@ class ShelfLayout:
         self.tools = ToolPages(self)
         self.tools.badge(head)
         head.addStretch(1)
-        for name, mode, symbol in (("Grab Text", "ocr", "ocr"), ("Pin Screen", "pin", "pin"),
-                                   ("Eyedropper", "eyedrop", "eyedropper"), ("Markup Snip", "snip", "capture")):
+        self.tool_buttons = {}
+        all_tools = (("Grab Text", "ocr", "ocr"),
+                     ("Pin Screen", "pin", "pin"),
+                     ("Eyedropper", "eyedrop", "eyedropper"),
+                     ("Markup Snip", "snip", "capture"))
+        pinned = tuple(self.settings.get("island.pinned_tools")) if self.settings else tuple(t for t, _, _ in all_tools)
+        for name, mode, symbol in all_tools:
             button = _btn(name, symbol=symbol, compact=True)
             button.clicked.connect(lambda _, m=mode: self._publish("capture.select", m))
-            head.addWidget(button)
+            key = {"Grab Text": "OCR", "Pin Screen": "Pin", "Eyedropper": "Eyedropper",
+                   "Markup Snip": "Markup"}[name]
+            self.tool_buttons[key] = button
+            if key in pinned:
+                head.addWidget(button)
         self.media_panel = None
         self.media_btn = _btn("Media", symbol="media", compact=True)
         self.media_btn.clicked.connect(self.toggle_media)
-        head.addWidget(self.media_btn)
+        self.tool_buttons["Media"] = self.media_btn
+        if "Media" in pinned:
+            head.addWidget(self.media_btn)
         history = _btn("Clipboard", symbol="clipboard", compact=True)
         history.clicked.connect(self.show_history)
-        head.addWidget(history)
+        self.tool_buttons["Clipboard"] = history
+        if "Clipboard" in pinned:
+            head.addWidget(history)
         self.tools.buttons(head)
+        for key in ("Focus", "Notes"):
+            widget = getattr(self.tools, "_pinned_buttons", {}).get(key)
+            if widget is not None:
+                self.tool_buttons[key] = widget
+        ALL = ("Shelf","Media","Focus","Clipboard","OCR","Pin","Notes","Eyedropper","Markup","Settings")
+        self.more_btn = _btn("More", symbol="hub", compact=True)
+        self.more_btn.clicked.connect(self.toggle_overflow)
+        self.more_btn.setVisible(any(t not in pinned for t in ALL))
+        head.addWidget(self.more_btn)
         head.addStretch(1)
         self.orb_btn = _btn("Switch to Dock", symbol="hub", compact=True)
         self.orb_btn.clicked.connect(lambda: self.settings.set("shell.mode","dock"))
         head.addWidget(self.orb_btn)
         self.settings_btn = _btn("Settings", symbol="gear", compact=True)
         self.settings_btn.clicked.connect(lambda: self._publish("settings.open", None))
-        head.addWidget(self.settings_btn)
+        self.tool_buttons["Settings"] = self.settings_btn
+        if "Settings" in pinned:
+            head.addWidget(self.settings_btn)
         self.clear_btn = _btn("Clear", symbol="trash", compact=True)
         self.collapse_btn = _btn("Collapse", symbol="chevron_up", compact=True)
         self.clear_btn.clicked.connect(self._on_clear)
         self.collapse_btn.clicked.connect(lambda: self.rest())
         head.addWidget(self.clear_btn)
         head.addWidget(self.collapse_btn)
+        self._overflow_open = False
         root.addWidget(self.header)
+        self.overflow_bar = QWidget(host)
+        self.overflow_layout = QHBoxLayout(self.overflow_bar)
+        self.overflow_layout.setContentsMargins(14, 0, 14, 6)
+        self.overflow_layout.setSpacing(4)
+        self.overflow_bar.setVisible(False)
+        root.addWidget(self.overflow_bar)
+        for key, widget in self.tool_buttons.items():
+            if key not in pinned and key != "Shelf":
+                widget.setParent(self.overflow_bar)
+                self.overflow_layout.addWidget(widget)
+        self._pinned_bar_tools = pinned
         self.strip_scroll = StripScroll(host)
         self.strip_scroll.setWidgetResizable(False)
         self.strip_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)

@@ -34,10 +34,14 @@ class ToolPages(QObject):
         layout.addWidget(badge)
 
     def buttons(self, layout):
+        self._pinned_buttons = {}
+        pinned = tuple(self.host.settings.get("island.pinned_tools")) if self.host.settings else ("Focus", "Notes")
         for name, symbol in (("Focus", "timer"), ("Notes", "note")):
             button = _btn(name, symbol=symbol, compact=True)
             button.clicked.connect(lambda _, key=name.lower(): self.open(key))
-            layout.addWidget(button)
+            self._pinned_buttons[name] = button
+            if name in pinned:
+                layout.addWidget(button)
 
     def offer(self, card):
         if self.host.orb_rest():

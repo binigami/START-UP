@@ -21,11 +21,14 @@ class ClipboardHistory(BaseModule):
             self.bus.publish("history.copied", success)
         elif topic == "history.pin":
             self.db.update_history(item, pin=True)
-        else:
-            if topic == "clipboard.changed":
-                self.db.update_history(item)
-                if not self.bus.get_latest("pinboard.active"):
-                    return
+        elif topic == "clipboard.changed":
+            # Text, links and copied values stay in the Clipboard history only.
+            # They must never be mirrored into the Shelf.
+            self.db.update_history(item)
+        elif topic == "pinboard.add":
+            # Explicit screenshot / pin captures are the sole Shelf-side feed.
+            if not self.bus.get_latest("pinboard.active"):
+                return
             evicted = self.db.pinboard_add(item)
             self.bus.publish("pinboard.changed", evicted)
 

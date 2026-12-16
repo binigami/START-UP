@@ -38,6 +38,9 @@ def validated(item, value, restoring=False):
     elif kind in ("select", "segmented"):
         if type(value) is type(item["default"]) and (value in item["options"] or (restoring and item["key"] == "island.monitor" and value.startswith("Display "))):
             return value
+    elif kind == "checklist":
+        if isinstance(value, list) and all(isinstance(x, str) and x in item["options"] for x in value):
+            return list(value)
     elif kind == "file_picker":
         if value in ("builtin", ""):
             return item["default"]
