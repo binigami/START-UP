@@ -182,6 +182,11 @@ class DockWheel(RadialViews,QWidget):
                 self.orb.snippet.popup(self.orb)
             else:
                 self.open_view("Main")
+        elif self.view=="More":
+            if self.labels and self.labels[0] == "Settings":
+                self.bus.publish("settings.open",None)
+            else:
+                self.open_view("Main")
         elif self.view=="Files" and self.from_shelf:
             self.open_view("Shelf")
         else:
