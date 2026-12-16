@@ -204,7 +204,6 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
         self.ready_label.hide()
         if not expanded or processing:
             self.action_bar.setVisible(False)
-            self.compress_panel.setVisible(False)
             self.convert_panel.setVisible(False)
             mp = getattr(self, "merge_panel", None)
             if mp is not None:
@@ -216,7 +215,7 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
     def _hide_studio(self, card):
         for wd in (self.header, self.ready_label,
                    self.strip_scroll, self.status_label, self.action_bar,
-                   self.compress_panel, self.convert_panel, self.hint_label):
+                   self.convert_panel, self.hint_label):
             wd.setVisible(False)
         mp = getattr(self, "merge_panel", None)
         if mp is not None:
@@ -305,19 +304,6 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
         self.schedule_collapse()
         super().leaveEvent(event)
 
-    def schedule_collapse(self):
-        if self.machine.job and self.machine.job.status in ("processing","failed"):
-            return
-        if self.machine.active[0]=="expanded" and self.settings.get("island.auto_close_enabled"):
-            self.auto_close_timer.start(round(self.settings.get("island.auto_close_sec")*1000))
-
-    def check_auto_close(self):
-        from PySide6.QtWidgets import QLineEdit, QTextEdit, QPlainTextEdit
-        if self.machine.dragging or isinstance(self.focusWidget(), (QLineEdit, QTextEdit, QPlainTextEdit)) and self.isActiveWindow():
-            return
-        if self.machine.active[0] in ("expanded", "drop_action"):
-            self.rest()
-
     def mouseReleaseEvent(self, event):
         if self.end_drag():
             return
@@ -341,6 +327,9 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
                     self.machine.dismiss_focus()
                     if action.topic == "focus.next":
                         self.bus.publish("focus.command", ("start",))
+                elif action.topic=="file.compress" and action.payload:
+                    from frontend.compress_popup import open_picker
+                    open_picker(self,self,action.payload.paths)
                 elif action.topic == "ui.preview.call":
                     self.preview("call")
                 else:

@@ -26,10 +26,6 @@ class IslandPreferences:
     def apply_preferences(self, change=None):
         if change and change["key"] == "island.pinned_tools":
             self.sync_pinned(change["value"])
-        if change and change["key"] == "tools.shelf_preset_kb":
-            if self.shelf_view == "compress":
-                self._set_preset(change["value"])
-            return
         if change and not change["key"].startswith(("shell.", "general.", "island.", "a11y.", "appearance.")):
             return
         from backend.core.win_accessibility import preferences
@@ -276,3 +272,21 @@ class IslandPreferences:
     def reveal(self):
         self.hidden_by_user = False
         self.check_visibility()
+
+
+    def schedule_collapse(self):
+        if getattr(self,"compress_popup",None):
+            return
+        if self.machine.job and self.machine.job.status in ("processing","failed"):
+            return
+        if self.machine.active[0]=="expanded" and self.settings.get("island.auto_close_enabled"):
+            self.auto_close_timer.start(round(self.settings.get("island.auto_close_sec")*1000))
+
+    def check_auto_close(self):
+        if getattr(self,"compress_popup",None):
+            return
+        from PySide6.QtWidgets import QLineEdit, QTextEdit, QPlainTextEdit
+        if self.machine.dragging or isinstance(self.focusWidget(), (QLineEdit, QTextEdit, QPlainTextEdit)) and self.isActiveWindow():
+            return
+        if self.machine.active[0] in ("expanded", "drop_action"):
+            self.rest()

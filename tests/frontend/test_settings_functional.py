@@ -164,6 +164,12 @@ class FunctionalSettings(unittest.TestCase):
         w.drawer()
         w.show_view("compress")
         s.set("tools.shelf_preset_kb", "500 KB")
-        self.assertEqual(w.target_bytes(), min(500000,w.size))
-        w.inspection.waitForFinished(10000)
+        popup = w.compress_popup
+        for _ in range(150):
+            if popup.bounds:
+                break
+            qt.qWait(30)
+        self.assertEqual(popup.target_bytes(), round(popup.bounds["recommended_mb"]*1e6))
+        self.assertEqual(popup.hint.text(),"Already near safe minimum size")
+        popup.cancel.click()
         w.rest()

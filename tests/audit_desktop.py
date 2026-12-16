@@ -99,8 +99,8 @@ def chain_b(w):
     check(w, "Back")
     click("Back")
     click(w.compress_btn)
-    check(w, "Compress Now")
-    click(w.c_back)
+    wait(lambda:w.compress_popup.confirm.isEnabled(),30)
+    click(w.compress_popup.cancel)
     click(w.convert_btn)
     check(w, "JPG")
     click(w.v_back)
@@ -130,8 +130,11 @@ def chain_b(w):
     assert len(w.merge_selected) == 3
     assert job(w, w.merge_btn).suffix == ".pdf"
     click(w.compress_btn)
-    click("2 MB")
-    assert job(w, w.c_now).stat().st_size <= 2000000
+    picker = w.compress_popup
+    wait(picker.confirm.isEnabled,30)
+    picker.slider.setValue(2000000)
+    budget = picker.target_bytes()
+    assert job(w,picker.confirm).stat().st_size <= budget
     tile = w.strip_layout.itemAt(0).widget()
     w.strip_scroll.ensureWidgetVisible(tile, 0, 0)
     move(tile)
@@ -146,15 +149,20 @@ def chain_a(w):
     print("Source", source.name, source.stat().st_size)
     drop(w, source)
     click(w.compress_btn)
-    click("2 MB")
-    assert job(w, w.c_now).stat().st_size <= 2000000
+    picker = w.compress_popup
+    wait(picker.confirm.isEnabled,30)
+    picker.slider.setValue(2000000)
+    budget = picker.target_bytes()
+    assert job(w,picker.confirm).stat().st_size <= budget
     for fmt in ("DOCX", "PDF"):
         click(w.convert_btn)
         assert job(w, fmt).suffix == "."+fmt.lower()
     drop(w, files/"small.png")
     click(w.compress_btn)
-    click("2 MB")
-    assert job(w, w.c_now).read_bytes() == (files/"small.png").read_bytes()
+    picker = w.compress_popup
+    wait(picker.confirm.isEnabled,30)
+    picker.slider.setValue(picker.slider.maximum())
+    assert job(w,picker.confirm).read_bytes() == (files/"small.png").read_bytes()
 
 
 def boundaries(w):
@@ -171,8 +179,11 @@ def boundaries(w):
             job(w, "GIF", True)
         elif name != "missing.pdf":
             click(w.compress_btn)
-            click("2 MB")
-            job(w, w.c_now, True)
+            picker = w.compress_popup
+            wait(lambda: picker.original.text()=="Size check failed",30)
+            assert not picker.confirm.isEnabled()
+            click(picker.cancel)
+            continue
         assert w.machine.active[0] == "expanded" and w.machine.job.status == "failed"
         assert w.machine.job.subtitle and w.isVisible()
         print(name, w.machine.job.subtitle)

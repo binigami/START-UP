@@ -1,11 +1,10 @@
 """Layout construction for the three shelf pages."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from frontend.shelf_widgets import StripScroll, TILE_H, _btn, _lab
 from frontend.tool_pages import ToolPages
 from frontend.themes import EMERALD, MUTED, font
 
-PRESETS = {"500 KB": 500000, "1 MB": 1000000, "2 MB": 2000000}
 
 
 class ShelfLayout:
@@ -148,50 +147,6 @@ class ShelfLayout:
         for b in (self.compress_btn, self.convert_btn, self.merge_open, self.copy_btn):
             ab.addWidget(b, 1)
         root.addWidget(self.action_bar)
-        self.compress_panel = QWidget(host)
-        cb = QVBoxLayout(self.compress_panel)
-        cb.setContentsMargins(0, 0, 0, 0)
-        cb.setSpacing(8)
-        top = QHBoxLayout()
-        self.c_name = _lab("", 13, True)
-        self.c_back = _btn("Back", symbol="chevron_left")
-        self.c_back.clicked.connect(lambda: self.show_view("shelf"))
-        top.addWidget(self.c_name)
-        top.addStretch(1)
-        top.addWidget(self.c_back)
-        cb.addLayout(top)
-        mid = QHBoxLayout()
-        self.c_sizes = _lab("", 12, False, MUTED)
-        mid.addWidget(self.c_sizes)
-        mid.addStretch(1)
-        self.c_preset_group = QButtonGroup(host)
-        self.c_preset_group.setExclusive(True)
-        for name in PRESETS:
-            pb = _btn(name)
-            pb.setCheckable(True)
-            pb.clicked.connect(lambda _=False, n=name: self._set_preset(n))
-            self.c_preset_group.addButton(pb)
-            mid.addWidget(pb)
-        cb.addLayout(mid)
-        bot = QHBoxLayout()
-        self.c_slider = QSlider(Qt.Horizontal, host)
-        from frontend.themes import SLIDER
-        self.c_slider.setStyleSheet(SLIDER)
-        self.c_sizes.setStyleSheet("color:#BEE8FF;background:#17293A;border-radius:10px;padding:5px")
-        self.c_sizes.setFont(font(11))
-        self.c_slider.setRange(10, 95)
-        self.c_slider.setValue(50)
-        self.c_slider.setFixedHeight(24)
-        self.c_pct = _lab("50%")
-        self.c_now = _btn("Compress Now", primary=True)
-        self.c_slider.valueChanged.connect(self._on_slider)
-        self.c_now.clicked.connect(self._on_compress_now)
-        bot.addWidget(self.c_slider, 1)
-        bot.addWidget(self.c_pct)
-        bot.addWidget(self.c_now)
-        cb.addLayout(bot)
-        self.compress_panel.setVisible(False)
-        root.addWidget(self.compress_panel)
         self.convert_panel = QWidget(host)
         vb = QVBoxLayout(self.convert_panel)
         vb.setContentsMargins(0, 0, 0, 0)

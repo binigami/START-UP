@@ -151,21 +151,22 @@ class FrontendChecks(LayoutChecks, unittest.TestCase):
                         self.assertEqual(src.read_bytes(), held.read_bytes())
                         self.assertIn("ICO", w.formats_for_file(Path(held)))
                         w.compress_btn.click()
+                        picker = w.compress_popup
                         for _ in range(150):
-                            if w.c_now.isEnabled():
+                            if picker.confirm.isEnabled():
                                 break
                             QTest.qWait(30)
-                        self.assertTrue(w.c_now.isEnabled())
-                        w.c_slider.setValue(0)
-                        self.assertGreaterEqual(w.target_bytes(),w.safe_floor)
-                        w.c_preset_group.buttons()[0].click()
-                        self.assertEqual(w.target_bytes(), min(500000,w.size))
+                        self.assertTrue(picker.confirm.isEnabled())
+                        picker.slider.setValue(0)
+                        self.assertEqual(picker.target_bytes(),picker.low)
+                        picker.slider.setValue(picker.slider.maximum())
+                        self.assertEqual(picker.target_bytes(),w.size)
                         import ctypes
                         from backend.core.paths import COMPRESSED_DIR
                         result = ensure_safe_write_path(COMPRESSED_DIR / (held.stem + "-compressed.png"))
                         self.assertTrue(ctypes.windll.user32.OpenClipboard(None))
                         try:
-                            w.c_now.click()
+                            picker.confirm.click()
                             for _ in range(200):
                                 time.sleep(.04)
                                 ui.app.processEvents()
@@ -239,8 +240,9 @@ class FrontendChecks(LayoutChecks, unittest.TestCase):
 
                 w.compress_btn.click()
                 QTest.qWait(30)
-                self.assertEqual(w.shelf_view, "compress")
-                self._assert_clean(w, ("Back", "Compress Now", "500 KB", "1 MB", "2 MB"))
+                self.assertTrue(w.compress_popup.isVisible())
+                self._assert_clean(w.compress_popup, ("Cancel", "Compress"))
+                w.compress_popup.cancel.click()
 
                 w.show_view("shelf")
                 w.convert_btn.click()

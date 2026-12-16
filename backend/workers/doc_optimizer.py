@@ -24,7 +24,9 @@ def optimized_pdf(path: Path, quality: int = 65, report=None) -> bytes:
     with fitz.open(path) as doc:
         # Use the largest placement of a shared XObject to protect its detail.
         placements = {}
-        for page in doc:
+        total_pages = len(doc)
+        for page_idx, page in enumerate(doc):
+            page_num = page_idx + 1
             for info in page.get_image_info(xrefs=True):
                 ref = info["xref"]
                 if not ref:
@@ -32,12 +34,12 @@ def optimized_pdf(path: Path, quality: int = 65, report=None) -> bytes:
                 rect = fitz.Rect(info["bbox"])
                 extent = max(rect.width, rect.height)
                 if ref not in placements or extent > placements[ref][0]:
-                    placements[ref] = extent, page.number
+                    placements[ref] = extent, page_num - 1
             if report:
-                report(.45*(page.number+1)/len(doc),f"Scanning page {page.number+1} of {len(doc)}")
+                report(.45 * page_num / total_pages, f"Scanning page {page_num} of {total_pages}")
         for index, (ref, (points, number)) in enumerate(placements.items()):
             if report:
-                report(.45+.5*index/len(placements),f"Image {index+1} of {len(placements)}")
+                report(.45 + .5 * index / len(placements), f"Image {index+1} of {len(placements)}")
             image = doc.extract_image(ref)
             if not image or image["smask"] or doc.xref_get_key(ref,"ImageMask")[1]=="true":
                 continue
@@ -60,9 +62,10 @@ def optimized_pdf(path: Path, quality: int = 65, report=None) -> bytes:
 def compress_pdf(path: Path, target: int, progress=None) -> bytes:
     best = path.read_bytes()
     for index, quality in enumerate((88,76,65)):
-        def report(fraction,stage):
+        base = 10 + 28 * index
+        def report(frac, stage, _base=base):
             if progress:
-                progress(10+28*(index+fraction),stage)
+                progress(int(_base + 28 * frac), stage)
         best = min(best, optimized_pdf(path,quality,report), key=len)
         if len(best) <= target:
             break
@@ -71,7 +74,9 @@ def compress_pdf(path: Path, target: int, progress=None) -> bytes:
     return best
 
 
-def office_bytes(path: Path) -> bytes:
+def office_bytes(path: Path, target: int = 0) -> bytes:
+    if path.stat().st_size <= target:
+        return path.read_bytes()
     buffer = BytesIO()
     with ZipFile(path) as source, ZipFile(buffer,"w",ZIP_DEFLATED) as dest:
         for name in source.namelist():
@@ -80,6 +85,10 @@ def office_bytes(path: Path) -> bytes:
                 data = compact(data,82,1600)
             dest.writestr(name,data)
     return min(buffer.getvalue(),path.read_bytes(),key=len)
+
+
+def minimum_scale(image) -> int:
+    return max(35,min(100,round(160000/max(image.size))))
 
 
 def estimate_safe_compression_range(file_path: str) -> dict:
@@ -91,11 +100,11 @@ def estimate_safe_compression_range(file_path: str) -> dict:
     elif suffix in OFFICE:
         floor = len(office_bytes(path))
     else:
-        with Image.open(path) as image:
-            buffer = BytesIO()
-            image.thumbnail((1600,1600), Image.Resampling.LANCZOS)
-            image.convert("RGB").save(buffer,"JPEG",quality=65,optimize=True)
-            floor = buffer.tell()
+        from backend.workers.pdf_image_worker import image_from, opaque, jpeg
+        image = opaque(image_from(path))
+        # Match the exact encoder and resampling used by the confirmation job.
+        scale = minimum_scale(image)
+        floor = len(jpeg(image,65,scale))
     floor = min(floor,size)
     return dict(original_mb=size/1e6, safe_min_mb=floor/1e6,
                 recommended_mb=max(floor,round(.7*size))/1e6)

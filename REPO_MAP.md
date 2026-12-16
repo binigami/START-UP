@@ -90,7 +90,7 @@ A quick reference for the START-UP project structure.
 - `backend/core/file_conversion_rules.py` separates format eligibility from shell destinations.
 - `backend/workers/doc_optimizer.py` estimates safe bounds, optimizes PDF and Office resources and starts isolated LibreOffice exports.
 - `backend/workers/audio_outputs.py` enumerates and selects active render endpoints for the mixer and BackendService.
-- `frontend/compression_bounds.py` runs asynchronous target estimation.
+- `frontend/compress_popup.py` renders the safe-window target-size slider before compression runs.
 - `frontend/drop_actions.py` maps local drops to commands for the button tray and wheel.
 - `frontend/media_styles.py` draws shared playback arcs and lines.
 - `frontend/output_buttons.py` owns bar output selection and subscriptions.

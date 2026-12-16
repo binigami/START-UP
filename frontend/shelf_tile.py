@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from frontend.shelf_layout import ShelfLayout, PRESETS
+from frontend.shelf_layout import ShelfLayout
 from backend.core.paths import ensure_safe_write_path
 from frontend.shelf_widgets import ShelfTile, _btn
 from frontend.thumbnails import IMAGES, MEDIA, thumbnail_image
@@ -39,8 +39,6 @@ class Studio(ShelfLayout):
         self.holding = ""
         self.index = 0
         self.note = ""
-        self.value = 50
-        self.preset = None
         self.size = 0
         self.formats = []
         self.thumbnails = {}
@@ -60,24 +58,20 @@ class Studio(ShelfLayout):
     def formats_for_file(self, path):
         return formats_for(path)
 
-    def target_bytes(self):
-        wanted = PRESETS.get(self.preset, max(1, self.size * self.value // 100))
-        return min(self.size,max(getattr(self,"safe_floor",1),wanted))
-
     def show_view(self, view):
+        if view=="compress":
+            from frontend.compress_popup import open_picker
+            if self.file:
+                open_picker(self,self,[self.file])
+            return
         self.shelf_view = view
-        if view == "compress":
-            from frontend.compression_bounds import inspect_bounds
-            inspect_bounds(self)
-            self._set_preset(self.settings.get("tools.shelf_preset_kb") if self.settings else "2 MB")
-        elif view == "convert":
+        if view=="convert":
             self._refresh_convert()
         self._apply_view()
 
     def _apply_view(self):
         shelf = self.shelf_view == "shelf"
         self.action_bar.setVisible(shelf and bool(self.items))
-        self.compress_panel.setVisible(self.shelf_view == "compress" and bool(self.items))
         self.convert_panel.setVisible(self.shelf_view == "convert" and bool(self.items))
         self.strip_scroll.setVisible(bool(self.items) and shelf)
         self.status_label.setVisible(shelf and bool(self.items))
@@ -85,22 +79,6 @@ class Studio(ShelfLayout):
         mp = getattr(self, "merge_panel", None)
         if mp is not None:
             mp.setVisible(bool(getattr(self, "merge_mode", False)))
-
-    def _refresh_compress(self):
-        if not self.items or self.file is None:
-            return
-        if self.c_now.isEnabled() and hasattr(self,"safe_floor"):
-            self.c_name.setText(f"Safe range  {size_text(self.safe_floor)} – {size_text(self.size)}")
-        else:
-            self.c_name.setText("Estimating safe range…")
-        self.c_sizes.setText(f"Before  {size_text(self.size)}  →  Target  {size_text(self.target_bytes())}")
-        self.c_slider.blockSignals(True)
-        self.value = min(100,max(self.c_slider.minimum(),self.value))
-        self.c_slider.setValue(self.value)
-        self.c_slider.blockSignals(False)
-        self.c_pct.setText(self.preset or f"{self.value}%")
-        for b in self.c_preset_group.buttons():
-            b.setChecked(self.preset == b.text())
 
     def _refresh_convert(self):
         if not self.items or self.file is None:
@@ -118,24 +96,6 @@ class Studio(ShelfLayout):
             b.clicked.connect(lambda _=False, n=name: self._on_convert(n))
             self.v_row.addWidget(b, 1)
         self.v_row.addStretch(0)
-
-    def _set_preset(self, name):
-        self.preset = name
-        if self.size:
-            self.value = min(100, max(self.c_slider.minimum(),round(self.target_bytes()*100/self.size)))
-        self._refresh_compress()
-
-    def _on_slider(self, v):
-        self.preset = None
-        self.value = v
-        for b in self.c_preset_group.buttons():
-            b.setChecked(False)
-        self.c_pct.setText(f"{v}%")
-        self.c_sizes.setText(f"Before  {size_text(self.size)}  →  Target  {size_text(self.target_bytes())}")
-
-    def _on_compress_now(self):
-        if self.file is not None:
-            self._publish("file.compress", dict(input_path=str(self.file), target_bytes=self.target_bytes()))
 
     def _on_convert(self, name):
         if self.file is not None:
@@ -213,8 +173,6 @@ class Studio(ShelfLayout):
     def select(self, index):
         self.note = ""
         self.index = index % max(1, len(self.items))
-        self.preset = None
-        self.value = 50
         self.formats = []
         self.ready_badge = False
         self.ready_label.setVisible(False)
@@ -251,9 +209,7 @@ class Studio(ShelfLayout):
             if tile:
                 tile.set_selected(i == self.index)
         self._apply_view()
-        if self.shelf_view == "compress":
-            self._refresh_compress()
-        elif self.shelf_view == "convert":
+        if self.shelf_view == "convert":
             self._refresh_convert()
 
     def _rebuild_strip(self):

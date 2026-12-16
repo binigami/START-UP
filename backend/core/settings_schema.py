@@ -108,7 +108,7 @@ def desktop_schema():
     add("tools.timer_ringtone", "Ringtone", "Use the bell or a local WAV file.", "builtin", "file_picker")
     group = "File Shelf"
     add("tools.shelf_preset_kb", "Compression target", "Initial size for each selected file.", "2 MB",
-        "segmented", ("500 KB", "1 MB", "2 MB"))
+        "segmented", ("500 KB", "1 MB", "2 MB"), internal=True)
     add("tools.shelf_auto_copy", "Copy output", "Put finished files on the clipboard.", True)
     group = "OCR & Pins"
     add("tools.ocr_auto_copy", "Copy recognized text", "Copy screen text after recognition.", True)

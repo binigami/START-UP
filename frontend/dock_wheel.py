@@ -114,7 +114,7 @@ class DockWheel(RadialViews,QWidget):
             self.reveal_anim.start()
 
     def _start_inactivity_timer(self):
-        if self.monitor.isActive():
+        if self.monitor.isActive() or self.orb.host.compress_popup:
             return
         enabled = self.orb.store.get("dock.auto_close_enabled", True)
         if enabled:

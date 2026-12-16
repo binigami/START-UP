@@ -67,7 +67,7 @@ class DropTarget:
         self.clear_destinations()
         if label and label != "Shelf":
             self.machine.drag(False)
-            self.orb.route(label, self.drag_paths)
+            self.orb.route(label, self.drag_paths,anchor=self)
             event.setDropAction(Qt.CopyAction)
             event.accept()
             return

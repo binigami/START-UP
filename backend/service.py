@@ -35,6 +35,7 @@ class BackendService:
                 bindings.append((combo[0], combo[1], lambda m=mode: self.bus.publish("capture.select", m)))
         self.hotkeys = HotkeyManager(bindings)
         self.closed = False
+        self._compression_ranges = {}
 
     def _request_toggle(self):
         self.bus.publish("shell.toggle", None)
@@ -78,3 +79,45 @@ class BackendService:
 
     def set_default_audio_output(self, device_id: str) -> bool:
         return self._outputs(device_id) is True
+
+
+    def estimate_safe_compression_range(self, file_path) -> dict:
+        """Run the codec probe outside the daemon. Call off the UI thread."""
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+        source = Path(file_path).resolve(strict=True)
+        stamp = source.stat()
+        if not stamp.st_size:
+            raise ValueError("Empty file")
+        try:
+            result = subprocess.run([sys.executable,"-m","backend.workers.doc_optimizer",str(source)],
+                                    cwd=paths.ROOT_DIR, capture_output=True,timeout=30,
+                                    creationflags=subprocess.CREATE_NO_WINDOW,check=True)
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError("Size check timed out") from exc
+        except subprocess.CalledProcessError as exc:
+            raise ValueError("Cannot estimate this file safely") from exc
+        bounds = json.loads(result.stdout)
+        if len(self._compression_ranges) >= 128:
+            self._compression_ranges.clear()
+        self._compression_ranges[source] = (stamp.st_mtime_ns,stamp.st_size,dict(bounds))
+        return bounds
+
+    def compress_file(self, file_path, target_mb: float) -> None:
+        """Submit exactly the approved byte budget for the inspected file."""
+        from pathlib import Path
+        source = Path(file_path).resolve(strict=True)
+        cached = self._compression_ranges.get(source)
+        if not cached:
+            raise ValueError("Check the safe window first")
+        modified, size, bounds = cached
+        now = source.stat()
+        if (modified,size) != (now.st_mtime_ns,now.st_size):
+            raise ValueError("File changed. Reopen Compress.")
+        target = round(target_mb*1_000_000)
+        if not round(bounds["safe_min_mb"]*1_000_000) <= target <= size:
+            raise ValueError("Target outside safe window")
+        self.bus.publish("file.compress",dict(input_path=str(source),target_bytes=target,
+                                              approved=True,source_stamp=modified,source_size=size))

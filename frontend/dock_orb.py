@@ -7,7 +7,6 @@ from PySide6.QtWidgets import QWidget, QMenu, QApplication
 from frontend.icons import paint
 from frontend.dock_wheel import DockWheel
 from frontend.drop_actions import local_files, jobs
-from frontend.shelf_layout import PRESETS
 
 MENU = """
 QMenu {background:#111722;color:#F8FAFC;border:1px solid #334155;padding:6px}
@@ -254,7 +253,11 @@ class DockOrb(QWidget):
         self.wheel.hide()
         event.ignore()
 
-    def route(self,label,paths):
+    def route(self,label,paths,anchor=None):
+        if label=="Compress":
+            from frontend.compress_popup import open_picker
+            open_picker(self.host,anchor or self,paths)
+            return
         if label=="Send to Phone":
             from PySide6.QtWidgets import QToolTip
             from PySide6.QtGui import QCursor
@@ -267,7 +270,7 @@ class DockOrb(QWidget):
             from backend.core.models import DropPayload
             self.host.submit_drop(DropPayload(tuple(paths),action="hold"))
             return
-        for topic,spec in jobs(label,paths,PRESETS[self.store.get("tools.shelf_preset_kb")]):
+        for topic,spec in jobs(label,paths):
             self.host.bus.publish(topic,spec)
 
     def shutdown(self):

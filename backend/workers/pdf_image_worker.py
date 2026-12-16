@@ -48,7 +48,7 @@ def jpeg(image, quality, scale):
     return out.getvalue()
 
 
-def search(encode, target):
+def search(encode, target, minimum=35):
     # Prefer native resolution, then the highest fitting quality at that size.
     high = encode(88, 100)
     if len(high) <= target:
@@ -56,11 +56,11 @@ def search(encode, target):
     scale = 100
     best = encode(65, scale)
     if len(best) > target:
-        scale = 35
+        scale = minimum
         best = encode(65, scale)
         if len(best) > target:
             raise ValueError("Target cannot be reached at minimum scale and quality")
-        lo, hi = 36, 99
+        lo, hi = minimum+1, 99
         n = 0
         while lo <= hi:
             n += 1
@@ -130,6 +130,9 @@ def execute(job):
             target = original * ratio // 100
         if target <= 0 or suffix not in IMAGES | OFFICE | {".pdf"}:
             raise ValueError("Invalid target or unsupported input")
+        if job.get("approved") and (source.stat().st_mtime_ns != job["source_stamp"]
+                                    or original != job["source_size"]):
+            raise ValueError("File changed. Reopen Compress.")
         copy_original = source.stat().st_size <= target
         ext = suffix if copy_original or suffix in OFFICE | {".pdf"} else ".jpg"
         name = source.stem + "-compressed" + ext
@@ -171,7 +174,7 @@ def execute(job):
                 progress(60, "Converting")
                 image.save(temp, FORMATS[fmt], quality=92)
         elif suffix in OFFICE:
-            temp.write_bytes(office_bytes(source))
+            temp.write_bytes(office_bytes(source,target))
         elif copy_original:
             if suffix == ".pdf":
                 with fitz.open(source) as doc:
@@ -193,7 +196,11 @@ def execute(job):
                 temp.write_bytes(compressed)
         else:
             image = opaque(image_from(source))
-            temp.write_bytes(search(lambda q, s: jpeg(image, q, s), target))
+            from backend.workers.doc_optimizer import minimum_scale
+            minimum = minimum_scale(image) if job.get("approved") else 35
+            temp.write_bytes(search(lambda q, s: jpeg(image, q, s), target, minimum))
+        if op=="compress_target" and job.get("approved") and temp.stat().st_size > target:
+            raise ValueError("Cannot reach selected size safely")
     progress(100, "Done")
     final = published[0].stat().st_size
     return dict(ok=True, output_path=str(published[0]), original_bytes=original,

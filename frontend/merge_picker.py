@@ -78,7 +78,6 @@ class MergePicker:
         self.strip_scroll.setVisible(False)
         self.status_label.setVisible(False)
         self.action_bar.setVisible(False)
-        self.compress_panel.setVisible(False)
         self.convert_panel.setVisible(False)
         self._refresh_merge_bar()
 

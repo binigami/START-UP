@@ -51,10 +51,10 @@ def test_orb():
 def test_format_routes():
     from frontend.dock_wheel import jobs
     paths = ("a.png", "b.jpg")
-    assert list(jobs("Merge PDF", paths, 500000)) == [("file.merge_pdf", dict(input_paths=paths))]
-    assert list(jobs("Compress", paths, 500000))[1][1]["target_bytes"] == 500000
+    assert list(jobs("Merge PDF", paths)) == [("file.merge_pdf", dict(input_paths=paths))]
+    assert list(jobs("Compress", paths)) == []
     for fmt in ("PNG", "JPG", "WEBP", "PDF", "DOCX"):
-        assert list(jobs(fmt, ("a.pdf",), 500000))[0] == (
+        assert list(jobs(fmt, ("a.pdf",)))[0] == (
             "file.convert", dict(input_path="a.pdf", target_format=fmt.lower()))
 
 
