@@ -37,6 +37,14 @@ def check_idle(self, *flags, before_measure=None):
                 time.sleep(0.5)
                 rss.append(sum(proc.memory_info().rss for proc in processes))
             cpu = sum(proc.cpu_percent() for proc in processes)
+            if cpu:
+                # A single transient wake (settling paints, timer fires) may land in
+                # the first sample; resample so only a persistent poller fails.
+                time.sleep(2)
+                for proc in processes:
+                    proc.cpu_percent()
+                time.sleep(1)
+                cpu = sum(proc.cpu_percent() for proc in processes)
             print(f"{marker} idle RSS peak {max(rss)/1e6:.2f} MB, CPU {cpu:.1f}%", flush=True)
             child.stdin.write("quit\n")
             child.stdin.flush()

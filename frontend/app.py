@@ -36,6 +36,7 @@ class FrontendApp(QObject):
         self.selector = None
         self.pins = []
         self.window.history_items = service.db.clipboard_items
+        self.window.clear_history = service.db.clear_clipboard_history
         self.media.connect(self.window.toggle_media)
         self.stop_media = service.bus.subscribe("media.toggle", lambda _: self.media.emit())
         self.capture.connect(self.start_capture)

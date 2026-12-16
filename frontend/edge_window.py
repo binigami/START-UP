@@ -43,6 +43,8 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
         self.media_snapshot = {}
         self.hover_timer = QTimer(self, singleShot=True)
         self.hover_timer.timeout.connect(self.hover_open)
+        self.auto_close_timer = QTimer(self, singleShot=True)
+        self.auto_close_timer.timeout.connect(self.check_auto_close)
         self.last_tab = "Shelf"
         self.offset = offset if offset in (0, 2, 4) else 2
         self.machine = StateMachine(self)
@@ -120,19 +122,6 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
         self.update()
 
     pulse = Property(float, lambda self: self._pulse, set_pulse)
-
-    def enterEvent(self, event):
-        self.hovering = True
-        if self.machine.active[0] == "rest":
-            self.set_delay()
-            self.hover_timer.start()
-        self.update_strip()
-        if self.machine.active[0] == "rest" and not self.reduced:
-            self.breath.stop()
-            self.breath.setStartValue(0.)
-            self.breath.setEndValue(0.)
-            self.breath.start()
-            self.update()
 
     def set_progress(self, value):
         self._progress = value
@@ -281,12 +270,35 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
             return
         self.highlight_at(event.position().toPoint())
 
+    def enterEvent(self, event):
+        self.hovering = True
+        self.auto_close_timer.stop()
+        if self.machine.active[0] == "rest":
+            self.set_delay()
+            self.hover_timer.start()
+        self.update_strip()
+        if self.machine.active[0] == "rest" and not self.reduced:
+            self.breath.stop()
+            self.breath.setStartValue(0.)
+            self.breath.setEndValue(0.)
+            self.breath.start()
+            self.update()
+        super().enterEvent(event)
+
     def leaveEvent(self, event):
         self.hover_timer.stop()
         self.hovering = False
         self.update_strip()
         self.highlight = -1
         self.update()
+        if self.machine.active[0] in ("expanded", "drop_action") and self.orb.store.get("island.auto_close_enabled", True):
+            sec = self.orb.store.get("island.auto_close_sec", 3.0)
+            self.auto_close_timer.start(int(sec * 1000))
+        super().leaveEvent(event)
+
+    def check_auto_close(self):
+        if self.machine.active[0] in ("expanded", "drop_action"):
+            self.machine.set("rest")
 
     def mouseReleaseEvent(self, event):
         if self.end_drag():

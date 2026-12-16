@@ -7,6 +7,7 @@ from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QWidget, QApplication
 from backend.core.file_conversion_rules import get_valid_wheel_actions
 from frontend.dock_radial_views import RadialViews, LISTS
+from frontend.dock_popups import QuickNote
 from frontend.dock_painter import render
 from frontend.pinboard_drag import make_drag
 
@@ -49,6 +50,8 @@ class DockWheel(RadialViews,QWidget):
         self.tick.timeout.connect(self.update)
         self.monitor = QTimer(self,interval=150)
         self.monitor.timeout.connect(self.check_drag)
+        self.inactivity_timer = QTimer(self, singleShot=True)
+        self.inactivity_timer.timeout.connect(self.check_auto_close)
         self.turn = QVariantAnimation(self,duration=170)
         self.turn.setEasingCurve(QEasingCurve.OutCubic)
         self.turn.valueChanged.connect(lambda _:self.update())
@@ -71,7 +74,29 @@ class DockWheel(RadialViews,QWidget):
         self.raise_()
         if not self.monitor.isActive():
             self.activateWindow()
+        self._start_inactivity_timer()
         self.update()
+
+    def _start_inactivity_timer(self):
+        enabled = self.orb.store.get("dock.auto_close_enabled", True)
+        if enabled:
+            sec = self.orb.store.get("dock.auto_close_sec", 2.5)
+            self.inactivity_timer.start(int(sec * 1000))
+
+    def check_auto_close(self):
+        if self.isVisible() and not self.monitor.isActive():
+            self.hide()
+
+    def enterEvent(self, event):
+        self.inactivity_timer.stop()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.hot = -1
+        self.update()
+        if not self.monitor.isActive():
+            self._start_inactivity_timer()
+        super().leaveEvent(event)
 
     def popup(self,paths=(),anchor=None,from_shelf=False):
         self.release_view()
@@ -108,7 +133,13 @@ class DockWheel(RadialViews,QWidget):
         elif self.radius(pos)>44 or self.view=="Main":
             self.hide()
         elif self.view in LISTS and pos.y()<self.height()*.54:
-            self.cycle(1)
+            if self.view == "Notes":
+                self.hide()
+                if not self.orb.note:
+                    self.orb.note = QuickNote(self.bus)
+                self.orb.note.popup(self.orb)
+            else:
+                self.cycle(1)
         elif self.view=="Files" and self.from_shelf:
             self.open_view("Shelf")
         else:
@@ -128,15 +159,29 @@ class DockWheel(RadialViews,QWidget):
             if index>=0 and (event.position().toPoint()-self.pressed).manhattanLength()>=10:
                 item = self.rows[index]
                 self.pressed = None
-                drag = make_drag(self,item.kind,item.text)
+                if self.view == "Notes":
+                    self.pressed = None
+                    return
+                drag = make_drag(self,item.kind,item.get("text", item.get("content","")) if isinstance(item, dict) else item.text)
                 self.hide()
                 drag.exec(Qt.CopyAction)
                 drag.deleteLater()
 
     def mouseReleaseEvent(self,event):
         if self.pressed is not None:
+            pos = event.position()
+            if self.view == "Media" and self.radius(pos) <= 41:
+                duration = self.media.get("duration", 0)
+                if duration:
+                    angle = degrees(atan2(pos.y()-self.height()/2, pos.x()-self.width()/2))
+                    fraction = (90 - angle + 45) % 360 / 360.0
+                    target = fraction * duration
+                    self.bus.publish("media.seek", target)
+                self.pressed = None
+                self.update()
+                return
             self.pressed = None
-            self.choose(event.position())
+            self.choose(pos)
 
     def wheelEvent(self,event):
         delta = event.angleDelta().y() or event.pixelDelta().y()

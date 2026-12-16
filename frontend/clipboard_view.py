@@ -17,8 +17,11 @@ class ClipboardView(QWidget):
         back = _btn("Back", symbol="chevron_left")
         back.clicked.connect(window.close_history)
         self.title = _lab("Clipboard", 13, True, TEXT)
+        clear = _btn("Clear All", symbol="close", compact=True)
+        clear.clicked.connect(self.clear_history)
         header.addWidget(back)
         header.addWidget(self.title, 1)
+        header.addWidget(clear)
         window.tools.badge(header)
         for name, step in (("Previous", -4), ("Next", 4)):
             button = _btn(name, symbol="chevron_left" if step < 0 else "chevron_right", compact=True)
@@ -63,6 +66,11 @@ class ClipboardView(QWidget):
             button = self.rows[index][1]
             button.setIcon(icon("check", "#34D399") if ok else icon("copy", "#FB7185"))
             button.setToolTip("Copied" if ok else "Retry")
+
+    def clear_history(self):
+        if hasattr(self.window, "clear_history"):
+            self.window.clear_history()
+        self.refresh()
 
     def refresh(self, step=0):
         self.items = self.window.history_items()

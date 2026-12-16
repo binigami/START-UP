@@ -1,52 +1,11 @@
 """Event-driven radial pages, sharing the desktop service's tool commands."""
 from time import time
 from pathlib import Path
-from PySide6.QtCore import Qt, QPoint
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QPlainTextEdit, QLabel, QApplication
-from frontend.themes import font
+from frontend.dock_popups import FullNoteViewer, CustomFocus, QuickNote
 
 TOOLS = ("Shelf","OCR","Pin","Clipboard","Media","Focus","Notes","Settings","Eyedropper","Markup")
 SYMBOLS = ("folder","ocr","pin","clipboard","media","timer","note","gear","eyedropper","capture")
-LISTS = ("Clipboard","Shelf")
-
-
-class QuickNote(QWidget):
-    def __init__(self,bus):
-        super().__init__(None,Qt.Popup|Qt.FramelessWindowHint|Qt.WindowStaysOnTopHint)
-        self.bus = bus
-        self.setFixedSize(292,178)
-        self.setStyleSheet("background:#10151E;color:#E2E8F0;border-radius:12px")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14,12,14,12)
-        layout.setSpacing(8)
-        title = QLabel("Quick Note")
-        title.setFont(font(13,True))
-        layout.addWidget(title)
-        self.editor = QPlainTextEdit()
-        self.editor.setPlaceholderText("Write a note…")
-        self.editor.setStyleSheet("background:#1B2432;padding:8px")
-        f = font(13)
-        f.setFamilies(["Segoe UI Variable","Segoe UI","Segoe UI Emoji"])
-        self.editor.setFont(f)
-        layout.addWidget(self.editor)
-        self.editor.textChanged.connect(self.save)
-
-    def save(self):
-        self.bus.publish("scratchpad.command",("save_note",self.editor.toPlainText()))
-
-    def popup(self,orb):
-        from frontend.dock_orb import bounded
-        area = (QApplication.screenAt(orb.geometry().center()) or QApplication.primaryScreen()).availableGeometry()
-        pos = orb.pos()+QPoint(orb.width()+8,0)
-        if pos.x()+self.width()>area.right():
-            pos.setX(orb.x()-self.width()-8)
-        self.move(bounded(pos,self.size(),area))
-        self.editor.blockSignals(True)
-        self.editor.setPlainText((self.bus.get_latest("scratchpad.state") or {}).get("note",""))
-        self.editor.blockSignals(False)
-        self.show()
-        self.activateWindow()
-        self.editor.setFocus()
+LISTS = ("Clipboard","Shelf","Notes")
 
 
 class RadialViews:
@@ -67,13 +26,9 @@ class RadialViews:
         self.view = ""
 
     def open_view(self,name):
-        if name in ("Notes","OCR","Pin","Settings","Eyedropper","Markup","Mixer","Output"):
+        if name in ("OCR","Pin","Settings","Eyedropper","Markup","Mixer","Output"):
             self.hide()
-            if name=="Notes":
-                if not self.orb.note:
-                    self.orb.note = QuickNote(self.bus)
-                self.orb.note.popup(self.orb)
-            elif name=="Settings":
+            if name=="Settings":
                 self.bus.publish("settings.open",None)
             elif name in ("Mixer","Output"):
                 self.show_mixer(name)
@@ -90,7 +45,10 @@ class RadialViews:
         self.view = name
         self.labels = TOOLS
         if name in LISTS:
-            self.stops.append(self.bus.subscribe("pinboard.changed",lambda _:self.updated.emit()))
+            if name == "Notes":
+                self.stops.append(self.bus.subscribe("scratchpad.state",lambda _:self.updated.emit()))
+            else:
+                self.stops.append(self.bus.subscribe("pinboard.changed",lambda _:self.updated.emit()))
         elif name=="Media":
             self.stops.append(self.bus.subscribe("media.state",lambda _:self.updated.emit()))
             self.bus.publish("media.open",None)
@@ -102,23 +60,34 @@ class RadialViews:
 
     def refresh(self):
         if self.view in LISTS:
-            items = self.orb.host.board.items()
-            if self.view=="Clipboard":
-                items = [i for i in items if i.source=="pinboard"]+self.orb.host.history_items()
-                items = sorted(items,key=lambda i:i.created_at,reverse=True)
-                unique = {}
-                for item in items:
-                    unique.setdefault((item.kind,item.text),item)
-                items = list(unique.values())
-            self.pages = max(1,(len(items)+5)//6)
+            if self.view == "Notes":
+                state = self.bus.get_latest("scratchpad.state") or {}
+                snippets = state.get("snippets", [])
+                items = [{"id": s[0], "label": s[1], "content": s[2],
+                          "kind": "text"} for s in snippets]
+            else:
+                items = self.orb.host.board.items()
+                if self.view=="Clipboard":
+                    items = [i for i in items if i.source=="pinboard"]+self.orb.host.history_items()
+                    items = sorted(items,key=lambda i:i.created_at,reverse=True)
+                    unique = {}
+                    for item in items:
+                        unique.setdefault((item.kind,item.text),item)
+                    items = list(unique.values())
+            wedges = self.orb.store.get("dock.visible_wedges", 6)
+            self.pages = max(1,(len(items)+wedges-1)//wedges)
             self.page %= self.pages
-            self.rows = items[self.page*6:self.page*6+6]
-            self.labels = tuple(Path(i.text).name if i.kind=="file" else i.text for i in self.rows)
-            self.thumbs = [self.orb.host.board.preview(i.text) if i.kind=="file" else None for i in self.rows]
+            self.rows = items[self.page*wedges:self.page*wedges+wedges]
+            if self.view == "Notes":
+                self.labels = tuple(r.get("label") for r in self.rows)
+                self.thumbs = [None] * len(self.rows)
+            else:
+                self.labels = tuple(Path(i.text).name if i.kind=="file" else i.text for i in self.rows)
+                self.thumbs = [self.orb.host.board.preview(i.text) if i.kind=="file" else None for i in self.rows]
         elif self.view=="Focus":
             self.focus = self.bus.get_latest("focus.state") or {}
             status = self.focus.get("status")
-            self.labels = ("15m","25m","45m","5m Break",
+            self.labels = ("15m","25m","45m","Custom",
                            {"running":"Pause","paused":"Resume"}.get(status,"Start"),"Reset")
         elif self.view=="Audio":
             a = self.audio = self.bus.get_latest("audio.state") or {}
@@ -163,6 +132,12 @@ class RadialViews:
             item = self.rows[i]
             if self.view=="Shelf" and item.kind=="file":
                 self.popup((item.text,),from_shelf=True)
+            elif self.view == "Notes":
+                if not hasattr(self.orb, "note_viewer") or self.orb.note_viewer is None:
+                    self.orb.note_viewer = FullNoteViewer(self.bus)
+                self.orb.note_viewer.set_item(item)
+                self.hide()
+                self.orb.note_viewer.popup(self.orb)
             else:
                 self.bus.publish("history.copy",item)
                 self.hide()
@@ -185,8 +160,14 @@ class RadialViews:
         elif self.view=="Audio":
             self.activate_audio(i)
         elif self.view=="Focus":
-            if i<4:
-                cmd = ("set_preset","break" if i==3 else "custom",(15,25,45,5)[i])
+            if i==3:
+                if not hasattr(self.orb, "custom_focus") or self.orb.custom_focus is None:
+                    self.orb.custom_focus = CustomFocus(self.bus)
+                self.hide()
+                self.orb.custom_focus.popup(self.orb)
+                return
+            if i<3:
+                cmd = ("set_preset","custom",(15,25,45)[i])
             else:
                 cmd = (self.labels[i].lower(),)
             self.bus.publish("focus.command",cmd)

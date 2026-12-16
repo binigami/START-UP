@@ -150,4 +150,5 @@ class IslandInput:
 
     def hover_open(self):
         if self.hovering and self.machine.active[0] == "rest" and not self.suppressed:
+            self.auto_close_timer.stop()
             self.open_default()

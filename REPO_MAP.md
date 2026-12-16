@@ -49,6 +49,7 @@ A quick reference for the START-UP project structure.
 - `clipboard_view.py`: Clipboard history drawer.
 - `dock_orb.py`: Dock shell orb and transitions.
 - `dock_painter.py`: Radial view painting.
+- `dock_popups.py`: Radial wheel note viewer, custom focus and quick note dialogs.
 - `dock_radial_views.py`: Radial wheel logic and sub-pages.
 - `dock_wheel.py`: Polar input and drop dispatch.
 - `drop_target.py`: Native drop handler.

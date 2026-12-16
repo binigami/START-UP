@@ -80,7 +80,7 @@ class SettingsWindow(QWidget):
         self.heading = _lab("", 22, True)
         panel.addWidget(self.heading)
         self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(False)
+        self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         panel.addWidget(self.scroll, 1)
         body = QWidget()

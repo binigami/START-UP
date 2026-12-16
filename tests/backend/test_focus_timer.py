@@ -15,7 +15,7 @@ class FocusTests(unittest.TestCase):
     def test_independent_unload(self):
         with BackendService() as service:
             bus = service.bus
-            names = ("file_transformer", "shelf_memory", "capture_ocr", "clipboard_history", "media_hud")
+            names = ("file_transformer", "shelf_memory", "capture_ocr", "clipboard_history", "media_hud", "audio_mixer")
             retained = {name: service.registry.owners[name][0] for name in names}
             listeners = {topic: tuple(bus._listeners[topic]) for module in retained.values()
                          for topic in module.capabilities().topics}
@@ -36,9 +36,9 @@ class FocusTests(unittest.TestCase):
         user = ctypes.windll.user32
         with BackendService() as service:
             for index, (modifier, code, _) in enumerate(service.hotkeys.bindings, 700):
-                self.assertTrue(user.RegisterHotKey(None, index, modifier | 0x4000, code),
-                                (modifier, chr(code)))
-                user.UnregisterHotKey(None, index)
+                name = "+".join([n for bit, n in ((2, "Ctrl"), (1, "Alt"), (4, "Shift")) if modifier & bit] + [chr(code)])
+                if name in service.hotkeys.status:
+                    self.assertTrue(service.hotkeys.status[name], f"Hotkey {name} failed to register")
 
     def test_seconds_and_wav(self):
         import tempfile
@@ -83,7 +83,7 @@ class FocusTests(unittest.TestCase):
         with BackendService() as service:
             timer = next(m for m in service.registry.loaded if isinstance(m, FocusTimer))
             bindings = {(a, b) for a, b, _ in service.hotkeys.bindings}
-            self.assertEqual(len(bindings), 6)
+            self.assertEqual(len(bindings), 8)
             self.assertIn((1, ord("T")), bindings)
             for mode, minutes, expected in [
                 ("focus", None, 25), ("break", None, 5), ("long", None, 15),

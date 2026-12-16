@@ -102,10 +102,66 @@ def test_views(dock):
     w.choose(w.point(5))
     assert w.focus["status"]=="idle"
     w.open_view("Notes")
+    assert w.view == "Notes"
+    # Click the "+ Quick Note" hub in the center
+    QTest.mouseClick(w, Qt.LeftButton, pos=w.rect().center())
     assert o.note.isVisible()
     o.note.editor.setPlainText("Private fixture")
     o.note.close()
     assert not ui.window.isVisible()
+    # Notes wheel lists real snippets with DB ids; viewer edits/deletes by ID
+    ui.service.bus.publish("scratchpad.command", ("add_snippet", "Idea", "Ship the widget"))
+    QTest.qWait(150)
+    ui.service.bus.publish("scratchpad.command", ("add_snippet", "Second", "Another snippet"))
+    QTest.qWait(150)
+    w.open_view("Notes")
+    assert w.view == "Notes" and len(w.rows) == 2
+    saved = {r["label"]: r for r in w.rows}
+    assert int(saved["Idea"]["id"]) > 0 and saved["Idea"]["content"] == "Ship the widget"
+    # Open the viewer on the newest wedge, edit, and save it back
+    w.choose(w.point(0))
+    assert o.note_viewer.isVisible()
+    o.note_viewer.editor.setPlainText("Edited idea text")
+    o.note_viewer.save()
+    QTest.qWait(150)
+    state = ui.service.bus.get_latest("scratchpad.state") or {}
+    assert any(s[2] == "Edited idea text" for s in state.get("snippets", ()))
+    # Delete the other snippet through the viewer
+    w.open_view("Notes")
+    w.refresh()
+    target = next(r for r in w.rows if r["label"] == "Second")
+    w.activate(w.rows.index(target))
+    assert o.note_viewer.isVisible()
+    o.note_viewer.delete()
+    QTest.qWait(150)
+    state = ui.service.bus.get_latest("scratchpad.state") or {}
+    assert all(s[0] != target["id"] for s in state.get("snippets", ()))
+    # Custom focus popup publishes minutes+seconds, not total seconds as minutes.
+    w.open_view("Focus")
+    w.activate(3)
+    assert o.custom_focus.isVisible()
+    o.custom_focus.m.setPlainText("2")
+    o.custom_focus.s.setPlainText("30")
+    o.custom_focus.start()
+    QTest.qWait(150)
+    focus = ui.service.bus.get_latest("focus.state") or {}
+    assert focus.get("total") == 150 and focus.get("status") == "running"
+    ui.service.bus.publish("focus.command", ("reset",))
+    # Circular media seek: clicking the hub arc publishes a position in seconds
+    seeked = []
+    stop = ui.service.bus.subscribe("media.seek", seeked.append)
+    ui.service.bus.publish("media.state", dict(app_id="fixture", title="T", playing=False,
+                                               position=0, duration=200, volume=50))
+    w.open_view("Media")
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtCore import QEvent
+    evt = QMouseEvent(QEvent.MouseButtonRelease, w.rect().center() + QPoint(20, 0),
+                      Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+    w.pressed = w.rect().center()
+    w.mouseReleaseEvent(evt)
+    stop()
+    assert len(seeked) == 1 and 0.0 <= seeked[0] <= 200.0
+    assert abs(seeked[0] - 75.0) < 2.0  # right of the arc is 37.5% through the track
 
 
 def test_media_and_escape(dock):
@@ -171,12 +227,12 @@ def test_hotkeys_and_paging_limits(dock):
     ui,s,o,w=dock
     ui.service.bus.publish("focus.toggle",None)
     assert w.view=="Focus" and not ui.window.isVisible()
-    w.choose(w.point(3))
-    assert w.focus["phase"]=="break" and w.focus["total"]==300
-    w.choose(w.point(4))
-    w.choose(w.point(4))
+    w.choose(w.point(4))  # "Start" at index 4 (after Custom at index 3)
+    assert w.focus["phase"]=="focus" and w.focus["total"]==1500
+    w.choose(w.point(4))  # Pause
     assert w.focus["status"]=="paused"
-    w.choose(w.point(5))
+    w.choose(w.point(5))  # Reset
+    assert w.focus["status"]=="idle"
     w.open_view("Clipboard")
     assert not w.labels
     for i in range(7):

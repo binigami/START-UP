@@ -9,22 +9,29 @@ sys.path.insert(0, str(ROOT))
 from tests.live_process import check_idle
 
 
+def _set_shell_mode(mode):
+    from backend.core.event_bus import ContextBus
+    from backend.core.settings_store import SettingsStore
+    probe = SettingsStore(ContextBus(), path=Path("data/app.db"))
+    try: previous = probe.get("shell.mode"); probe.set("shell.mode", mode)
+    finally: probe.close()
+    return previous
+
+
 class FrontendChecks(unittest.TestCase):
     def test_settings_window(self):
         from tests.frontend.settings_checks import verify
         verify(self)
-
     def test_wave_controls(self):
         from tests.frontend.media_checks import check_media
         check_media(self)
 
     def test_full_app(self):
         # Drive the real launcher without importing Qt or test libraries in its process.
-        import ctypes
+        import ctypes, time, psutil
         from ctypes import wintypes
-        import time
-        import psutil
-
+        previous_mode = _set_shell_mode("bar")
+        self.addCleanup(lambda: _set_shell_mode(previous_mode))
         def open_and_close_drawer(pid):
             user = ctypes.windll.user32
             user.FindWindowW.restype = wintypes.HWND
@@ -32,28 +39,26 @@ class FrontendChecks(unittest.TestCase):
             owner = wintypes.DWORD()
             user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
             self.assertIn(owner.value, [pid, *(p.pid for p in psutil.Process(pid).children(recursive=True))])
-
             def width():
                 bounds = wintypes.RECT()
                 self.assertTrue(user.GetClientRect(hwnd, ctypes.byref(bounds)))
                 return bounds.right
-
             def click(y=10, x=None):
                 xy = (y << 16) | (x if x is not None else width() // 2)
-                user.SendMessageW(hwnd, 0x0201, 1, xy)
-                user.SendMessageW(hwnd, 0x0202, 0, xy)
+                user.SendMessageW(hwnd, 0x0201, 1, xy); user.SendMessageW(hwnd, 0x0202, 0, xy)
                 time.sleep(0.5)
-
             initial = width()
             click()
+            for _ in range(10):
+                if width() > initial: break
+                time.sleep(.5)
             self.assertGreater(width(), initial)
-            # A native child widget receives its own events. Drive controls in the Qt suite below.
             xy = (12 << 16) | 45
-            user.SendMessageW(hwnd, 0x0201, 1, xy)
-            user.SendMessageW(hwnd, 0x0202, 0, xy)
-            time.sleep(.5)
+            user.SendMessageW(hwnd, 0x0201, 1, xy); user.SendMessageW(hwnd, 0x0202, 0, xy)
+            for _ in range(10):
+                time.sleep(.5)
+                if width() == initial: break
             self.assertEqual(width(), initial)
-
         check_idle(self, before_measure=open_and_close_drawer)
 
     def test_interactions(self):

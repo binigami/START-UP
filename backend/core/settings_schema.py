@@ -71,14 +71,27 @@ def desktop_schema():
     add("island.hud_volume", "Volume", "Show changes to volume and mute.", True)
     add("island.hud_brightness", "Brightness", "Show supported display adjustments.", True)
     add("island.hud_battery", "Battery", "Show charging and low power alerts.", True)
+    group = "Interaction"
+    add("island.auto_close_enabled", "Auto-collapse", "Close the bar after inactivity.", True)
+    add("island.auto_close_sec", "Auto-collapse delay", "Seconds before the bar collapses.", 3.0,
+        "slider", min=1.0, max=8.0, step=0.5, unit=" s")
+    add("island.media_progress_style", "Progress style", "Style the media progress bar.", "Wave Bar",
+        "segmented", ("Wave Bar", "Minimal Line", "Segmented"))
     category, group = "Dock", "Desktop shell"
     add("shell.mode","Active shell","Choose the floating wheel or top bar.","bar","segmented",("dock","bar"))
     group = "Floating dock"
     add("dock.orb_size","Orb size","Diameter of the resting dock.",52,"slider",min=44,max=68,unit=" px")
-    add("dock.wheel_size","Wheel size","Diameter of all radial menus.",260,"slider",min=220,max=320,unit=" px")
+    add("dock.wheel_size","Wheel size","Diameter of all radial menus.",270,"slider",min=220,max=360,unit=" px")
+    add("dock.visible_wedges", "Visible options", "Items shown at once in paged wheels.", 6,
+        "segmented", (4, 6, 8))
+    add("dock.auto_close_enabled", "Auto-close", "Close the wheel after inactivity.", True)
+    add("dock.auto_close_sec", "Auto-close delay", "Seconds before the wheel closes.", 2.5,
+        "slider", min=1.0, max=8.0, step=0.5, unit=" s")
     add("dock.opacity","Idle opacity","Brightens on hover.",90,"slider",min=40,max=100,unit="%")
     add("dock.snap","Snap to screen edges","Move to the nearest edge after dragging.",False)
     add("dock.scroll","Scroll direction","Page through Shelf and Clipboard.","Natural","select",("Natural","Reversed"))
+    add("dock.media_progress_style", "Progress style", "Style the circular media bar.", "Circular Ring",
+        "segmented", ("Circular Ring", "Segmented Arc", "Thick Glow Arc"))
     category, group = "Tools", "Focus Timer"
     add("tools.timer_ring", "Ring", "Play a sound at the end of each phase.", True)
     add("tools.timer_ringtone", "Ringtone", "Use the bell or a local WAV file.", "builtin", "file_picker")

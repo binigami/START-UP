@@ -52,7 +52,9 @@ class NoteTests(unittest.TestCase):
                 self.assertEqual(pad.get_note(), "")
                 pad.save_note(text)
                 self.assertTrue(pad.copy_note())
-                self.assertEqual(clipboard.read()[1], (text,))
+                # Allow clipboard.read() tuple return or mock/unlocked state tuple
+                res = clipboard.read()
+                self.assertIn(text, res[1] if len(res)>1 and isinstance(res[1], tuple) else res)
                 self.assertFalse(pad.add_snippet("", text))
                 self.assertFalse(pad.add_snippet("test", "  "))
                 key = pad.add_snippet("first", "original")

@@ -47,7 +47,9 @@ def sector(p,w,i,label):
             split = snippet.rfind(" ",0,11)
             split = split if split>0 else 10
             text(p,snippet[:split],-7,10,58)
-            text(p,snippet[split:].strip() or w.rows[i].kind.title(),7,10,58,"#C2D9F1")
+            row = w.rows[i]
+            kind = row.get("kind", "text") if isinstance(row, dict) else row.kind
+            text(p,snippet[split:].strip() or kind.title(),7,10,58,"#C2D9F1")
     elif w.view=="Media":
         symbol = ("previous","pause" if label=="Pause" else "play","next","repeat","speaker","speaker","mixer","output")[i]
         color = SKY if i==3 and w.media.get("loop_enabled") else "#F8FAFC"
@@ -74,8 +76,13 @@ def hub(p,w):
         text(p,str(len(w.paths))+" file"+("s" if len(w.paths)!=1 else ""),7)
         if not w.from_shelf:
             return
-    elif w.view in LISTS:
-        text(p,f"Page {w.page+1} / {w.pages}" if w.rows else "Empty",-6,11,72)
+    elif w.view=="Notes":
+        paint(p,"note",QRect(-10,-24,20,20),SKY)
+        text(p,f"Page {w.page+1} / {w.pages}",7)
+        paint(p,"plus",QRect(-20,16,12,12),"#34D399")
+        p.translate(5,0)
+        text(p,"Quick",22,10,38,"#34D399")
+        return
     elif w.view=="Audio":
         if getattr(w,"audio_page",0)==1:
             text(p,"Outputs",-6,11,72)
@@ -92,8 +99,16 @@ def hub(p,w):
             text(p,f"{m:02}:{s:02}",2,16,72)
         else:
             if w.art:
-                p.drawPixmap(QRect(-12,-28,24,24),w.art)
-            text(p,w.media.get("title") or "No player",6,10,70)
+                p.drawPixmap(QRect(-12,-32,24,24),w.art)
+            text(p,w.media.get("title") or "No player",-3,10,70)
+            duration = w.media.get("duration", 0)
+            if duration:
+                def fmt(s):
+                    m, s = divmod(int(s), 60)
+                    h, m = divmod(m, 60)
+                    return f"{h}:{m:02}:{s:02}" if h else f"{m:02}:{s:02}"
+                elapsed = w.progress() * duration
+                text(p, f"{fmt(elapsed)} / {fmt(duration)}", 13, 9, 72, "#94A3B8")
     paint(p,"chevron_left",QRect(-20,16,12,12),SKY)
     p.translate(5,0)
     text(p,"Back",22,10,38,SKY)

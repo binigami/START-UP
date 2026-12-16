@@ -130,6 +130,10 @@ class Database:
             self.conn.execute("DELETE FROM context_items WHERE pinned=0 AND source IN ('pc_clipboard','pc_drop')")
             return [row[0] for row in rows]
 
+    def clear_clipboard_history(self):
+        with self.lock, self.conn:
+            self.conn.execute("DELETE FROM context_items WHERE source='pc_clipboard' AND pinned=0")
+
     def __enter__(self):
         return self
 

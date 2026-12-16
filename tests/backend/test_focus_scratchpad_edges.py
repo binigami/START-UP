@@ -164,7 +164,7 @@ class FocusEdgeTests(unittest.TestCase):
     def test_hotkeys_and_unload_cleanup(self):
         pairs = [(m, v) for m, v, _ in self.service.hotkeys.bindings]
         self.assertEqual(len(pairs), len(set(pairs)))
-        self.assertEqual(len(pairs), 6)
+        self.assertEqual(len(pairs), 8)
         self.assertIn((1, ord("T")), pairs)
         self.assertIn((1, ord("N")), pairs)
         self.assertTrue(self.service.registry.unregister("focus_timer"))

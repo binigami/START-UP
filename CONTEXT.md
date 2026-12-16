@@ -1,5 +1,18 @@
 # Project Context: First Startup - 2026-12-16
 
+## 2026-12-16 — UX Polish: Resizable Pins, Auto-Close, Media Timestamps/Seek, Custom Focus, Notes Wheel & Settings
+
+- **Resizable Pinned Cards:** `frontend/pinned_card.py` now supports 8-direction corner/edge resizing (14px hit zones, SizeFDiag/BDiag/Hor/Ver cursors, Shift locks aspect to source ratio, min 120x80); preview pixmap rescales on resize.
+- **Hover Reset + Auto-Close (both shells):** `frontend/dock_wheel.py` (single-shot inactivity timer, `dock.auto_close_enabled`/`dock.auto_close_sec`) and `frontend/edge_window.py` (`island.auto_close_enabled`/`island.auto_close_sec`). Hover highlight resets on leave; a duplicate `enterEvent` in edge_window was merged so the hover timer starts again.
+- **Shelf vs Clipboard separation + Clear All:** `frontend/clipboard_view.py` "Clear All" clears non-pinned `pc_clipboard` rows via `Database.clear_clipboard_history` (new) and refreshes the drawer; draggable file thumbnails preserved.
+- **Dock Media timestamps + circular seek:** `frontend/dock_painter.py` paints live MM:SS / MM:SS (H:MM:SS past an hour) and `frontend/dock_wheel.py` releases a hub click to `media.seek` in seconds.
+- **Focus Custom popover:** `frontend/dock_radial_views.py` adds a Custom wedge opening a minutes/seconds dialog that publishes `focus.command start (m, None, s)` — separate args, not a single total-seconds value (which the timer would misread as minutes).
+- **Notes scrollable wheel + viewer + Quick Note:** Notes sub-wheel pages through pinned snippets (4/6/8 via `dock.visible_wedges`), opens a FullNoteViewer (Copy/Save/Delete via `update_snippet`/`delete_snippet` by DB id), and a Quick Note draft editor.
+- **Settings controls:** `backend/core/settings_schema.py` exposes `dock.wheel_size` (270, 220–360), `dock.visible_wedges` (4/6/8), `dock.auto_close_enabled`/`_sec`, `dock.media_progress_style` (Circular Ring / Segmented Arc / Thick Glow Arc) and the bar's `island.auto_close_*` + `island.media_progress_style`. `settings_store.validated()` now accepts float slider values.
+- **Latent-bug fixes:** CustomFocus seconds publish format, Notes snippet tuple→dict parsing with real DB ids, FullNoteViewer save wiring, Clear All refresh, Notes hub paint overlap, Notes drag-guard for dict rows, media-seek click-fraction orientation, and a `QEvent.MouseButtonRelease` seek test.
+- **Verification:** All first-party files compile and stay <350 physical lines (max 348, test_shell_ui.py). Zero `PySide6` in `backend/`; heavy imports (PIL/fitz/winrt/pycaw/comtypes) confined to `backend/workers/`. `pytest tests/backend tests/frontend -q` → 52 passed, 1 skipped (Alt+M held by another process on this machine), 2 subtests. Idle: dock shell ~8 MB, bar shell ~26 MB, both 0.0% CPU (in-suite peak ~61 MB after drawer interaction).
+- **Git:** Working tree committed under owner identity (Muhammad Bilal), no `Co-Authored-By` trailer, pushed to `origin main`.
+
 ## 2026-12-16 — Features #7 & #8 Shipped: Screen Eyedropper, Pixel Ruler, 2-Click Markup Snip & Per-App Volume Mixer
 
 - **Feature #7 (Screen Tools):** Added Eyedropper (`Alt+Shift+E`), Pixel Ruler (physical px deltas + aspect), and 2-Click Markup Snip (`Alt+Shift+A`). Pure math core in `backend/core/screen_tools.py`, frozen multi-monitor loupe overlay in `frontend/screen_tools_overlay.py` + `frontend/loupe_paint.py`, vector markup canvas & floating editor in `frontend/markup_canvas.py` + `frontend/markup_editor.py`. Integrated into both Notch/Island Bar (header + rest pills) and Floating Radial Dock (`Eyedropper` + `Markup` wedges in `frontend/dock_radial_views.py`), with direct-to-pinboard pinning.

@@ -33,7 +33,7 @@ def validated(item, value, restoring=False):
         if type(value) is bool:
             return value
     elif kind == "slider":
-        if type(value) is int:
+        if type(value) in (int, float):
             return min(item["max"], max(item["min"], value))
     elif kind in ("select", "segmented"):
         if type(value) is type(item["default"]) and (value in item["options"] or (restoring and item["key"] == "island.monitor" and value.startswith("Display "))):
@@ -95,9 +95,9 @@ class SettingsStore:
                 self.schema[key] = item
                 self.values[key] = value
 
-    def get(self, key):
+    def get(self, key, default=None):
         with self.lock:
-            return self.values[key]
+            return self.values.get(key, default)
 
     def set(self, key, value):
         with self.lock:
