@@ -139,7 +139,13 @@ def drive(folder):
         chip = card.actions[0]
         assert chip.payload.paths == (str(compressed),)
         smaller = job(chip.topic, chip.payload, COMPRESSED_DIR)
-        assert 0 < smaller.stat().st_size <= 500_000
+        import json
+        estimate = subprocess.check_output([sys.executable, "-m", "backend.workers.doc_optimizer",
+                                            str(compressed)], text=True)
+        floor = round(json.loads(estimate)["safe_min_mb"]*1e6)
+        assert 0 < smaller.stat().st_size <= max(500_000, floor)
+        if smaller.stat().st_size > 500_000:
+            assert floor > 500_000 and smaller.stat().st_size <= compressed.stat().st_size
         jpg = job("file.convert", dict(input_path=str(images[0]), target_format="jpg"), CONVERTED_DIR)
         assert jpg.read_bytes()[:2] == b"\xff\xd8"
         flip = service.bus.get_latest("shell.card").actions[1]

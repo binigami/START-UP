@@ -84,3 +84,20 @@ A quick reference for the START-UP project structure.
 - `backend/`: Headless core/worker verification.
 - `frontend/`: Interactive shell/UI verification.
 - `live_e2e_audit.py`: Desktop-wide interaction audit.
+
+
+## Desktop refactor, 2026-12-16
+- `backend/core/file_conversion_rules.py` separates format eligibility from shell destinations.
+- `backend/workers/doc_optimizer.py` estimates safe bounds, optimizes PDF and Office resources and starts isolated LibreOffice exports.
+- `backend/workers/audio_outputs.py` enumerates and selects active render endpoints for the mixer and BackendService.
+- `frontend/compression_bounds.py` runs asynchronous target estimation.
+- `frontend/drop_actions.py` maps local drops to commands for the button tray and wheel.
+- `frontend/media_styles.py` draws shared playback arcs and lines.
+- `frontend/output_buttons.py` owns bar output selection and subscriptions.
+- `frontend/pin_resize.py` computes anchored reference geometry.
+- `frontend/settings_preview.py` renders the fixed preview above settings.
+- `tests/backend/private_clipboard.py` isolates clipboard cases on a private Windows station.
+- `tests/backend/test_doc_optimizer.py` checks selectable slides, size and bounds.
+- `tests/frontend/layout_checks.py` verifies sibling geometry.
+- `tests/frontend/test_all_settings_exhaustive.py` exercises preferences, reference edges, drag cancel and audio routing.
+- `tests/shell_footprint.py` samples a fresh process tree per shell mode.

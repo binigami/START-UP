@@ -39,9 +39,9 @@ def test_modes(dock):
         assert not bar.draggable
     assert bar.x()==(bar.screen_ref.geometry().width()-bar.width())//2
     s.set("appearance.shape","Notch")
-    bar.shell_menu().actions()[0].trigger()
-    assert o.menu.actions()[0].text()=="Expand into Notch"
-    o.menu.actions()[0].trigger()
+    bar.shell_menu().actions()[1].trigger()
+    assert o.menu.actions()[1].text()=="Expand into Notch"
+    o.menu.actions()[1].trigger()
     assert not bar.draggable and bar.y()==0 and not o.isVisible()
 
 
@@ -89,7 +89,7 @@ def test_views(dock):
         assert w.page==0
         s.set("dock.scroll","Natural")
         QTest.mouseClick(w,Qt.LeftButton,pos=w.rect().center())
-        assert w.page==1
+        assert w.view=="Main"
     w.open_view("Focus")
     w.choose(w.point(0))
     assert w.focus["total"]==900
@@ -157,7 +157,7 @@ def test_views(dock):
     w.open_view("Media")
     from PySide6.QtGui import QMouseEvent
     from PySide6.QtCore import QEvent
-    evt = QMouseEvent(QEvent.MouseButtonRelease, w.rect().center() + QPoint(20, 0),
+    evt = QMouseEvent(QEvent.MouseButtonRelease, w.rect().center() + QPoint(round(w.width()*38/260), 0),
                       Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
     w.pressed = w.rect().center()
     w.mouseReleaseEvent(evt)
@@ -220,7 +220,7 @@ def test_bar_cancel_and_custom_clamp(dock):
     mime.setUrls([QUrl.fromLocalFile(__file__)])
     event=QDragEnterEvent(QPointF(45,10),Qt.CopyAction,mime,Qt.LeftButton,Qt.NoModifier)
     ui.app.sendEvent(bar,event)
-    assert event.isAccepted() and w.labels==["Add to Shelf"]
+    assert event.isAccepted() and "Shelf" in bar.destinations and not w.isVisible()
     ui.app.sendEvent(bar,QDragLeaveEvent())
     QTest.qWait(200)
     assert not w.monitor.isActive() and not w.isVisible() and not o.isVisible()

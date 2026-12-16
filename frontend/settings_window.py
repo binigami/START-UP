@@ -61,7 +61,7 @@ class SettingsWindow(QWidget):
         sidebar.addSpacing(12)
         self.nav = {}
         for category in dict.fromkeys(item["category"] for item in store.schema.values()):
-            button = QPushButton(category.replace("&", "&&"))
+            button = QPushButton("Island / Notch" if category=="Island" else category.replace("&", "&&"))
             button.setAccessibleName(category)
             button.setObjectName("nav")
             button.setFont(font(13, True))
@@ -92,7 +92,7 @@ class SettingsWindow(QWidget):
         content.setContentsMargins(0, 0, 8, 0)
         content.setSpacing(8)
         self.preview = IslandPreview(store)
-        content.addWidget(self.preview)
+        panel.insertWidget(1,self.preview)
         self.rows, self.groups = {}, {}
         groups = {}
         for key, item in store.schema.items():
@@ -144,6 +144,8 @@ class SettingsWindow(QWidget):
                 item = self.store.schema[key]
                 words = " ".join(str(value) for value in item.values()).casefold()
                 visible = all(part in words for part in query.split()) if query else category == self.category
+                if not query and self.category == "Island" and key in ("appearance.shape","island.enabled"):
+                    visible = True
                 self.rows[key].setVisible(visible)
                 found |= visible
                 matches += visible

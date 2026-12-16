@@ -122,6 +122,8 @@ class FileTransformer(BaseModule):
         before, after = result["original_bytes"], result["final_bytes"]
         change = round((after - before) * 100 / max(before, 1))
         sizes = f"{before:,} \u2192 {after:,} bytes ({change:+d}%)"
+        if spec.get("target_bytes") and after > spec["target_bytes"]:
+            sizes += " · Safe limit reached"
         title = "Ready to Paste (Ctrl+V)" if copied else "Saved - clipboard busy" if auto else "File saved"
         self.bus.publish("shell.card", SurfaceCard(title, sizes, 100, actions, priority=7, ttl_ms=9000, status="complete"))
         self.bus.publish("file.transformed", item)

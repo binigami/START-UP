@@ -59,7 +59,7 @@ def verify(test):
                     panel.commit("a11y.reduce_motion", "On")
                     QTest.qWait(100)
                     test.assertEqual(w.y(), 0)
-                    test.assertEqual(w.x(), w.screen_ref.geometry().x()+24)
+                    test.assertEqual(w.x(), w.screen_ref.geometry().x()+(w.screen_ref.geometry().width()-w.width())//2)
                     test.assertTrue(w.notch and w.reduced)
                     panel.select("Tools")
                     panel.rows["tools.timer_ring"].widget.click()

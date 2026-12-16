@@ -12,7 +12,20 @@ class ShelfLayout:
     def toggle_overflow(self):
         self._overflow_open = not getattr(self, "_overflow_open", False)
         self.overflow_bar.setVisible(self._overflow_open)
-        self.more_btn.setText("<" if self._overflow_open else "More")
+        from frontend.icons import icon
+        self.more_btn.setIcon(icon("chevron_up" if self._overflow_open else "hub", "#D7E7FA"))
+        self.more_btn.setToolTip("Less" if self._overflow_open else "More")
+
+    def sync_pinned(self, pinned):
+        head = self.header.layout()
+        for name, button in self.tool_buttons.items():
+            if name in pinned:
+                head.insertWidget(head.indexOf(self.more_btn), button)
+            else:
+                self.overflow_layout.addWidget(button)
+            button.show()
+        self.more_btn.setVisible(bool(set(self.tool_buttons)-set(pinned)))
+        self._pinned_bar_tools = tuple(pinned)
 
     def _build_studio(self):
         host = self
@@ -70,7 +83,7 @@ class ShelfLayout:
         head.addWidget(self.more_btn)
         head.addStretch(1)
         self.orb_btn = _btn("Switch to Dock", symbol="hub", compact=True)
-        self.orb_btn.clicked.connect(lambda: self.settings.set("shell.mode","dock"))
+        self.orb_btn.clicked.connect(self.collapse_to_dock)
         head.addWidget(self.orb_btn)
         self.settings_btn = _btn("Settings", symbol="gear", compact=True)
         self.settings_btn.clicked.connect(lambda: self._publish("settings.open", None))
@@ -91,11 +104,9 @@ class ShelfLayout:
         self.overflow_layout.setSpacing(4)
         self.overflow_bar.setVisible(False)
         root.addWidget(self.overflow_bar)
-        for key, widget in self.tool_buttons.items():
-            if key not in pinned and key != "Shelf":
-                widget.setParent(self.overflow_bar)
-                self.overflow_layout.addWidget(widget)
-        self._pinned_bar_tools = pinned
+        self.tool_buttons["Shelf"] = _btn("Shelf",symbol="folder",compact=True)
+        self.tool_buttons["Shelf"].clicked.connect(self.drawer)
+        self.sync_pinned(pinned)
         self.strip_scroll = StripScroll(host)
         self.strip_scroll.setWidgetResizable(False)
         self.strip_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)

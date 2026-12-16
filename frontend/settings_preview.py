@@ -16,7 +16,7 @@ class IslandPreview(QFrame):
         self.store = store
         self.dock = self.opened = False
         self.setObjectName("row")
-        self.setFixedHeight(162)
+        self.setFixedHeight(220)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 12)
         layout.addStretch()
@@ -39,16 +39,28 @@ class IslandPreview(QFrame):
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor("#223649"))
-        p.drawRoundedRect(QRectF(14, 10, self.width()-28, 98), 10, 10)
+        p.drawRoundedRect(QRectF(14, 10, self.width()-28, 156), 10, 10)
         if self.dock:
             from frontend.icons import paint
             from PySide6.QtCore import QRect
-            p.translate(55 if get("dock.snap") else self.width()/2,59)
+            p.translate(100 if get("dock.snap") else self.width()/2,88)
             if self.opened:
-                p.scale(get("dock.wheel_size")/320,get("dock.wheel_size")/320)
-                p.setPen(QPen(QColor("#0E1117"),27))
-                for i in range(8):
-                    p.drawArc(QRectF(-31,-31,62,62),i*720,685)
+                from types import SimpleNamespace
+                from frontend.dock_painter import sector, hub
+                from frontend.media_styles import arc
+                labels = list(get("dock.pinned_tools"))
+                if len(labels)<10:
+                    labels.append("More")
+                size = get("dock.wheel_size")
+                p.scale(size/580,size/580)
+                wheel = SimpleNamespace(view="Main", labels=labels, hot=0,
+                        inner=lambda:41+get("dock.hub_gap_px"))
+                for i,label in enumerate(labels):
+                    sector(p,wheel,i,label)
+                hub(p,wheel)
+                arc(p,get("dock.media_progress_style"),.68)
+                p.end()
+                return
             else:
                 p.setOpacity(get("dock.opacity")/100)
                 p.scale(get("dock.orb_size")/52,get("dock.orb_size")/52)
@@ -62,15 +74,40 @@ class IslandPreview(QFrame):
         z = get("appearance.size_percent")/100
         if self.opened:
             z *= get("appearance.open_size_percent")/100
-        width, height = (196, 48) if self.opened else (138, 26)
-        margin = 14 + get("island.edge_margin")*.5
+        width, height = (310, 70) if self.opened else (138, 26)
+        z = min(z,(self.width()-60)/width)
+        margin = 14 + get("island.edge_margin_px")*.5
         x = {"Center": (self.width()-width*z)/2, "Left": margin, "Right": self.width()-width*z-margin}
         notch = get("appearance.shape") == "Notch"
-        p.translate(x.get(get("island.position"),x["Center"]), 10 if notch else 10+get("appearance.distance_from_top")*.6)
+        side = "Center" if notch else get("island.position")
+        top = get("island.edge_margin_px") + (0 if notch else get("appearance.distance_from_top"))
+        p.translate(x.get(side,x["Center"]),10+top*.4)
+        if not self.opened and get("island.hidden_until_hover"):
+            p.fillRect(QRectF(0,0,120,4), CYAN)
+            p.end()
+            return
         p.scale(z, z)
         p.setBrush(QColor("#0E1117"))
         p.setPen(QPen(Qt.white if contrast else QColor("#526579"), 1))
         p.drawPath(outline(QRectF(0, 0, width, height), notch))
+        if self.opened:
+            from frontend.dock_radial_views import TOOL_SYMBOLS
+            from frontend.icons import paint
+            from frontend.media_styles import line
+            from PySide6.QtCore import QRect
+            labels = list(get("island.pinned_tools"))
+            for i,label in enumerate(labels):
+                paint(p,TOOL_SYMBOLS[label],QRect(16+i*24,14,18,18),"#e0f2fe")
+            if len(labels)<10:
+                p.setPen(CYAN)
+                p.setFont(font(12,True))
+                p.drawText(254,28,"More")
+            p.translate(18,49)
+            p.setPen(QPen(QColor("#38516a"),3))
+            p.drawLine(0,0,274,0)
+            line(p,get("island.media_progress_style"),184)
+            p.end()
+            return
         p.setPen(Qt.NoPen)
         p.setBrush(CYAN)
         p.drawEllipse(QRectF(12, 10, 6, 6))
@@ -78,10 +115,7 @@ class IslandPreview(QFrame):
         p.setFont(font(round(11*scale), True))
         p.drawText(26, 17, "Media" if self.opened else "10:24")
         meter(p, width-36, 13, get("appearance.visualizer_style"), CYAN)
-        if self.opened:
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#405871"))
-            p.drawRoundedRect(QRectF(14, 32, 168, 4), 2, 2)
-            p.setBrush(CYAN)
-            p.drawRoundedRect(QRectF(14, 32, 86, 4), 2, 2)
         p.end()
+
+
+SettingsPreview = IslandPreview

@@ -123,7 +123,7 @@ def test_notes_hub_add_snippet_and_back(dock):
     assert w.hub == "notes"
     centre = w.rect().center()
     # Left half: Add Snippet popup (no Quick Note in Dock mode).
-    w.choose(centre + QPoint(-10, 0))
+    w.choose(centre + QPoint(0, -10))
     assert o.snippet is not None and o.snippet.isVisible()
     o.snippet.label_edit.setPlainText("Hub tool")
     o.snippet.body.setPlainText("Body from hub test")
@@ -131,9 +131,9 @@ def test_notes_hub_add_snippet_and_back(dock):
     QTest.qWait(150)
     state = ui.service.bus.get_latest("scratchpad.state") or {}
     assert any(lbl == "Hub tool" for _, lbl, _ in state.get("snippets", ()))
-    # Right half returns to Main.
-    w.open_view("Notes")
-    w.choose(centre + QPoint(10, 0))
+    # Saving returns to Notes. The lower half returns to Main.
+    assert w.view == "Notes" and "Hub tool" in w.labels
+    w.choose(centre + QPoint(0, 10))
     assert w.view == "Main"
 
 
@@ -174,12 +174,12 @@ def test_orb_focus_ring_state(dock):
 
 def test_downloads_watcher_setting(dock):
     ui, s, o, w = dock
-    s.set("dock.watch_downloads", True)
+    s.set("shelf.watch_downloads", True)
     o._sync_downloads_watch()
     folder = str(Path.home() / "Downloads")
     if Path(folder).exists():
         assert folder in o.downloads.directories()
-    s.set("dock.watch_downloads", False)
+    s.set("shelf.watch_downloads", False)
     o._sync_downloads_watch()
     assert folder not in o.downloads.directories()
 
@@ -227,7 +227,7 @@ def test_media_seek_six_oclock_is_half(dock):
     from PySide6.QtGui import QMouseEvent
     from PySide6.QtCore import QPointF
     cx, cy = w.width() / 2, w.height() / 2
-    below = QPointF(cx, cy + 20)
+    below = QPointF(cx, cy + w.height()*38/260)
     evt = QMouseEvent(QEvent.MouseButtonRelease, below, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
     w.pressed = QPoint(int(cx), int(cy))
     w.mouseReleaseEvent(evt)

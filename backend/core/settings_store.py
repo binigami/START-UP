@@ -8,7 +8,7 @@ from backend.core.settings_schema import desktop_schema
 
 from backend.core.win_accessibility import set_windows_startup
 
-LEGACY = {'island.mode': 'shell.mode',
+LEGACY = {'island.edge_margin': 'island.edge_margin_px', 'dock.watch_downloads': 'shelf.watch_downloads', 'island.mode': 'shell.mode',
           'general.startup': 'general.launch_at_startup',
           'general.slim': 'general.slim_under_maximized',
           'general.open': 'general.default_open_tab',
@@ -74,6 +74,10 @@ class SettingsStore:
         self.schema = {}
         self.values = {}
         self.register_schema(desktop_schema())
+        if self.get("shell.mode") == "dock" and not self.conn.execute(
+                "SELECT 1 FROM settings WHERE key IN ('dock.enabled','island.enabled')").fetchone():
+            self.set("dock.enabled", True)
+            self.set("island.enabled", False)
 
     def register_schema(self, items):
         with self.lock:
@@ -99,10 +103,17 @@ class SettingsStore:
                 self.values[key] = value
 
     def get(self, key, default=None):
+        if key=="island.edge_margin":
+            key = "island.edge_margin_px"
         with self.lock:
             return self.values.get(key, default)
 
     def set(self, key, value):
+        if key=="island.edge_margin":
+            key = "island.edge_margin_px"
+        if key == "shell.mode" and value in ("dock", "bar"):
+            self.set("dock.enabled", value == "dock")
+            self.set("island.enabled", value == "bar")
         with self.lock:
             item = self.schema[key]
             value = validated(item, value)

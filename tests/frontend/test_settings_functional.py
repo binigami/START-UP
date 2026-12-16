@@ -46,7 +46,9 @@ class FunctionalSettings(unittest.TestCase):
             gap = rect.width()-w.width()
             self.assertEqual(w.x()-rect.left(), {"Left":40, "Center":gap//2, "Right":gap-40}[side])
         s.set("appearance.shape", "Notch")
-        self.assertEqual(w.y(), rect.top())
+        self.assertEqual(w.y(), rect.top()+40)
+        s.set("island.edge_margin_px",0)
+        self.assertEqual(w.y(),rect.top())
         ui.open_settings()
         panel = ui.settings_window
         panel.select("Appearance")
@@ -73,7 +75,7 @@ class FunctionalSettings(unittest.TestCase):
         s.set("island.hidden_until_hover", True)
         w.hovering = False
         w.update_strip()
-        self.assertEqual(w.height(), 2)
+        self.assertEqual(w.height(), 4)
         s.set("island.open_delay_ms", 230)
         self.assertIn(w.hover_timer.interval(), (230, 350))
         w.enterEvent(None)
@@ -162,5 +164,6 @@ class FunctionalSettings(unittest.TestCase):
         w.drawer()
         w.show_view("compress")
         s.set("tools.shelf_preset_kb", "500 KB")
-        self.assertEqual(w.target_bytes(), 500000)
+        self.assertEqual(w.target_bytes(), min(500000,w.size))
+        w.inspection.waitForFinished(10000)
         w.rest()

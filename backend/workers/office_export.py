@@ -23,7 +23,8 @@ def export(source, output):
             sheets(source,pdf)
         if not pdf.page_count:
             raise ValueError("No pages to export")
-        pdf.save(output,deflate=True)
+        pdf.subset_fonts()
+        pdf.save(output,garbage=4,deflate=True,clean=True)
 
 
 def slides(source,pdf):
@@ -38,7 +39,9 @@ def slides(source,pdf):
             if rect.is_empty:
                 continue
             if hasattr(shape,"image"):
-                page.insert_image(rect,stream=shape.image.blob)
+                from backend.workers.doc_optimizer import compact
+                limit = max(1,round(max(rect.width,rect.height)*144/72))
+                page.insert_image(rect,stream=compact(shape.image.blob,82,limit))
             elif shape.has_text_frame or shape.has_table:
                 text=shape.text if shape.has_text_frame else "\n".join(
                     " | ".join(c.text for c in r.cells) for r in shape.table.rows)

@@ -14,6 +14,7 @@ from threading import Event
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from tests.backend.private_clipboard import private_clipboard
 from backend.core import clipboard
 from backend.core.database import Database
 from backend.core.paths import STAGING_DIR, ensure_safe_write_path
@@ -208,6 +209,7 @@ class ScratchpadEdgeTests(unittest.TestCase):
             self.publish(payload)
         self.assertEqual(self.pad.get_note(), "keep me")
 
+    @private_clipboard
     def test_unicode_injection_and_oversize_text(self):
         urdu = "ٹیسٹ 123"
         injection = "'; DROP TABLE pinned_snippets;--"

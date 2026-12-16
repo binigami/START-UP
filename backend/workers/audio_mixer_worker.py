@@ -39,13 +39,8 @@ def read_commands(queue):
 
 class Mixer:
     def __init__(self):
-        import comtypes
-        from pycaw.constants import EDataFlow, CLSID_CPolicyConfigClient
         from pycaw.utils import AudioUtilities
-        from pycaw.api.policyconfig import IPolicyConfig
-
-        self.AU, self.comtypes, self.EDataFlow = AudioUtilities, comtypes, EDataFlow
-        self.policy_clsid, self.policy_iid = CLSID_CPolicyConfigClient, IPolicyConfig._iid_
+        self.AU = AudioUtilities
         self.exe_cache = {}
 
     # ------------------------------------------------------------ sessions
@@ -112,23 +107,13 @@ class Mixer:
         volume.SetMute(not bool(volume.GetMute()), None)
 
     def devices(self):
-        default_id = self.default_device().id
-        rows = []
-        for device in self.AU.GetAllDevices(self.EDataFlow.eRender.value, 1):
-            rows.append(dict(id=device.id, name=device.FriendlyName or "Output device",
-                             active=device.id == default_id))
-        return rows
+        from backend.workers.audio_outputs import list_audio_outputs
+        return list_audio_outputs()
 
     def set_device(self, device_id):
-        policy = self.comtypes.CoCreateInstance(
-            self.policy_clsid, interface=None, clsctx=self.comtypes.CLSCTX_ALL)
-        policy_qi = policy._com_query_interface if hasattr(policy, "_com_query_interface") else None
-        # CoCreate with the IPolicyConfig IID directly (supported on Windows 10/11).
-        policy = self.comtypes.CoCreateInstance(
-            self.policy_clsid, self.policy_iid, self.comtypes.CLSCTX_ALL)
-        for role in ROLES:
-            policy.SetDefaultEndpoint(device_id, role)
-        del policy_qi
+        from backend.workers.audio_outputs import set_default_audio_output
+        if not set_default_audio_output(device_id):
+            raise ValueError("Audio device unavailable")
 
 
 def snapshot(mixer, error=""):

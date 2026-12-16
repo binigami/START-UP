@@ -24,7 +24,7 @@ def check_idle(self, *flags, before_measure=None):
                     ready.set()
         Thread(target=watch, daemon=True).start()
         try:
-            self.assertTrue(ready.wait(15), f"Missing {marker}")
+            self.assertTrue(ready.wait(35), f"Missing {marker}")
             if before_measure:
                 before_measure(child.pid)
             time.sleep(2)

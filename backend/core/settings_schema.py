@@ -32,6 +32,7 @@ def desktop_schema():
         "select", (system, "Off", "On"))
     add("a11y.keep_notices_longer", "Keep notices longer", "Double the time to read alerts.", False)
     category, group = "Appearance", "Form & content"
+    add("island.enabled","Enable Island / Notch","Show the bar independently of the Dock.",True)
     add("appearance.shape", "Pill shape", "Float or dock to the bezel.", "Island",
         "segmented", ("Island", "Notch"))
     add("appearance.distance_from_top", "Distance from top", "Space above a floating island.", 5,
@@ -56,12 +57,12 @@ def desktop_schema():
             "slider", min=-100000, max=100000, internal=True)
     add("island.position", "Position", "Align the island.", "Center",
         "select", ("Left", "Center", "Right", "Custom"))
-    add("island.edge_margin", "Edge margin", "Inset from the left or right edge.", 24,
+    add("island.edge_margin_px", "Edge margin", "Inset from the top and aligned side.", 0,
         "slider", min=0, max=64, unit=" px")
     add("island.monitor", "Monitor", "Choose where to show the island.", "Main display",
         "select", ("Main display", "Every screen"))
     group = "Interaction"
-    add("island.hidden_until_hover", "Hide until hover", "Keep a 2 px sensor at the top.", False)
+    add("island.hidden_until_hover", "Hide until hover", "Keep a 4 px indicator at the top.", False)
     add("island.open_delay_ms", "Open delay", "Extra grace applies over browsers.", 85,
         "slider", min=0, max=400, unit=" ms")
     add("island.reverse_scroll", "Reverse scroll", "Invert lists, tabs and volume.", False)
@@ -81,7 +82,8 @@ def desktop_schema():
     add("island.media_progress_style", "Progress style", "Style the media progress bar.", "Wave Bar",
         "segmented", ("Wave Bar", "Minimal Line", "Segmented"))
     category, group = "Dock", "Desktop shell"
-    add("shell.mode","Active shell","Choose the floating wheel or top bar.","bar","segmented",("dock","bar"))
+    add("dock.enabled","Enable Dock","Show the floating radial dock.",False)
+    add("shell.mode","Active shell","Choose the floating wheel or top bar.","bar","segmented",("dock","bar"), internal=True)
     group = "Floating dock"
     add("dock.orb_size","Orb size","Diameter of the resting dock.",52,"slider",min=44,max=68,unit=" px")
     add("dock.wheel_size","Wheel size","Diameter of all radial menus.",270,"slider",min=220,max=360,unit=" px")
@@ -95,7 +97,7 @@ def desktop_schema():
     add("dock.opacity","Idle opacity","Brightens on hover.",90,"slider",min=40,max=100,unit="%")
     add("dock.snap","Snap to screen edges","Move to the nearest edge after dragging.",False)
     add("dock.scroll","Scroll direction","Page through Shelf and Clipboard.","Natural","select",("Natural","Reversed"))
-    add("dock.watch_downloads","Watch Downloads","Hold newly saved files from your Downloads folder on the Shelf.",False)
+    add("shelf.watch_downloads","Watch Downloads","Hold newly saved files from your Downloads folder on the Shelf.",True)
     add("dock.pinned_tools","Pinned dock tools","Tools shown directly on the main wheel; the rest live under More.",
         ["Shelf","Media","Focus","Clipboard","Notes"],"checklist",
         options=("Shelf","Media","Focus","Clipboard","OCR","Pin","Notes","Eyedropper","Markup","Settings"))

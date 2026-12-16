@@ -106,7 +106,7 @@ class FrontendApp(QObject):
             image = QPixmap.fromImage(image)
         from frontend.pinned_card import PinnedCard
         self.board.capture(image)
-        pin = PinnedCard(image)
+        pin = PinnedCard(image, self.accept_crop)
         pin.setWindowOpacity(max(90/255, self.service.settings.get("tools.pin_default_opacity") / 100))
         self.pins.append(pin)
         pin.destroyed.connect(lambda: self.pins.remove(pin))

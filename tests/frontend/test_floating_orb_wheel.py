@@ -32,10 +32,10 @@ def test_orb():
             assert service.settings.get("shell.mode") == "bar" and w.isVisible()
             ui.open_settings()
             ui.settings_window.select("Dock")
-            switch = ui.settings_window.rows["shell.mode"].widget.buttons
-            switch["dock"].click()
+            switch = ui.settings_window.rows["dock.enabled"].widget
+            switch.click()
             assert orb.isVisible()
-            switch["bar"].click()
+            switch.click()
             assert not orb.isVisible()
             from backend.core.settings_store import SettingsStore
             copy = SettingsStore(service.bus,service.settings.path)

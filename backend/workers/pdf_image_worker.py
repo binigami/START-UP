@@ -7,6 +7,7 @@ import sys
 if __package__ in ("", None):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from backend.workers.doc_optimizer import OFFICE, compress_pdf, native_export, office_bytes
 from backend.core.artifacts import inside, new_artifact
 from backend.core.paths import COMPRESSED_DIR, CONVERTED_DIR
 import fitz
@@ -53,10 +54,10 @@ def search(encode, target):
     if len(high) <= target:
         return high
     scale = 100
-    best = encode(25, scale)
+    best = encode(65, scale)
     if len(best) > target:
         scale = 35
-        best = encode(25, scale)
+        best = encode(65, scale)
         if len(best) > target:
             raise ValueError("Target cannot be reached at minimum scale and quality")
         lo, hi = 36, 99
@@ -65,12 +66,12 @@ def search(encode, target):
             n += 1
             progress(10 + 50 * n / 8, "Compressing")
             mid = (lo + hi) // 2
-            candidate = encode(25, mid)
+            candidate = encode(65, mid)
             if len(candidate) <= target:
                 scale, best, lo = mid, candidate, mid + 1
             else:
                 hi = mid - 1
-    lo, hi = 26, 88
+    lo, hi = 66, 88
     n = 0
     while lo <= hi:
         n += 1
@@ -84,33 +85,6 @@ def search(encode, target):
     return best
 
 
-def compress_pdf(path, target):
-    with fitz.open(path) as src:
-        clean = src.tobytes(garbage=4, deflate=True)
-        if len(clean) <= target:
-            return clean
-        # Replace each shared image once, keeping text, annotations and page boxes.
-        images = {}
-        for page in src:
-            for xref, mask, *_ in page.get_images(full=True):
-                if xref in images or src.xref_get_key(xref, "ImageMask")[1] == "true":
-                    continue
-                images[xref] = (page.number, mask)
-
-    def encode(quality, scale):
-        with fitz.open(stream=clean, filetype="pdf") as doc:
-            for xref, (number, mask) in images.items():
-                data = doc.extract_image(xref)
-                with Image.open(BytesIO(data["image"])) as image:
-                    encoded = jpeg(opaque(image), quality, scale)
-                doc[number].replace_image(xref, stream=encoded)
-                if mask:
-                    doc.xref_set_key(xref, "SMask", f"{mask} 0 R")
-            return doc.tobytes(garbage=4, deflate=True)
-
-    return search(encode, target)
-
-
 def merge(paths, output):
     with fitz.open() as merged:
         for idx, path in enumerate(paths):
@@ -120,8 +94,12 @@ def merge(paths, output):
             else:
                 img = image_from(path)
                 encoded = BytesIO()
+                if img.getchannel("A").getextrema() == (255,255):
+                    img = img.convert("RGB")
                 img.save(encoded, "PNG")
-                page = merged.new_page(width=img.width, height=img.height)
+                # Bound physical page dimensions to a standard letter sheet.
+                factor = min(1,720/max(img.size),540/min(img.size))
+                page = merged.new_page(width=img.width*factor, height=img.height*factor)
                 page.insert_image(page.rect, stream=encoded.getvalue())
             progress(10 + 80 * (idx + 1) / max(1, len(paths)), "Merging")
         merged.save(output, garbage=4, deflate=True)
@@ -220,10 +198,10 @@ def execute(job):
             if not 10 <= ratio <= 95:
                 raise ValueError("Choose a target between 10% and 95%")
             target = original * ratio // 100
-        if target <= 0 or suffix not in IMAGES | {".pdf"}:
+        if target <= 0 or suffix not in IMAGES | OFFICE | {".pdf"}:
             raise ValueError("Invalid target or unsupported input")
         copy_original = source.stat().st_size <= target
-        ext = suffix if copy_original or suffix == ".pdf" else ".jpg"
+        ext = suffix if copy_original or suffix in OFFICE | {".pdf"} else ".jpg"
         name = source.stem + "-compressed" + ext
     elif op == "merge_pdf":
         name = source.stem + "-merged.pdf"
@@ -245,6 +223,8 @@ def execute(job):
         elif op == "convert":
             if suffix == ".pdf":
                 export_pdf(source, fmt, temp)
+            elif suffix in OFFICE and fmt=="pdf" and native_export(source,temp):
+                pass
             elif suffix in (".xlsx",".pptx") or (suffix==".docx" and fmt=="txt"):
                 from backend.workers.office_export import export
                 export(source, temp)
@@ -259,6 +239,8 @@ def execute(job):
                     image = ImageOps.pad(image, (256, 256), color=(0, 0, 0, 0))
                 progress(60, "Converting")
                 image.save(temp, FORMATS[fmt], quality=92)
+        elif suffix in OFFICE:
+            temp.write_bytes(office_bytes(source))
         elif copy_original:
             if suffix == ".pdf":
                 with fitz.open(source) as doc:

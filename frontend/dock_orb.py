@@ -5,7 +5,8 @@ from PySide6.QtCore import Qt, QRect, QRectF, QPoint, QTimer, QFileSystemWatcher
 from PySide6.QtGui import QPainter, QColor, QPen
 from PySide6.QtWidgets import QWidget, QMenu, QApplication
 from frontend.icons import paint
-from frontend.dock_wheel import DockWheel, local_files, jobs
+from frontend.dock_wheel import DockWheel
+from frontend.drop_actions import local_files, jobs
 from frontend.shelf_layout import PRESETS
 
 MENU = """
@@ -45,9 +46,10 @@ class DockOrb(QWidget):
         self.wheel = DockWheel(self)
         self.menu = QMenu(self)
         self.menu.setStyleSheet(MENU)
-        self.expand_action = self.menu.addAction("Expand",self.expand)
+        self.expand_action = self.menu.addAction("Expand into Island",lambda:self.expand("Island"))
+        self.menu.addAction("Expand into Notch",lambda:self.expand("Notch"))
         self.menu.addAction("Open Settings",lambda:host.bus.publish("settings.open",None))
-        self.menu.addAction("Hide",host.toggle)
+        self.menu.addAction("Hide Dock",lambda:self.store.set("dock.enabled",False))
         self.unsubscribe = host.bus.subscribe("dock.reset",self.reset)
         host.preferences.connect(self.changed)
         self.changed({"key":"dock.orb_size"})
@@ -87,15 +89,17 @@ class DockOrb(QWidget):
     def _sync_downloads_watch(self):
         folder = Path.home() / "Downloads"
         watched = self.downloads.directories()
-        if self.store.get("dock.watch_downloads") and folder.exists():
+        if self.store.get("shelf.watch_downloads") and folder.exists():
             if str(folder) not in watched:
+                self._seen_downloads.clear()
+                self._downloads_changed(initial=True)
                 self.downloads.addPath(str(folder))
         else:
             if str(folder) in watched:
                 self.downloads.removePath(str(folder))
 
-    def _downloads_changed(self,*_):
-        if not self.store.get("dock.watch_downloads"):
+    def _downloads_changed(self,*_,initial=False):
+        if not self.store.get("shelf.watch_downloads"):
             return
         folder = Path.home() / "Downloads"
         paths = []
@@ -112,19 +116,28 @@ class DockOrb(QWidget):
                         paths.append(str(child))
         except OSError:
             return
-        if paths:
+        if paths and not initial:
             self.host.bus.publish("shelf.hold", dict(paths=paths))
 
     def changed(self,event):
         key = event["key"]
         get = self.store.get
-        self.expand_action.setText("Expand into "+get("appearance.shape"))
+        if key in ("dock.enabled","island.enabled"):
+            self.host.poll.tick()
+        if key=="dock.hub_gap_px":
+            self.wheel.set_hub_gap(get(key))
+        if key=="dock.pinned_tools" and self.wheel.view in ("Main","More"):
+            self.wheel.open_view(self.wheel.view)
+        if key in ("dock.auto_close_enabled","dock.auto_close_sec") and self.wheel.inactivity_timer.isActive():
+            self.wheel.inactivity_timer.stop()
+            self.wheel._start_inactivity_timer()
+        self.wheel.update()
         if key in ("dock.orb_size","dock.wheel_size","dock.opacity","orb.x","orb.y"):
             self.setFixedSize(get("dock.orb_size"),get("dock.orb_size"))
             self.setWindowOpacity(get("dock.opacity")/100)
             self.place(QPoint(get("orb.x"),get("orb.y")))
             self.wheel.resize_wheel()
-        if key=="dock.watch_downloads":
+        if key=="shelf.watch_downloads":
             self._sync_downloads_watch()
         if key=="shell.mode":
             self.wheel.hide()
@@ -138,7 +151,12 @@ class DockOrb(QWidget):
             self.host.reveal()
             self.host.poll.tick()
 
-    def expand(self):
+    def expand(self, shape=None):
+        if shape:
+            self.store.set("appearance.shape",shape)
+        if self.store.get("appearance.shape")=="Notch":
+            self.store.set("island.position","Center")
+            self.store.set("island.edge_margin_px",0)
         if self.store.get("appearance.shape")=="Island":
             self.host.persist_position(self.pos())
             self.store.set("island.position","Custom")
@@ -237,7 +255,15 @@ class DockOrb(QWidget):
         event.ignore()
 
     def route(self,label,paths):
-        if label=="Add to Shelf":
+        if label=="Send to Phone":
+            from PySide6.QtWidgets import QToolTip
+            from PySide6.QtGui import QCursor
+            if self.host.bus.has_subscribers("phone.send"):
+                self.host.bus.publish("phone.send",dict(paths=tuple(paths)))
+            else:
+                QToolTip.showText(QCursor.pos(),"Send to Phone requires a connected companion.")
+            return
+        if label in ("Add to Shelf","Shelf"):
             from backend.core.models import DropPayload
             self.host.submit_drop(DropPayload(tuple(paths),action="hold"))
             return

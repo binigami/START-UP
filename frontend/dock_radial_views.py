@@ -45,11 +45,12 @@ class RadialViews:
                 self.present(self.orb)
             return
         if name in ("OCR","Pin","Settings","Eyedropper","Markup","Mixer","Output"):
+            if name in ("Mixer", "Output"):
+                self.show_mixer(name)
+                return
             self.hide()
             if name=="Settings":
                 self.bus.publish("settings.open",None)
-            elif name in ("Mixer","Output"):
-                self.show_mixer(name)
             elif name=="Eyedropper":
                 self.bus.publish("capture.select","eyedrop")
             elif name=="Markup":
@@ -163,7 +164,7 @@ class RadialViews:
                 if not hasattr(self.orb, "note_viewer") or self.orb.note_viewer is None:
                     self.orb.note_viewer = FullNoteViewer(self.bus)
                 self.orb.note_viewer.set_item(item)
-                self.hide()
+                super().hide()
                 self.orb.note_viewer.popup(self.orb)
             else:
                 self.bus.publish("history.copy",item)
@@ -222,8 +223,6 @@ class RadialViews:
             device = (a.get("devices") or [])[i] if i < len(a.get("devices") or []) else None
             if device:
                 self.bus.publish("audio.set_device",device.get("id"))
-            self.audio_page = 0
-            self.refresh()
             return
         sessions = a.get("sessions") or []
         if i < len(sessions):

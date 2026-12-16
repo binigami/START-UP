@@ -9,7 +9,7 @@ LEFT, RIGHT, TOP, BOTTOM = Qt.LeftEdge, Qt.RightEdge, Qt.TopEdge, Qt.BottomEdge
 
 
 class PinnedCard(QWidget):
-    def __init__(self, image):
+    def __init__(self, image, extract_text=None):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setAttribute(Qt.WA_TranslucentBackground)
@@ -18,6 +18,7 @@ class PinnedCard(QWidget):
         self.setObjectName("reference")
         from frontend.shelf_widgets import _lab
         self.image = image
+        self.extract_text = extract_text
         self.anchor = None
         self.resizing_edge = 0
         self.resize_start_geo = None
@@ -31,12 +32,17 @@ class PinnedCard(QWidget):
         layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(8)
         header.setSpacing(8)
-        header.addWidget(_lab("Pinned reference", 13, True))
+        self.title = _lab("Pinned reference", 13, True)
+        header.addWidget(self.title)
         header.addStretch()
         header.addWidget(self.copy)
         header.addWidget(self.dismiss)
         layout.addLayout(header)
+        from PySide6.QtWidgets import QSizePolicy, QLayout
+        layout.setSizeConstraint(QLayout.SetNoConstraint)
+        self.setMinimumSize(120, 80)
         self.preview = QLabel()
+        self.preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.preview.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.preview.setAlignment(Qt.AlignCenter)
         self._update_preview()
@@ -50,11 +56,13 @@ class PinnedCard(QWidget):
 
     def _update_preview(self):
         sz = self.preview.size()
-        w = max(100, sz.width() if sz.width() > 0 else self.image.width())
-        h = max(100, sz.height() if sz.height() > 0 else self.image.height())
-        self.preview.setPixmap(self.image.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        w = max(1, sz.width() if sz.width() > 0 else self.image.width())
+        h = max(1, sz.height() if sz.height() > 0 else self.image.height())
+        self.preview.setPixmap(self.image if getattr(self, "actual", False) else self.image.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     def resizeEvent(self, event):
+        self.title.setVisible(self.width() >= 275)
+        self.copy.setVisible(self.width() >= 155)
         super().resizeEvent(event)
         self._update_preview()
 
@@ -78,7 +86,7 @@ class PinnedCard(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
-            self.resizing_edge = self._get_edge(event.pos())
+            self.resizing_edge = self._get_edge(event.position().toPoint())
             if self.resizing_edge:
                 self.resize_start_geo = self.geometry()
                 self.resize_start_mouse = event.globalPosition().toPoint()
@@ -91,17 +99,20 @@ class PinnedCard(QWidget):
         elif self.anchor is not None and event.buttons() & Qt.LeftButton:
             self.move(event.globalPosition().toPoint() - self.anchor)
         else:
-            self._update_cursor(event.pos())
+            self._update_cursor(event.position().toPoint())
 
     def mouseReleaseEvent(self, event):
+        if self.mouseGrabber() is self:
+            self.releaseMouse()
         self.resizing_edge = 0
         self.anchor = None
 
     def _get_edge(self, pos):
-        left = pos.x() < EDGE_PX or (pos.x() < CORNER_PX and pos.y() < CORNER_PX)
-        right = pos.x() > self.width() - EDGE_PX or (pos.x() > self.width() - CORNER_PX and pos.y() < CORNER_PX)
-        top = pos.y() < EDGE_PX or (pos.y() < CORNER_PX and (pos.x() < CORNER_PX or pos.x() > self.width() - CORNER_PX))
-        bottom = pos.y() > self.height() - EDGE_PX or (pos.y() > self.height() - CORNER_PX and (pos.x() < CORNER_PX or pos.x() > self.width() - CORNER_PX))
+        x, y = pos.x(), pos.y()
+        margin = CORNER_PX if (min(x, self.width()-1-x) < CORNER_PX and
+                                min(y, self.height()-1-y) < CORNER_PX) else EDGE_PX
+        left, right = x < margin, x >= self.width()-margin
+        top, bottom = y < margin, y >= self.height()-margin
         edge = Qt.Edge(0)
         if left: edge |= LEFT
         if right: edge |= RIGHT
@@ -121,30 +132,51 @@ class PinnedCard(QWidget):
     def _do_resize(self, event):
         geo = self.resize_start_geo
         delta = event.globalPosition().toPoint() - self.resize_start_mouse
-        x, y, w, h = geo.x(), geo.y(), geo.width(), geo.height()
-        if self.resizing_edge & LEFT: x += delta.x(); w -= delta.x()
-        if self.resizing_edge & RIGHT: w += delta.x()
-        if self.resizing_edge & TOP: y += delta.y(); h -= delta.y()
-        if self.resizing_edge & BOTTOM: h += delta.y()
-        w, h = max(120, w), max(80, h)
-        if event.modifiers() & Qt.ShiftModifier:
-            ratio = self.image.width() / self.image.height()
-            if self.resizing_edge & (LEFT | RIGHT): h = w / ratio
-            else: w = h * ratio
-        self.setGeometry(x, y, int(w), int(h))
+        from frontend.pin_resize import anchored
+        ratio = self.image.width()/self.image.height() if event.modifiers() & Qt.ShiftModifier else None
+        self.setGeometry(anchored(geo, self.resizing_edge, delta, ratio))
 
     def eventFilter(self, obj, event):
-        if event.type() in (QEvent.MouseMove, QEvent.HoverMove, QEvent.Enter):
-            if hasattr(event, "position"):
-                pos = self.mapFromGlobal(event.globalPosition().toPoint())
-                if self.resizing_edge:
-                    self._do_resize(event)
-                elif self.anchor is not None and QApplication.mouseButtons() & Qt.LeftButton:
-                    self.move(event.globalPosition().toPoint() - self.anchor)
+        from PySide6.QtWidgets import QAbstractButton
+        kind = event.type()
+        if kind in (QEvent.MouseMove, QEvent.HoverMove, QEvent.MouseButtonPress,
+                    QEvent.MouseButtonRelease, QEvent.Enter):
+            point = obj.mapTo(self, event.position().toPoint())
+            edge = self._get_edge(point)
+            if kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton and edge:
+                self.resizing_edge = edge
+                self.resize_start_geo = self.geometry()
+                self.resize_start_mouse = event.globalPosition().toPoint()
+                self.grabMouse()
+                return True
+            if not self.resizing_edge:
+                self._update_cursor(point)
+                if edge or not isinstance(obj, QAbstractButton):
+                    obj.setCursor(self.cursor())
                 else:
-                    self._update_cursor(pos)
-            return False
+                    obj.setCursor(Qt.PointingHandCursor)
         return super().eventFilter(obj, event)
+
+    def contextMenuEvent(self, event):
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self)
+        menu.addAction("Copy image", self.copy_image)
+        if self.extract_text:
+            menu.addAction("Grab text", lambda: self.extract_text("ocr",self.image))
+        menu.addAction("Cycle opacity", lambda: self.setWindowOpacity(
+            .5 if self.windowOpacity() > .95 else 1 if self.windowOpacity() > .7 else .75))
+        menu.addAction("Actual size / Fit", self.toggle_fit)
+        top = menu.addAction("Always on top")
+        top.setCheckable(True)
+        top.setChecked(bool(self.windowFlags() & Qt.WindowStaysOnTopHint))
+        menu.addAction("Close", self.close)
+        if menu.exec(event.globalPos()) is top:
+            self.setWindowFlag(Qt.WindowStaysOnTopHint, top.isChecked())
+            self.show()
+
+    def toggle_fit(self):
+        self.actual = not getattr(self, "actual", False)
+        self._update_preview()
 
     def wheelEvent(self, event):
         opacity = self.windowOpacity() + event.angleDelta().y()/1200

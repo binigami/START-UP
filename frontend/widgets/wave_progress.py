@@ -110,14 +110,14 @@ class WaveProgress(QWidget):
         p.setPen(QPen(tint(MUTED, 95), 3, Qt.SolidLine, Qt.RoundCap))
         p.drawLine(QPointF(6+stop, y), QPointF(6+width, y))
         if stop > 0:
-            path = QPainterPath(QPointF(6, y))
-            phase = time.monotonic()*3
-            for x in range(2, math.ceil(stop), 2):
-                amp = min(3.5, x/2, (stop-x)/2) if self.playing and not getattr(self, 'reduced', False) else 0
-                path.lineTo(6+x, y+amp*math.sin(x*.28-phase))
-            path.lineTo(6+stop, y)
-            p.setPen(QPen(CYAN, 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            p.drawPath(path)
+            from frontend.media_styles import line
+            style = self.settings.get("island.media_progress_style") if getattr(self,"settings",None) else "Wave Bar"
+            if style == "Wave Bar" and (not self.playing or getattr(self,"reduced",False)):
+                style = "Minimal Line"
+            p.save()
+            p.translate(6,y)
+            line(p,style,stop,time.monotonic()*3)
+            p.restore()
         if self.isEnabled():
             p.setPen(Qt.NoPen)
             for radius, alpha in ((6, 55), (4, 255)):

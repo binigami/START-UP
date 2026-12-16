@@ -13,12 +13,18 @@ def _set_shell_mode(mode):
     from backend.core.event_bus import ContextBus
     from backend.core.settings_store import SettingsStore
     probe = SettingsStore(ContextBus(), path=Path("data/app.db"))
-    try: previous = probe.get("shell.mode"); probe.set("shell.mode", mode)
+    try:
+        previous = {key:probe.get(key) for key in ("shell.mode","dock.enabled","island.enabled")}
+        for key, value in (mode if isinstance(mode,dict) else {"shell.mode":mode}).items():
+            probe.set(key,value)
     finally: probe.close()
     return previous
 
 
-class FrontendChecks(unittest.TestCase):
+from tests.frontend.layout_checks import LayoutChecks
+
+
+class FrontendChecks(LayoutChecks, unittest.TestCase):
     def test_settings_window(self):
         from tests.frontend.settings_checks import verify
         verify(self)
@@ -124,10 +130,12 @@ class FrontendChecks(unittest.TestCase):
                     mime.setUrls([QUrl.fromLocalFile(str(src))])
                     enter = QDragEnterEvent(QPointF(95, 2), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
                     ui.app.sendEvent(w, enter)
-                    self.assertTrue(ui.orb.wheel.isVisible() and ui.orb.wheel.monitor.isActive())
-                    self.assertNotIn("PNG", ui.orb.wheel.labels)
-                    self.assertEqual(w.machine.active[0], "rest")
-                    pos = w.rect().center()
+                    self.assertFalse(ui.orb.wheel.isVisible() or ui.orb.wheel.monitor.isActive())
+                    self.assertNotIn("PNG", w.destinations)
+                    self.assertEqual(w.machine.active[0], "drop_action")
+                    ui.app.processEvents()
+                    button = w.destinations["Shelf"]
+                    pos = button.mapTo(w,button.rect().center())
                     held = STAGING_DIR / "shelf" / src.name
                     try:
                         drop = QDropEvent(QPointF(pos), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
@@ -143,10 +151,15 @@ class FrontendChecks(unittest.TestCase):
                         self.assertEqual(src.read_bytes(), held.read_bytes())
                         self.assertIn("ICO", w.formats_for_file(Path(held)))
                         w.compress_btn.click()
-                        w.c_slider.setValue(10)
-                        self.assertEqual(w.value, 10)
+                        for _ in range(150):
+                            if w.c_now.isEnabled():
+                                break
+                            QTest.qWait(30)
+                        self.assertTrue(w.c_now.isEnabled())
+                        w.c_slider.setValue(0)
+                        self.assertGreaterEqual(w.target_bytes(),w.safe_floor)
                         w.c_preset_group.buttons()[0].click()
-                        self.assertEqual(w.target_bytes(), 500000)
+                        self.assertEqual(w.target_bytes(), min(500000,w.size))
                         import ctypes
                         from backend.core.paths import COMPRESSED_DIR
                         result = ensure_safe_write_path(COMPRESSED_DIR / (held.stem + "-compressed.png"))
@@ -308,41 +321,6 @@ class FrontendChecks(unittest.TestCase):
                 break
         w.resize(w.width(), w.height())
         QTest.qWait(30)
-
-    def _assert_clean(self, w, required):
-        from PySide6.QtCore import QRect
-        from PySide6.QtWidgets import QWidget
-        widgets = [wd for wd in w.findChildren(QWidget) if wd.isVisible() and wd is not w]
-        texts = [wd.text() or wd.accessibleName() for wd in widgets if hasattr(wd, "text")]
-        for need in required:
-            self.assertTrue(any(need in t for t in texts),
-                            f"missing visible control {need!r}; have {texts}")
-        win = QRect(0, 0, w.width(), w.height())
-
-        def window_rect(wd):
-            geo = wd.geometry()
-            point = geo.topLeft()
-            parent = wd.parentWidget()
-            while parent is not None and parent is not w:
-                point += parent.geometry().topLeft()
-                parent = parent.parentWidget()
-            return QRect(point, geo.size())
-
-        for wd in widgets:
-            rect = window_rect(wd)
-            if any(root is wd or root.isAncestorOf(wd) for root in (getattr(w,"strip",None), getattr(w,"merge_grid_widget",None)) if root is not None):
-                continue
-            self.assertTrue(win.contains(rect),
-                            f"{wd.__class__.__name__}({getattr(wd, 'text', lambda: '')()!r}) clipped: {rect} outside {win}")
-        siblings = {}
-        for wd in widgets:
-            siblings.setdefault(id(wd.parentWidget()), []).append(wd)
-        for group in siblings.values():
-            for i, a in enumerate(group):
-                for b in group[i + 1:]:
-                    self.assertTrue(a.geometry().intersected(b.geometry()).isEmpty(),
-                                    f"overlap {a.geometry()} vs {b.geometry()}")
-
 
 if __name__ == "__main__":
     unittest.main()

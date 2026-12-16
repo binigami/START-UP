@@ -65,3 +65,29 @@ def main():
         generate()
     else:
         verify(Path(sys.argv[1]), int(sys.argv[2]))
+
+
+def audit_structure(folder: Path) -> None:
+    """Exercise the real slide fallback and independently inspect PDF contents."""
+    from pptx import Presentation
+    from pptx.util import Inches
+    from backend.workers.office_export import export
+    from backend.workers.doc_optimizer import compress_pdf, estimate_safe_compression_range
+    deck = Presentation()
+    data = BytesIO()
+    Image.frombytes("RGB",(2100,1200),Random(54).randbytes(7560000)).save(data,"JPEG",quality=92)
+    for _ in range(3):
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        slide.shapes.add_textbox(0,0,Inches(8),Inches(1)).text = "Selectable sample"
+        slide.shapes.add_picture(BytesIO(data.getvalue()),0,Inches(1),width=Inches(8))
+    source = safe(folder/"slides.pptx")
+    dest = safe(folder/"slides.pdf")
+    deck.save(str(source))
+    export(source,dest)
+    assert 0 < dest.stat().st_size < 3*source.stat().st_size
+    limits = estimate_safe_compression_range(str(dest))
+    assert 0 < limits["safe_min_mb"] <= limits["recommended_mb"] <= limits["original_mb"]
+    with fitz.open(stream=compress_pdf(dest,1000),filetype="pdf") as pdf:
+        assert len(pdf)==3
+        assert all("Selectable sample" in p.get_text() and p.get_images() for p in pdf)
+    print(source.stat().st_size,dest.stat().st_size,limits)

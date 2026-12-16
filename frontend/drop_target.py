@@ -39,11 +39,12 @@ class DropTarget:
             event.ignore()
             return
         if mime.hasUrls() and hasattr(self,"orb"):
-            from frontend.dock_wheel import local_files
+            from frontend.drop_actions import local_files
             paths = local_files(event)
             if paths:
                 self.hover_timer.stop()
-                self.orb.wheel.popup(paths,self)
+                self.machine.drag(True)
+                self.show_destinations(paths)
                 self.dragMoveEvent(event)
                 return
         if mime.hasText() or mime.hasUrls():
@@ -52,16 +53,24 @@ class DropTarget:
 
     def dragMoveEvent(self, event):
         self.highlight_at(event.position().toPoint())
+        self.destination(event.position().toPoint())
         event.setDropAction(Qt.CopyAction)
         event.accept()
 
     def dragLeaveEvent(self, event):
-        self.orb.wheel.left_source()
+        self.clear_destinations()
         self.machine.drag(False)
         event.accept()
 
     def dropEvent(self, event):
-        self.orb.wheel.hide()
+        label = self.destination(event.position().toPoint())
+        self.clear_destinations()
+        if label and label != "Shelf":
+            self.machine.drag(False)
+            self.orb.route(label, self.drag_paths)
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+            return
         mime = event.mimeData()
         action = "hold"
         urls = mime.urls()
@@ -99,3 +108,40 @@ class DropTarget:
             self.start_preview(name)
         else:
             self.machine.offer(SurfaceCard("Drop failed", name, priority=7, status="failed"))
+
+
+    def show_destinations(self, paths):
+        from PySide6.QtWidgets import QFrame, QGridLayout
+        from backend.core.file_conversion_rules import shell_actions
+        from frontend.shelf_widgets import _btn
+        self.clear_destinations()
+        self.drag_paths = paths
+        self.tray = QFrame(self)
+        self.tray.setStyleSheet("QFrame{background:#111319;border-radius:16px}")
+        self.tray.setAttribute(Qt.WA_TransparentForMouseEvents)
+        layout = QGridLayout(self.tray)
+        self.destinations = {}
+        for i, label in enumerate(shell_actions(paths)):
+            button = _btn(label)
+            button.setCheckable(True)
+            self.destinations[label] = button
+            layout.addWidget(button, i//4, i%4)
+        self.tray.setGeometry(self.rect().adjusted(8,8,-8,-8))
+        self.tray.show()
+        self.tray.raise_()
+
+    def destination(self, point):
+        selected = None
+        for label, button in getattr(self,"destinations",{}).items():
+            hit = button.rect().contains(button.mapFrom(self, point))
+            button.setChecked(hit)
+            if hit:
+                selected = label
+        return selected
+
+    def clear_destinations(self):
+        if getattr(self,"tray",None):
+            self.tray.hide()
+            self.tray.deleteLater()
+            self.tray = None
+            self.destinations = {}

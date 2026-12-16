@@ -146,6 +146,8 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
 
     def transition(self, state, card):
         self.hover_timer.stop()
+        # A leave deadline belongs only to the view that scheduled it.
+        self.auto_close_timer.stop()
         self.tools.hide()
         if self.media_panel:
             self.media_panel.hide()
@@ -163,6 +165,8 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
                 self.load_studio(card)
             self._sync_mode(card)
         else:
+            if self._overflow_open:
+                self.toggle_overflow()
             self._hide_studio(card)
         self.runtime.sync_slider(card)
         self.highlight = -1
@@ -238,6 +242,8 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
         p.setClipPath(self.path)
         p.setOpacity(self._ink)
         if self.sensor:
+            from PySide6.QtGui import QColor
+            p.fillRect(self.rect(), QColor("#38bdf8"))
             p.end()
             return
         if self.machine.active[0] in ("expanded", "drop_action"):
@@ -297,8 +303,11 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
         super().leaveEvent(event)
 
     def check_auto_close(self):
+        from PySide6.QtWidgets import QLineEdit, QTextEdit, QPlainTextEdit
+        if self.machine.dragging or isinstance(self.focusWidget(), (QLineEdit, QTextEdit, QPlainTextEdit)) and self.isActiveWindow():
+            return
         if self.machine.active[0] in ("expanded", "drop_action"):
-            self.machine.set("rest")
+            self.rest()
 
     def mouseReleaseEvent(self, event):
         if self.end_drag():
@@ -329,18 +338,3 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
                     self.bus.publish(action.topic, action.payload or card)
         else:
             self.rest()
-
-    def rest(self):
-        self.machine.navigate("rest")
-
-    def drawer(self):
-        self.last_tab = "Shelf"
-        self.machine.navigate("expanded")
-
-    def toggle(self):
-        self.hidden_by_user = not self.hidden_by_user
-        self.check_visibility()
-
-    def reveal(self):
-        self.hidden_by_user = False
-        self.check_visibility()

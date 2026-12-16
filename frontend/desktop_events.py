@@ -17,18 +17,31 @@ class DesktopEvents(QObject):
         super().__init__(window)
         self.window = window
         self.flush = QTimer(self, singleShot=True, interval=60)
-        self.flush.timeout.connect(window.check_visibility)
+        self.flush.timeout.connect(self.foreground_changed)
+        self.location_hook = self.thread_id = None
         self.changed.connect(self.flush.start, Qt.QueuedConnection)
         self.callback = HookProc(self.notify)
         self.hooks = [user.SetWinEventHook(event, event, None, self.callback, 0, 0, 2)
-                      for event in (3, 0x800B, 0x17)]
+                      for event in (3, 0x17)]
         self.minute = QTimer(self, singleShot=True)
         self.minute.setTimerType(Qt.PreciseTimer)
         self.minute.timeout.connect(self.tick)
         self.tick()
 
-    def tick(self):
+    def foreground_changed(self):
+        # A system-wide location hook also wakes Python for every caret change.
+        hwnd = user.GetForegroundWindow()
+        thread = user.GetWindowThreadProcessId(wt.HWND(hwnd), None) if hwnd else 0
+        if thread != self.thread_id:
+            if self.location_hook:
+                user.UnhookWinEvent(wt.HANDLE(self.location_hook))
+            self.thread_id = thread
+            self.location_hook = thread and user.SetWinEventHook(
+                0x800B,0x800B,None,self.callback,0,thread,2)
         self.window.check_visibility()
+
+    def tick(self):
+        self.foreground_changed()
         self.minute.stop()
         if self.window.orb_rest():
             return
@@ -41,7 +54,7 @@ class DesktopEvents(QObject):
     def stop(self):
         self.minute.stop()
         self.flush.stop()
-        for hook in self.hooks:
+        for hook in [*self.hooks,self.location_hook]:
             if hook:
                 user.UnhookWinEvent(wt.HANDLE(hook))
         self.hooks.clear()

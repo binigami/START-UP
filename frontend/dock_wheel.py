@@ -1,32 +1,18 @@
-"""Shared radial surface for Dock tools and transient file drops on either shell."""
+"""Radial input and drag lifecycle for Dock only."""
 from math import atan2, degrees, cos, sin, radians
 from pathlib import Path
 import ctypes
 from PySide6.QtCore import Qt, QPoint, QTimer, Signal, QVariantAnimation, QPropertyAnimation, QEasingCurve, Property
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QWidget, QApplication
-from backend.core.file_conversion_rules import get_valid_wheel_actions
+from backend.core.file_conversion_rules import shell_actions
 from frontend.dock_radial_views import RadialViews, LISTS
 from frontend.dock_popups import QuickNote, AddSnippet
 from frontend.dock_painter import render, polar
 from frontend.pinboard_drag import make_drag
 
 
-def jobs(label, paths, budget):
-    if label=="Merge PDF":
-        yield "file.merge_pdf", dict(input_paths=paths)
-    elif label=="Add to Shelf":
-        yield "shelf.hold", dict(paths=paths)
-    else:
-        for path in paths:
-            if label=="Compress":
-                yield "file.compress", dict(input_path=path,target_bytes=budget)
-            else:
-                yield "file.convert", dict(input_path=path,target_format=label.lower())
-
-
-def local_files(event):
-    return tuple(str(Path(u.toLocalFile())) for u in event.mimeData().urls() if u.isLocalFile())
+from frontend.drop_actions import jobs, local_files
 
 
 class DockWheel(RadialViews,QWidget):
@@ -91,7 +77,7 @@ class DockWheel(RadialViews,QWidget):
     revealScale = Property(float, lambda self: self._reveal_scale, set_reveal_scale)
 
     def inner(self):
-        return 41+int(self.orb.store.get("dock.hub_gap_px",14))
+        return 41+getattr(self, "_gap", self.orb.store.get("dock.hub_gap_px",14))
 
     def resize_wheel(self):
         n = self.orb.store.get("dock.wheel_size")
@@ -128,6 +114,8 @@ class DockWheel(RadialViews,QWidget):
             self.reveal_anim.start()
 
     def _start_inactivity_timer(self):
+        if self.monitor.isActive():
+            return
         enabled = self.orb.store.get("dock.auto_close_enabled", True)
         if enabled:
             sec = self.orb.store.get("dock.auto_close_sec", 2.5)
@@ -154,8 +142,9 @@ class DockWheel(RadialViews,QWidget):
             return
         self.view = "Files"
         self.paths = paths
-        self.labels = get_valid_wheel_actions(paths)
+        self.labels = shell_actions(paths)
         self.from_shelf = from_shelf
+        self.inactivity_timer.stop()
         if not from_shelf:
             self.monitor.start()
         self.present(anchor or self.orb)
@@ -169,7 +158,7 @@ class DockWheel(RadialViews,QWidget):
         return ((pos.x()-self.width()/2)**2+(pos.y()-self.height()/2)**2)**.5*260/self.width()
 
     def hit(self,pos):
-        if not self.labels or not self.inner_px()<=self.radius(pos)<=129:
+        if not self.labels or not self.inner()<=self.radius(pos)<=129:
             return -1
         x,y = pos.x()-self.width()/2,pos.y()-self.height()/2
         step = 360/len(self.labels)
@@ -185,18 +174,13 @@ class DockWheel(RadialViews,QWidget):
         elif self.radius(pos)>self.inner() or self.view=="Main":
             self.hide()
         elif self.view=="Notes":
-            if pos.x()<=self.width()/2:
-                self.hide()
+            if pos.y()<self.height()/2:
+                super().hide()
                 if not self.orb.snippet:
                     self.orb.snippet = AddSnippet(self.bus)
                 self.orb.snippet.popup(self.orb)
             else:
-                self.hide()
                 self.open_view("Main")
-        elif self.view in LISTS and pos.y()<self.height()*.54:
-            self.cycle(1)
-        elif self.view in LISTS:
-            self.open_view("Main")
         elif self.view=="Files" and self.from_shelf:
             self.open_view("Shelf")
         else:
@@ -234,7 +218,7 @@ class DockWheel(RadialViews,QWidget):
     def mouseReleaseEvent(self,event):
         if self.pressed is not None:
             pos = event.position()
-            if self.view == "Media" and self.radius(pos) <= 41:
+            if self.view == "Media" and 35 <= self.radius(pos) <= 41:
                 duration = self.media.get("duration", 0)
                 if duration:
                     angle = degrees(atan2(pos.y()-self.height()/2, pos.x()-self.width()/2))
@@ -254,7 +238,7 @@ class DockWheel(RadialViews,QWidget):
 
     def keyPressEvent(self,event):
         if event.key()==Qt.Key_Escape:
-            self.hide()
+            super().hide()
 
     def dismiss(self):
         if self._closing or not self.isVisible():
@@ -286,6 +270,8 @@ class DockWheel(RadialViews,QWidget):
         self._reveal_scale = 1.0
 
     def hide(self):
+        if self.monitor.isActive():
+            return super().hide()
         if self.isVisible() and not self._closing:
             self.dismiss()
         else:
@@ -299,20 +285,30 @@ class DockWheel(RadialViews,QWidget):
         self.pop.stop()
         self._set_pop(0.0)
         self.pressed = None
-        self.tick.stop()
+        self.inactivity_timer.stop()
+        self.reveal.stop()
+        self.reveal_anim.stop()
+        self._closing = False
         self.monitor.stop()
         self.release_view()
         super().hideEvent(event)
 
+    @property
+    def _drag_drop_active(self) -> bool:
+        return self.monitor.isActive()
+
     def check_drag(self):
-        pos = self.mapFromGlobal(QCursor.pos())
-        down = QApplication.mouseButtons()!=Qt.NoButton or ctypes.windll.user32.GetAsyncKeyState(1)&0x8000
-        if not down or self.radius(pos)>130 or ctypes.windll.user32.GetAsyncKeyState(27)&0x8000:
-            self.hide()
+        down = ctypes.windll.user32.GetAsyncKeyState(1)&0x8000
+        if not down or ctypes.windll.user32.GetAsyncKeyState(27)&0x8000:
+            super().hide()
 
     def left_source(self):
-        if self.monitor.isActive() and self.radius(self.mapFromGlobal(QCursor.pos()))>130:
-            self.hide()
+        # Native OLE leaves the orb as soon as the wheel takes ownership.
+        self._set_hot(-1)
+
+    def set_hub_gap(self, pixels: int):
+        self._gap = pixels
+        self.update()
 
     def dragEnterEvent(self,event):
         paths = local_files(event)
@@ -328,7 +324,6 @@ class DockWheel(RadialViews,QWidget):
         event.accept()
 
     def dragLeaveEvent(self,event):
-        self.hide()
         event.accept()
 
     def dropEvent(self,event):
@@ -343,4 +338,3 @@ class DockWheel(RadialViews,QWidget):
 
     def paintEvent(self,event):
         render(self)
-

@@ -5,7 +5,14 @@ from frontend.themes import font
 from frontend.shelf_widgets import _btn
 
 
-class FullNoteViewer(QWidget):
+class SnippetPopup(QWidget):
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if getattr(self, "orb", None) and self.orb.isVisible():
+            self.orb.wheel.open_view("Notes")
+
+
+class FullNoteViewer(SnippetPopup):
     def __init__(self, bus):
         super().__init__(None, Qt.Popup | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.bus = bus
@@ -27,6 +34,9 @@ class FullNoteViewer(QWidget):
         h.addWidget(copy)
         h.addWidget(save)
         h.addWidget(delete)
+        cancel = _btn("Cancel",symbol="close",compact=True)
+        cancel.clicked.connect(self.hide)
+        h.addWidget(cancel)
         layout.addLayout(h)
 
     def set_item(self, item):
@@ -49,6 +59,7 @@ class FullNoteViewer(QWidget):
         self.hide()
 
     def popup(self, orb):
+        self.orb = orb
         self.move(orb.mapToGlobal(QPoint(orb.width() + 8, 0)))
         self.show()
         self.activateWindow()
@@ -104,6 +115,7 @@ class CustomFocus(QWidget):
             super().keyPressEvent(event)
 
     def popup(self, orb):
+        self.orb = orb
         self.move(orb.mapToGlobal(QPoint(orb.width() + 8, 0)))
         self.show()
         self.activateWindow()
@@ -135,6 +147,7 @@ class QuickNote(QWidget):
         self.bus.publish("scratchpad.command", ("save_note", self.editor.toPlainText()))
 
     def popup(self, orb):
+        self.orb = orb
         from frontend.dock_orb import bounded
         area = (QApplication.screenAt(orb.geometry().center()) or QApplication.primaryScreen()).availableGeometry()
         pos = orb.pos() + QPoint(orb.width() + 8, 0)
@@ -149,9 +162,9 @@ class QuickNote(QWidget):
         self.editor.setFocus()
 
 
-class AddSnippet(QWidget):
+class AddSnippet(SnippetPopup):
     def __init__(self, bus):
-        super().__init__(None, Qt.Popup | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.bus = bus
         self.setFixedSize(292, 210)
         self.setStyleSheet("background:#10151E;color:#E2E8F0;border-radius:12px")
@@ -188,6 +201,7 @@ class AddSnippet(QWidget):
         self.hide()
 
     def popup(self, orb):
+        self.orb = orb
         from frontend.dock_orb import bounded
         area = (QApplication.screenAt(orb.geometry().center()) or QApplication.primaryScreen()).availableGeometry()
         pos = orb.pos() + QPoint(orb.width() + 8, 0)

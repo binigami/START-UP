@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tests.backend.private_clipboard import private_clipboard
 from backend.core import clipboard
 from backend.core.database import Database
 from backend.core.paths import STAGING_DIR, ensure_safe_write_path
@@ -31,6 +32,7 @@ class NoteTests(unittest.TestCase):
                 self.assertEqual(pad.list_snippets(), [(key, "Emoji", text)])
                 pad.on_unload()
 
+    @private_clipboard
     def test_store(self):
         text = "السلام \U0001f319\nnext line"
         with tempfile.TemporaryDirectory(dir=ensure_safe_write_path(STAGING_DIR)) as root:

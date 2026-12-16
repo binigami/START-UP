@@ -24,6 +24,8 @@ def outline(bounds, notch):
 
 class IslandPreferences:
     def apply_preferences(self, change=None):
+        if change and change["key"] == "island.pinned_tools":
+            self.sync_pinned(change["value"])
         if change and change["key"] == "tools.shelf_preset_kb":
             if self.shelf_view == "compress":
                 self._set_preset(change["value"])
@@ -39,6 +41,11 @@ class IslandPreferences:
         self.notch = get("appearance.shape") == "Notch"
         self.draggable = not self.notch and get("island.position")=="Custom"
         self.offset = 0 if self.notch else get("appearance.distance_from_top")
+        if change and change["key"] in ("island.auto_close_enabled", "island.auto_close_sec"):
+            if self.auto_close_timer.isActive():
+                self.auto_close_timer.stop()
+                if get("island.auto_close_enabled"):
+                    self.auto_close_timer.start(round(get("island.auto_close_sec")*1000))
         self.text_scale, self.high_contrast, self.reduced = preferences(self.settings)
         self.machine.notice_factor = 2 if get("a11y.keep_notices_longer") else 1
         duration = {"Relaxed":340, "Normal":220, "Quick":145}[get("island.animation_speed")]
@@ -53,6 +60,8 @@ class IslandPreferences:
             self.screens.refresh()
         self.update_strip()
         self.reposition()
+        if self.media_panel:
+            self.media_panel.wave.update()
         self.scale_controls()
         self.path = outline(self.rect(), self.notch)
         self.update()
@@ -98,11 +107,16 @@ class IslandPreferences:
             screen = self.screen_ref.geometry()
         width, height = [round(v*self.zoom(state)) for v in SIZES[state]]
         if state == "rest":
-            height = 2 if self.sensor else 26 if self.slim else height
+            if self.sensor:
+                width, height = 120, 4
+            elif self.slim:
+                height = 26
         side = self.settings.get("island.position")
         if state == "peek" and self.machine.active[1].status == "focus":
             side = "Center"
-        margin = self.settings.get("island.edge_margin")
+        margin = self.settings.get("island.edge_margin_px")
+        if self.notch or (self.sensor and state == "rest"):
+            side = "Center"
         if side=="Custom":
             if not self.notch:
                 from frontend.dock_orb import bounded
@@ -116,7 +130,7 @@ class IslandPreferences:
         x = {"Left":margin, "Center":(screen.width()-width)//2, "Right":screen.width()-width-margin}[side]
         # Keep the revealed sensor under the pointer until the hover timer fires.
         edge = self.settings.get("island.hidden_until_hover") and not self.tools.countdown
-        y = 0 if edge and state == "rest" else self.offset
+        y = 0 if edge and state == "rest" else self.offset + margin
         return QRect(screen.x()+x, screen.y()+y, width, height)
 
     def resizeEvent(self, event):
@@ -145,7 +159,7 @@ class IslandPreferences:
                 self.show_history()
 
     def orb_rest(self):
-        return self.settings.get("shell.mode")=="dock"
+        return not self.settings.get("island.enabled")
 
     def check_visibility(self):
         self.update_strip()
@@ -154,17 +168,16 @@ class IslandPreferences:
             self.clock = clock
             self.update()
         suppress = self.capture_active or self.hidden_by_user or self.is_fullscreen()
+        if hasattr(self, "orb"):
+            visible = self.settings.get("dock.enabled") and not suppress
+            self.orb.setVisible(visible)
+            if not visible:
+                self.orb.wheel.hide()
         if self.orb_rest():
-            self.hide()
-            if hasattr(self, "orb"):
-                self.orb.setVisible(not suppress)
-                if suppress:
-                    self.orb.wheel.hide()
             self.fade.stop()
+            self.hide()
             self.suppressed = True
             return
-        if hasattr(self,"orb") and self.orb.isVisible():
-            self.orb.hide()
         if suppress == self.suppressed:
             return
         self.suppressed = suppress
@@ -186,7 +199,11 @@ class IslandPreferences:
         if not hasattr(self,"_shell_menu"):
             self._shell_menu = QMenu(self)
             self._shell_menu.setStyleSheet(MENU)
-            self._shell_menu.addAction("Switch to Dock",lambda:self.settings.set("shell.mode","dock"))
+            self.switch_shape = self._shell_menu.addAction("Switch", self.change_shape)
+            self._shell_menu.addAction("Collapse into Dock", self.collapse_to_dock)
+            self._shell_menu.addAction("Settings", lambda: self.bus.publish("settings.open",None))
+            self._shell_menu.addAction("Hide Island/Notch", lambda: self.settings.set("island.enabled", False))
+        self.switch_shape.setText("Switch to Island" if self.notch else "Switch to Notch")
         return self._shell_menu
 
     def persist_position(self,pos):
@@ -226,3 +243,36 @@ class IslandPreferences:
             self.persist_position(self.pos())
             return True
         return False
+
+
+    def change_shape(self):
+        self.settings.set("island.position", "Center")
+        self.settings.set("appearance.distance_from_top", 0)
+        self.settings.set("island.edge_margin_px",0)
+        self.settings.set("appearance.shape", "Island" if self.notch else "Notch")
+        self.apply_preferences()
+
+    def collapse_to_dock(self):
+        point = self.pos()
+        if self.notch:
+            area = self.screen_ref.geometry()
+            point.setX(area.x() + (area.width()-self.orb.width())//2)
+            point.setY(area.y())
+        self.orb.place(point, True, snap=False)
+        self.settings.set("shell.mode", "dock")
+
+
+    def rest(self):
+        self.machine.navigate("rest")
+
+    def drawer(self):
+        self.last_tab = "Shelf"
+        self.machine.navigate("expanded")
+
+    def toggle(self):
+        self.hidden_by_user = not self.hidden_by_user
+        self.check_visibility()
+
+    def reveal(self):
+        self.hidden_by_user = False
+        self.check_visibility()

@@ -42,13 +42,26 @@ class Segments(QWidget):
         self.group = QButtonGroup(self)
         self.buttons = {}
         for option in options:
-            b = _btn({"dock":"Dock", "bar":"Notch / Island"}.get(option,str(option)))
+            b = _btn({"Island":"Floating Island", "Notch":"Top Notch"}.get(option,str(option)))
             b.setFocusPolicy(Qt.StrongFocus)
             b.setCheckable(True)
             self.group.addButton(b)
             b.clicked.connect(lambda _, v=option: commit(v))
             self.buttons[option] = b
             line.addWidget(b)
+
+
+class ToolCheck(QCheckBox):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.isChecked():
+            from PySide6.QtCore import QRect
+            from PySide6.QtGui import QPainter
+            from frontend.icons import paint
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.Antialiasing)
+            paint(painter,"check",QRect(1,(self.height()-14)//2,14,14),"#ffffff")
+            painter.end()
 
 
 class Checklist(QWidget):
@@ -58,17 +71,19 @@ class Checklist(QWidget):
         self.options = list(options)
         self.commit = commit
         self.buttons = {}
-        grid = QHBoxLayout(self)
+        from PySide6.QtWidgets import QGridLayout
+        grid = QGridLayout(self)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(8)
         for option in self.options:
-            box = QCheckBox(str(option))
+            box = ToolCheck(str(option))
+            box.setStyleSheet("QCheckBox::indicator{width:14px;height:14px;border:1px solid #65748b;border-radius:4px;}"
+                              "QCheckBox::indicator:checked{background:#2563eb;border-color:#38bdf8;}")
             box.setFont(font(12))
             box.setChecked(option in list(value or []))
             box.toggled.connect(self._commit)
             self.buttons[option] = box
-            grid.addWidget(box)
-        grid.addStretch()
+            grid.addWidget(box, *divmod(len(self.buttons)-1, 3))
 
     def _commit(self, _=False):
         self.commit(self.checked())
@@ -79,7 +94,8 @@ class Checklist(QWidget):
     def setChecked(self, value):
         value = list(value or [])
         for option, box in self.buttons.items():
-            box.setChecked(option in value)
+            with QSignalBlocker(box):
+                box.setChecked(option in value)
 
 
 class SettingRow(QFrame):

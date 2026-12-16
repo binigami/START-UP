@@ -16,6 +16,8 @@ def formats_for(path, multiple=False):
         return ["DOCX", "PPTX", "XLSX", "JPG", "PNG", "TXT"]
     if suffix in IMAGES:
         return ["JPG", "PNG", "WEBP", "PDF", "BMP", "ICO"] + (["Merge PDF"] if multiple else [])
+    if suffix in (".pptx", ".xlsx"):
+        return ["PDF"]
     if suffix == ".docx":
         return ["PDF"]
     if suffix in MEDIA:
@@ -59,11 +61,14 @@ class Studio(ShelfLayout):
         return formats_for(path)
 
     def target_bytes(self):
-        return PRESETS.get(self.preset, max(1, self.size * self.value // 100))
+        wanted = PRESETS.get(self.preset, max(1, self.size * self.value // 100))
+        return min(self.size,max(getattr(self,"safe_floor",1),wanted))
 
     def show_view(self, view):
         self.shelf_view = view
         if view == "compress":
+            from frontend.compression_bounds import inspect_bounds
+            inspect_bounds(self)
             self._set_preset(self.settings.get("tools.shelf_preset_kb") if self.settings else "2 MB")
         elif view == "convert":
             self._refresh_convert()
@@ -84,9 +89,13 @@ class Studio(ShelfLayout):
     def _refresh_compress(self):
         if not self.items or self.file is None:
             return
-        self.c_name.setText(self.c_name.fontMetrics().elidedText(self.file.name, Qt.ElideMiddle, 300))
+        if self.c_now.isEnabled() and hasattr(self,"safe_floor"):
+            self.c_name.setText(f"Safe range  {size_text(self.safe_floor)} – {size_text(self.size)}")
+        else:
+            self.c_name.setText("Estimating safe range…")
         self.c_sizes.setText(f"Before  {size_text(self.size)}  →  Target  {size_text(self.target_bytes())}")
         self.c_slider.blockSignals(True)
+        self.value = min(100,max(self.c_slider.minimum(),self.value))
         self.c_slider.setValue(self.value)
         self.c_slider.blockSignals(False)
         self.c_pct.setText(self.preset or f"{self.value}%")
@@ -113,7 +122,7 @@ class Studio(ShelfLayout):
     def _set_preset(self, name):
         self.preset = name
         if self.size:
-            self.value = min(95, max(10, round(self.target_bytes() * 100 / max(1, self.size))))
+            self.value = min(100, max(self.c_slider.minimum(),round(self.target_bytes()*100/self.size)))
         self._refresh_compress()
 
     def _on_slider(self, v):
@@ -221,7 +230,7 @@ class Studio(ShelfLayout):
         self.hint_label.setVisible(False)
         current = self.items[self.index]
         self.file = Path(current.text) if current.kind == "file" else None
-        self.compress_btn.setVisible(bool(self.file and self.file.suffix.lower() in IMAGES | {".pdf"}))
+        self.compress_btn.setVisible(bool(self.file and self.file.suffix.lower() in IMAGES | {".pdf",".pptx",".docx",".xlsx"}))
         self.convert_btn.setVisible(bool(self.file and formats_for(self.file)))
         if not self.file:
             self.title_label.setText(f"Shelf \u00b7 {len(self.items)}")

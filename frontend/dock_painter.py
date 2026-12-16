@@ -21,26 +21,6 @@ def polar(angle,n=1):
     return ((angle+90.0)%360.0)/360.0*n
 
 
-def wave(p,w,fraction):
-    """Wavy sine progress arc inside the hub, ending in a crisp white leading dot."""
-    steps = max(2,round(fraction*160))
-    pts = []
-    for i in range(steps+1):
-        f = fraction*i/steps
-        r = 37.0+2.4*sin(f*360.0*9.0)
-        a = radians(f*360.0-90.0)
-        pts.append(QPointF(r*cos(a),r*sin(a)))
-    path = QPainterPath()
-    path.moveTo(pts[0])
-    for q in pts[1:]:
-        path.lineTo(q)
-    p.setPen(QPen(QColor(SKY),2.4,Qt.SolidLine,Qt.RoundCap))
-    p.drawPath(path)
-    p.setBrush(QColor(255,255,255,235))
-    p.setPen(Qt.NoPen)
-    p.drawEllipse(pts[-1],2.7,2.7)
-
-
 def sector(p,w,i,label):
     step = 360/len(w.labels)
     active = w.hot==i
@@ -84,7 +64,8 @@ def sector(p,w,i,label):
         text(p,label,11,color=color)
     elif w.view=="Audio":
         symbol = "output" if getattr(w,"audio_page",0)==1 else ("speaker" if i>=len(w.rows) else "mixer")
-        paint(p,symbol,QRect(-9,-18,18,18),SKY if getattr(w,"audio_page",0)==1 else "#F8FAFC")
+        active = w.audio_page == 1 and i < len(w.rows) and w.rows[i].get("active")
+        paint(p,"check" if active else symbol,QRect(-9,-18,18,18),SKY if active else "#F8FAFC")
         text(p,label,11)
     else:
         text(p,label,0,10 if len(label)>8 else 11,76)
@@ -99,19 +80,13 @@ def hub(p,w):
         paint(p,"close",QRect(-12,-12,24,24))
         return
     if w.view=="Files":
-        paint(p,"file",QRect(-10,-24,20,20),SKY)
-        text(p,str(len(w.paths))+" file"+("s" if len(w.paths)!=1 else ""),7)
-        if not w.from_shelf:
-            return
+        text(p,"< Back" if w.from_shelf else "Cancel",0,14,76,SKY)
+        return
     elif w.view=="Notes":
-        paint(p,"note",QRect(-10,-24,20,20),SKY)
-        text(p,f"Page {w.page+1} / {w.pages}",7)
-        paint(p,"plus",QRect(-26,16,12,12),"#34D399")
-        paint(p,"chevron_left",QRect(14,16,12,12),SKY)
-        p.translate(-20,0)
-        text(p,"Add",30,9,36,"#34D399")
-        p.translate(40,0)
-        text(p,"Back",30,9,36,SKY)
+        text(p,"+ Add",-15,13,68,"#34D399")
+        p.setPen(QPen(QColor("#50627A"),1))
+        p.drawLine(-38,0,38,0)
+        text(p,"< Back",15,13,68,SKY)
         return
     elif w.view=="Audio":
         if getattr(w,"audio_page",0)==1:
@@ -125,7 +100,8 @@ def hub(p,w):
             p.setPen(QPen(QColor(SKY),3,Qt.SolidLine,Qt.RoundCap))
             p.drawArc(QRectF(-41,-41,82,82),90*16,-round(5760*w.progress()))
         else:
-            wave(p,w,w.progress())
+            from frontend.media_styles import arc
+            arc(p,w.orb.store.get("dock.media_progress_style"),w.progress())
         if w.view=="Focus":
             m,s = divmod(w.focus.get("remaining",0),60)
             text(p,w.focus.get("label","Focus"),-16,10,62,SKY)
@@ -144,7 +120,7 @@ def hub(p,w):
                 text(p, f"{fmt(elapsed)} / {fmt(duration)}", 13, 9, 72, "#94A3B8")
     paint(p,"chevron_left",QRect(-20,16,12,12),SKY)
     p.translate(5,0)
-    text(p,"Back",22,10,38,SKY)
+    text(p,"Back",24,12,42,SKY)
 
 
 def render(w):
@@ -154,6 +130,11 @@ def render(w):
     scale = w.width()/260*(getattr(w,"revealScale",1.0) or 1.0)
     p.translate(w.width()/2,w.height()/2)
     p.scale(scale,scale)
+    if w._drag_drop_active:
+        # Retain the native drop target across transparent wedge boundaries.
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0,0,0,1))
+        p.drawEllipse(QPoint(),128,128)
     p.save()
     if w.turn.state()==w.turn.State.Running:
         p.rotate(w.turn.currentValue() or 0.)

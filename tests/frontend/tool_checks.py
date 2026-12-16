@@ -22,7 +22,7 @@ def check_tools(test, w):
     QTest.qWait(80)
     test.assertFalse(focus.refresh.isActive())
     test.assertTrue(w.tools.countdown)
-    test._assert_clean(w, ("Focus", "Notes", "Media", "Clipboard"))
+    test._assert_clean(w, ("Focus", "Notes", "Media", "More"))
     press("Notes")
     page = w.tools.pages["notes"]
     test._assert_clean(w, ("Back", "Quick Note", "Copy Note", "Saved"))

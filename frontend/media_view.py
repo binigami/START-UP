@@ -113,6 +113,7 @@ class MediaView(QWidget):
         self.total = _lab("0:00", 11, True, MUTED)
         self.total.setAlignment(Qt.AlignVCenter | Qt.AlignRight)
         self.wave = WaveProgress()
+        self.wave.settings = getattr(window,"settings",None)
         self.wave.elapsed.connect(self.elapsed.setText)
         self.wave.seek.connect(lambda value: self.issue("seek", value))
         self.elapsed.setFixedWidth(54)
@@ -131,6 +132,9 @@ class MediaView(QWidget):
                 self.mixer_btn.setToolTip("Per-app volume mixer and output switcher")
                 self.mixer_btn.clicked.connect(self.open_mixer)
                 band.addWidget(self.mixer_btn)
+                self.output_btn = _btn("Output",symbol="output")
+                self.output_btn.clicked.connect(self.open_outputs)
+                band.addWidget(self.output_btn)
             else:
                 sun = _lab("", 11)
                 sun.setPixmap(pixmap(symbol, 18))
@@ -158,6 +162,11 @@ class MediaView(QWidget):
                 self.volume = slider
             else:
                 self.light = slider
+
+    def open_outputs(self):
+        from frontend.output_buttons import OutputButtons
+        self.output_panel = OutputButtons(self, self.bus)
+        self.output_panel.show()
 
     def open_mixer(self):
         from frontend.audio_mixer_popover import AudioMixerPopover

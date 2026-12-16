@@ -59,3 +59,22 @@ class BackendService:
 
     def __exit__(self, *exc):
         self.close()
+
+
+    @staticmethod
+    def _outputs(*args: str):
+        import json
+        import subprocess
+        import sys
+        try:
+            raw = subprocess.check_output([sys.executable, "-m", "backend.workers.audio_outputs", *args],
+                                          creationflags=subprocess.CREATE_NO_WINDOW, timeout=8)
+            return json.loads(raw)
+        except (ValueError, OSError, subprocess.SubprocessError):
+            return None
+
+    def list_audio_outputs(self) -> list[dict]:
+        return self._outputs() or []
+
+    def set_default_audio_output(self, device_id: str) -> bool:
+        return self._outputs(device_id) is True

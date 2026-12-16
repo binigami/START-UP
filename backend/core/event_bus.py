@@ -30,6 +30,10 @@ class ContextBus:
             except Exception:
                 logging.exception("Subscriber failed for %s", topic)
 
+    def has_subscribers(self, topic: str) -> bool:
+        with self._lock:
+            return bool(self._listeners.get(topic))
+
     def get_latest(self, topic):
         with self._lock:
             return self._latest.get(topic)
