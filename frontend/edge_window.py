@@ -74,6 +74,8 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
         self.screen_changed(QGuiApplication.primaryScreen())
         self.init_studio()
         self.init_merge()
+        from frontend.file_job_ui import FileJobUI
+        self.file_ui = FileJobUI(self)
         self.setFixedSize(*SIZES["rest"])
         self.reposition()
         self._hide_studio(None)
@@ -145,8 +147,10 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
             self.reposition()
 
     def transition(self, state, card):
+        if card and card.status=="processing" and self.file_ui.cancel.isVisible():
+            self.set_progress(float(card.progress or 0))
+            return
         self.hover_timer.stop()
-        # A leave deadline belongs only to the view that scheduled it.
         self.auto_close_timer.stop()
         self.tools.hide()
         if self.media_panel:
@@ -161,13 +165,14 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
         self.update_strip()
         self.setFixedSize(self.target(state).size())
         if state in ("expanded", "drop_action"):
-            if not card or card.status != "processing":
+            if not card or card.status not in ("processing","failed"):
                 self.load_studio(card)
             self._sync_mode(card)
         else:
             if self._overflow_open:
                 self.toggle_overflow()
             self._hide_studio(card)
+        self.file_ui.sync(card)
         self.runtime.sync_slider(card)
         self.highlight = -1
         self.demo = None
@@ -297,10 +302,14 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
         self.update_strip()
         self.highlight = -1
         self.update()
-        if self.machine.active[0] in ("expanded", "drop_action") and self.orb.store.get("island.auto_close_enabled", True):
-            sec = self.orb.store.get("island.auto_close_sec", 3.0)
-            self.auto_close_timer.start(int(sec * 1000))
+        self.schedule_collapse()
         super().leaveEvent(event)
+
+    def schedule_collapse(self):
+        if self.machine.job and self.machine.job.status in ("processing","failed"):
+            return
+        if self.machine.active[0]=="expanded" and self.settings.get("island.auto_close_enabled"):
+            self.auto_close_timer.start(round(self.settings.get("island.auto_close_sec")*1000))
 
     def check_auto_close(self):
         from PySide6.QtWidgets import QLineEdit, QTextEdit, QPlainTextEdit

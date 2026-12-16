@@ -91,3 +91,15 @@ def audit_structure(folder: Path) -> None:
         assert len(pdf)==3
         assert all("Selectable sample" in p.get_text() and p.get_images() for p in pdf)
     print(source.stat().st_size,dest.stat().st_size,limits)
+
+
+def progress_fixture(path: Path) -> None:
+    """Six separate raster objects plus selectable page identifiers."""
+    rng = Random(192)
+    with fitz.open() as pdf:
+        for number in range(6):
+            page = pdf.new_page()
+            page.insert_text((32,50),f"Notch sample {number}")
+            pix = fitz.Pixmap(fitz.csRGB,700,400,rng.randbytes(840000),False)
+            page.insert_image(fitz.Rect(30,80,340,260),pixmap=pix)
+        pdf.save(safe(path))

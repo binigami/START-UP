@@ -2,7 +2,7 @@
 import json
 import sys
 from math import ceil
-from PySide6.QtCore import QProcess
+from PySide6.QtCore import QProcess, QTimer
 
 
 def inspect_bounds(view) -> None:
@@ -15,8 +15,12 @@ def inspect_bounds(view) -> None:
     view.c_now.setEnabled(False)
     process = QProcess(view)
     view.inspection = process
+    timeout = QTimer(process,singleShot=True,interval=30000)
+    timeout.timeout.connect(process.kill)
+    timeout.start()
 
     def finish(*_):
+        timeout.stop()
         try:
             if process != view.inspection or path != view.file:
                 return

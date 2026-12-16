@@ -101,3 +101,12 @@ A quick reference for the START-UP project structure.
 - `tests/frontend/layout_checks.py` verifies sibling geometry.
 - `tests/frontend/test_all_settings_exhaustive.py` exercises preferences, reference edges, drag cancel and audio routing.
 - `tests/shell_footprint.py` samples a fresh process tree per shell mode.
+
+
+## File job progress and cancellation
+- `frontend/drop_target.py` routes releases over tray destinations. A plain drop holds files on Shelf. `frontend/shelf_tile.py` publishes explicit conversions and compression.
+- `backend/modules/file_transformer.py` owns the serial queue, file.cancel subscription, progress cards and completion events.
+- `backend/workers/worker_pool.py` supervises each child independently of stdout and cleans up its own pending output.
+- `backend/workers/pdf_image_worker.py` runs JSON jobs. `convert_worker.py` streams PDF exports and `doc_optimizer.py` reports page and image passes.
+- `frontend/file_job_ui.py` manages cancellation, the Dock popup and error expiry. `progress_card.py` paints the Notch job.
+- `tests/backend/test_pdf_5mb_progress.py` covers all PDF targets, deadlines and queue recovery. `tests/frontend/test_job_recovery.py` checks Notch drop routing, cancellation and failed job expiry.

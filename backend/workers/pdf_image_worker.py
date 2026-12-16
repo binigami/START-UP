@@ -105,76 +105,6 @@ def merge(paths, output):
         merged.save(output, garbage=4, deflate=True)
 
 
-def export_pdf(source, fmt, output):
-    with fitz.open(source) as doc:
-        if fmt in ("jpg", "png"):
-            # Preserve every page in reading order as one continuous image.
-            sizes = [page.rect for page in doc]
-            scale = min(2, 64000 / sum(r.height for r in sizes),
-                        (32000000 / (max(r.width for r in sizes) * sum(r.height for r in sizes))) ** .5)
-            matrix = fitz.Matrix(scale, scale)
-            boxes = [(r * matrix).irect for r in sizes]
-            canvas = Image.new("RGB", (max(b.width for b in boxes), sum(b.height for b in boxes)), "white")
-            top = 0
-            for page in doc:
-                pix = page.get_pixmap(matrix=matrix)
-                canvas.paste(Image.frombytes("RGB", (pix.width, pix.height), pix.samples), (0, top))
-                top += pix.height
-            canvas.save(output, FORMATS[fmt], quality=94)
-        elif fmt == "txt":
-            output.write_text("\n\f\n".join(page.get_text(sort=True) for page in doc), encoding="utf-8")
-        elif fmt == "docx":
-            from docx import Document
-            from docx.shared import Inches
-            result = Document()
-            for page in doc:
-                if page.number:
-                    result.add_page_break()
-                result.add_heading(f"Page {page.number+1}", level=1)
-                for block in page.get_text("dict", sort=True)["blocks"]:
-                    if block["type"] == 0:
-                        lines = ["".join(span["text"] for span in line["spans"]) for line in block["lines"]]
-                        result.add_paragraph("\n".join(lines))
-                    elif block["type"] == 1:
-                        image = Image.open(BytesIO(block["image"]))
-                        if image.format in ("JPEG", "PNG"):
-                            stream = BytesIO(block["image"])
-                        else:
-                            stream = BytesIO()
-                            image.convert("RGB").save(stream, "PNG")
-                        result.add_picture(stream, width=Inches(min(6, 8*image.width/image.height)))
-            result.save(output)
-        elif fmt == "pptx":
-            from pptx import Presentation
-            result = Presentation()
-            result.slide_width = 9144000
-            result.slide_height = int(result.slide_width * doc[0].rect.height / doc[0].rect.width)
-            for page in doc:
-                slide = result.slides.add_slide(result.slide_layouts[6])
-                pix = page.get_pixmap(dpi=180)
-                ratio = min(result.slide_width / pix.width, result.slide_height / pix.height)
-                w, h = int(pix.width*ratio), int(pix.height*ratio)
-                slide.shapes.add_picture(BytesIO(pix.tobytes("png")), (result.slide_width-w)//2,
-                                         (result.slide_height-h)//2, w, h)
-            result.save(output)
-        elif fmt == "xlsx":
-            from openpyxl import Workbook
-            result = Workbook()
-            result.remove(result.active)
-            for page in doc:
-                sheet = result.create_sheet(f"Page {page.number+1}")
-                tables = page.find_tables().tables
-                rows = [row for table in tables for row in table.extract()]
-                if not rows:
-                    rows = [[line] for line in page.get_text(sort=True).splitlines()]
-                for row in rows:
-                    sheet.append(row)
-                    for cell in sheet[sheet.max_row]:
-                        if cell.data_type == "f":
-                            cell.data_type = "s"
-            result.save(output)
-
-
 def execute(job):
     op = job.get("operation", job.get("op"))
     if op == "compress":
@@ -222,7 +152,8 @@ def execute(job):
             merge(paths, temp)
         elif op == "convert":
             if suffix == ".pdf":
-                export_pdf(source, fmt, temp)
+                from backend.workers.convert_worker import export_pdf
+                export_pdf(source, fmt, temp, progress)
             elif suffix in OFFICE and fmt=="pdf" and native_export(source,temp):
                 pass
             elif suffix in (".xlsx",".pptx") or (suffix==".docx" and fmt=="txt"):
@@ -248,13 +179,14 @@ def execute(job):
                         raise ValueError("Cannot read PDF")
                     for page in doc:
                         page.get_displaylist()
+                        progress(10+85*(page.number+1)/len(doc),"Checking PDF")
             else:
                 with Image.open(source) as image:
                     image.load()
             from shutil import copyfile
             copyfile(source, temp)
         elif suffix == ".pdf":
-            compressed = compress_pdf(source, target)
+            compressed = compress_pdf(source, target, progress)
             if len(compressed) > original:
                 raise ValueError("Cannot meet target size")
             else:

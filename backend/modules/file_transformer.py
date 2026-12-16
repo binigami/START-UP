@@ -1,14 +1,11 @@
 """Serialize file jobs in short-lived codec processes."""
-import json
-import os
 from pathlib import Path
 from queue import Queue
-import sys
 from threading import Thread
 
 from backend.core import clipboard
 from backend.core.models import CardAction, ContextItem, DropPayload, ModuleCapabilities, SurfaceCard
-from backend.core.paths import ROOT_DIR
+from backend.workers.worker_pool import FileJob
 from backend.modules.base import BaseModule
 
 MEDIA = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".mp3", ".wav"}
@@ -18,12 +15,15 @@ TOPICS = {"file.compress": "compress_target", "file.convert": "convert", "file.m
 
 class FileTransformer(BaseModule):
     def capabilities(self):
-        return ModuleCapabilities("file_transformer", (*TOPICS, "file.open_folder"), True, EXTENSIONS)
+        return ModuleCapabilities("file_transformer", (*TOPICS, "file.open_folder", "file.cancel"), True, EXTENSIONS)
 
     def on_load(self, bus, db, config):
         self.bus, self.db = bus, db
         self.settings = getattr(config, "settings", None)
         self.jobs = Queue()
+        self.active = None
+        self.closing = False
+        self.timeout_seconds = 120
         self.thread = Thread(target=self._work, name="File transformations", daemon=True)
         self.thread.start()
 
@@ -41,6 +41,11 @@ class FileTransformer(BaseModule):
         return True
 
     def on_event(self, topic, payload):
+        if topic == "file.cancel":
+            current = self.active
+            if current:
+                current.cancel()
+            return
         if isinstance(payload, DropPayload):
             if not payload.paths:
                 return
@@ -61,14 +66,20 @@ class FileTransformer(BaseModule):
 
     def _work(self):
         while (spec := self.jobs.get()) is not None:
+            self.active = FileJob(self.timeout_seconds)
+            if self.closing:
+                return
             try:
                 self.transform(spec)
             except Exception as exc:
-                self.bus.publish("shell.card", SurfaceCard("Transformation failed", str(exc), priority=7, status="failed"))
-                self.bus.publish("file.failed", str(exc))
+                reason = " ".join(str(exc).split())[:150] or "Could not read the document"
+                title = "Cancelled" if isinstance(exc,InterruptedError) else "Transformation failed"
+                self.bus.publish("shell.card", SurfaceCard(title,reason,priority=7,status="failed",ttl_ms=3000))
+                self.bus.publish("file.failed",reason)
+            finally:
+                self.active = None
 
     def transform(self, spec):
-        import subprocess
         paths = [Path(p) for p in spec["input_paths"]] if "input_paths" in spec else [Path(spec["input_path"])]
         size = sum(p.stat().st_size for p in paths)
         verb = {"compress_target": "Compressing", "merge_pdf": "Merging", "convert": "Converting"}[spec["operation"]]
@@ -76,36 +87,19 @@ class FileTransformer(BaseModule):
                                                    progress=0, priority=6, status="processing"))
         media = paths[0].suffix.lower() in MEDIA
         worker = "media_convert_worker" if media else "pdf_image_worker"
-        env = dict(os.environ, PIP_CACHE_DIR=r"D:\Caches\pip-cache",
-                   PYTHONPYCACHEPREFIX=r"D:\Caches\python\pycache", TEMP=r"D:\Caches\tmp",
-                   TMP=r"D:\Caches\tmp", PYTHONIOENCODING="utf-8")
-        with subprocess.Popen([sys.executable, "-m", "backend.workers." + worker],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                encoding="utf-8", cwd=ROOT_DIR, env=env,
-                                creationflags=subprocess.CREATE_NO_WINDOW) as proc:
-            proc.stdin.write(json.dumps(spec))
-            proc.stdin.close()
-            result = None
-            for line in proc.stdout:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    msg = json.loads(line)
-                except ValueError:
-                    continue
-                if msg.get("type") == "progress":
-                    pct = max(0, min(100, int(msg.get("percent", 0))))
-                    stage = msg.get("stage", verb)
-                    self.bus.publish("shell.card", SurfaceCard(paths[0].name, f"{stage} {size/1e6:.2f} MB... {pct}%",
-                                                               progress=pct, priority=6, status="processing"))
-                else:
-                    result = msg
-            proc.wait()
-        if result is None:
-            raise ValueError("Worker produced no result")
-        if proc.returncode or not result.get("ok"):
-            raise ValueError(result.get("error") or "Worker failed")
+
+        last = 0
+        def report(msg):
+            nonlocal last
+            pct = min(99,int(msg.get("percent",0)))
+            if pct <= last:
+                return
+            last = pct
+            stage = msg.get("stage") or verb
+            self.bus.publish("shell.card", SurfaceCard(paths[0].name,f"{stage} {size/1e6:.2f} MB... {pct}%",
+                                                       progress=pct,priority=6,status="processing"))
+
+        result = self.active.run(worker,spec,report)
         path = result["output_path"]
         auto = not self.settings or self.settings.get("tools.shelf_auto_copy")
         copied = auto and clipboard.copy_file(path)
@@ -129,5 +123,7 @@ class FileTransformer(BaseModule):
         self.bus.publish("file.transformed", item)
 
     def on_unload(self):
+        self.closing = True
+        self.on_event("file.cancel",None)
         self.jobs.put(None)
         self.thread.join()

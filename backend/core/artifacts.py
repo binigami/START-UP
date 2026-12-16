@@ -19,7 +19,10 @@ def new_artifact(root, directory, name):
     directory.mkdir(parents=True, exist_ok=True)
     if Path(name).name != name or ":" in name:
         raise ValueError("Expected a file name")
-    temp = inside(root, directory / (".pending-" + os.urandom(12).hex()))
+    token = os.environ.get("FIRST_STARTUP_JOB") or os.urandom(12).hex()
+    if not token.isalnum():
+        raise ValueError("Invalid job identifier")
+    temp = inside(root, directory / (".pending-" + token))
     with temp.open("xb"):
         pass
     published = []

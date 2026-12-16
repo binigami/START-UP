@@ -44,6 +44,8 @@ class ToolPages(QObject):
                 layout.addWidget(button)
 
     def offer(self, card):
+        if self.host.file_ui.receive(card):
+            return
         if self.host.orb_rest():
             from PySide6.QtWidgets import QToolTip
             orb = self.host.orb

@@ -20,7 +20,7 @@ def compact(data: bytes, quality: int, limit: int) -> bytes:
         return min((data, output.getvalue()), key=len)
 
 
-def optimized_pdf(path: Path, quality: int = 65) -> bytes:
+def optimized_pdf(path: Path, quality: int = 65, report=None) -> bytes:
     with fitz.open(path) as doc:
         # Use the largest placement of a shared XObject to protect its detail.
         placements = {}
@@ -33,7 +33,11 @@ def optimized_pdf(path: Path, quality: int = 65) -> bytes:
                 extent = max(rect.width, rect.height)
                 if ref not in placements or extent > placements[ref][0]:
                     placements[ref] = extent, page.number
-        for ref, (points, number) in placements.items():
+            if report:
+                report(.45*(page.number+1)/len(doc),f"Scanning page {page.number+1} of {len(doc)}")
+        for index, (ref, (points, number)) in enumerate(placements.items()):
+            if report:
+                report(.45+.5*index/len(placements),f"Image {index+1} of {len(placements)}")
             image = doc.extract_image(ref)
             if not image or image["smask"] or doc.xref_get_key(ref,"ImageMask")[1]=="true":
                 continue
@@ -53,12 +57,17 @@ def optimized_pdf(path: Path, quality: int = 65) -> bytes:
         return doc.tobytes(garbage=4, deflate=True, clean=True)
 
 
-def compress_pdf(path: Path, target: int) -> bytes:
+def compress_pdf(path: Path, target: int, progress=None) -> bytes:
     best = path.read_bytes()
-    for quality in (88, 76, 65):
-        best = min(best, optimized_pdf(path,quality), key=len)
+    for index, quality in enumerate((88,76,65)):
+        def report(fraction,stage):
+            if progress:
+                progress(10+28*(index+fraction),stage)
+        best = min(best, optimized_pdf(path,quality,report), key=len)
         if len(best) <= target:
             break
+    if progress:
+        progress(95,"Saving PDF")
     return best
 
 
