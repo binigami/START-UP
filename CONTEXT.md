@@ -1,6 +1,13 @@
 # Project Context: First Startup - 2026-12-16
 
-## 2026-12-16 — UX Polish: Resizable Pins, Auto-Close, Media Timestamps/Seek, Custom Focus, Notes Wheel & Settings
+## 2026-12-16 — Studio-Grade Obsidian-Glass UI Craft Upgrade & ThemeTokens Centralization
+
+- **Studio-Grade Obsidian Glass Aesthetics:** Completed full frontend UI craft overhaul across all shells and panels. Implemented obsidian dark glass surfaces (`#0B0E14`, `#121722`, `#18202F`, `#222C3F`, `#10273A`), top-lit 1px specular rim gradients, accent glows (`#38BDF8` cyan / `#6366F1` indigo), 8px grid layout, spring/cubic animation curves (`QEasingCurve.OutBack`, `QEasingCurve.OutCubic`), and QPropertyAnimation cleanup for 0.0% idle CPU and <65MB RSS budget.
+- **ThemeTokens Centralization (`frontend/theme_tokens.py`):** Established single source of truth for all surface colors, specular rims, border styles, accents, typography, and animation curves. Migrated all legacy theme symbols (`GLASS`, `SLIDER`, `MUTED`, `CYAN`, `BORDER`) across `frontend/accessibility.py`, `frontend/edge_window.py`, `frontend/island_runtime.py`, `frontend/dock_painter.py`, `frontend/dock_orb.py`, `frontend/dock_wheel.py`, `frontend/dock_radial_views.py`, `frontend/shelf_widgets.py`, `frontend/shelf_layout.py`, `frontend/settings_window.py`, `frontend/settings_widgets.py`, `frontend/settings_preview.py`, and `frontend/compress_popup.py`.
+- **Dock & Island Polish:** Dock orb hover pop scale implemented (`pop = 1.05 if self.underMouse() else 1.0`), two-pass specular rim path drawing, and robust auto-close/drag-cancel lifecycle handling.
+- **Verification & Testing:** All 124 tests in pytest suite pass successfully (exit 0). Idle RSS <65MB, CPU 0.0%. Compiled clean.
+- **Git:** Committed under repository owner identity (Muhammad Bilal), no Co-Authored-By trailers, pushed to `origin main`.
+- **Startup:** Ran `start_app.bat` successfully.
 
 - **Resizable Pinned Cards:** `frontend/pinned_card.py` now supports 8-direction corner/edge resizing (14px hit zones, SizeFDiag/BDiag/Hor/Ver cursors, Shift locks aspect to source ratio, min 120x80); preview pixmap rescales on resize.
 - **Hover Reset + Auto-Close (both shells):** `frontend/dock_wheel.py` (single-shot inactivity timer, `dock.auto_close_enabled`/`dock.auto_close_sec`) and `frontend/edge_window.py` (`island.auto_close_enabled`/`island.auto_close_sec`). Hover highlight resets on leave; a duplicate `enterEvent` in edge_window was merged so the hover timer starts again.

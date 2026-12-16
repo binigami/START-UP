@@ -4,47 +4,48 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLineEdit,
                                QScrollArea, QPushButton, QFrame, QMessageBox)
 from frontend.shelf_widgets import _lab, _btn
+from frontend.themes import font
 from frontend.settings_widgets import SettingRow
 from frontend.settings_preview import IslandPreview
 from frontend.theme_tokens import ThemeTokens as T
 
 _STYLE_TMPL = """
-QWidget#preferences {{background:{base.name()};}}
-QFrame#rail {{background:{rail.name()};border-right:1px solid {rim.name()}}}
-QFrame#row {{background:{row.name()};border:1px solid {row_rim.name()};border-radius:14px}}
-QLineEdit,QComboBox {{color:{text.name()};background:{input_bg.name()};border:1px solid {border.name()};
+QWidget#preferences {{background:{base};}}
+QFrame#rail {{background:{rail};border-right:1px solid {rim}}}
+QFrame#row {{background:{row};border:1px solid {row_rim};border-radius:14px}}
+QLineEdit,QComboBox {{color:{text};background:{input_bg};border:1px solid {border};
                     border-radius:12px;padding:0 10px;selection-background-color:#176088}}
-QLineEdit:focus,QComboBox:focus {{border-color:{cyan.name()}}}
-QComboBox QAbstractItemView {{color:white;background:{input_bg.name()};selection-background-color:#144861}}
+QLineEdit:focus,QComboBox:focus {{border-color:{cyan}}}
+QComboBox QAbstractItemView {{color:white;background:{input_bg};selection-background-color:#144861}}
 QPushButton#nav {{text-align:left;padding-left:14px;border:0;
-                  color:{muted.name()};border-radius:12px;background:transparent}}
-QPushButton#nav:hover {{background:{hover.name()};color:{text.name()}}}
-QPushButton#nav:checked {{color:{cyan.name()};background:{active.name()};border-left:3px solid {cyan.name()}}}
+                  color:{muted};border-radius:12px;background:transparent}}
+QPushButton#nav:hover {{background:{hover};color:{text}}}
+QPushButton#nav:checked {{color:{cyan};background:{active};border-left:3px solid {cyan}}}
 QScrollArea {{border:none;background:transparent}}
 QScrollBar:vertical {{width:7px;background:transparent}}
-QScrollBar::handle:vertical {{background:{bar_handle.name()};border-radius:3px;min-height:24px}}
+QScrollBar::handle:vertical {{background:{bar_handle};border-radius:3px;min-height:24px}}
 QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {{height:0}}
 """
 
 def _style(contrast=False):
-    base = T.SURFACE_BASE
-    rail = T.SURFACE_GLASS
-    rim = T.RIM_BOTTOM
-    row = T.SURFACE_ELEVATED
-    row_rim = T.BORDER_SUBTLE
-    text = T.TEXT_PRIMARY
-    input_bg = T.SURFACE_BASE
-    border = T.BORDER_SUBTLE
-    cyan = T.ACCENT_CYAN
-    muted = T.TEXT_MUTED
-    hover = T.SURFACE_HOVER
-    active = T.SURFACE_ACTIVE
-    bar_handle = T.BORDER_ACTIVE
+    base = T.SURFACE_BASE.name()
+    rail = T.SURFACE_GLASS.name()
+    rim = T.RIM_BOTTOM.name()
+    row = T.SURFACE_ELEVATED.name()
+    row_rim = T.BORDER_SUBTLE.name()
+    text = T.TEXT_PRIMARY.name()
+    input_bg = T.SURFACE_BASE.name()
+    border = T.BORDER_SUBTLE.name()
+    cyan = T.ACCENT_CYAN.name()
+    muted = T.TEXT_MUTED.name()
+    hover = T.SURFACE_HOVER.name()
+    active = T.SURFACE_ACTIVE.name()
+    bar_handle = T.BORDER_ACTIVE.name()
     if contrast:
-        rim = T.BORDER_ACTIVE
-        muted = T.TEXT_PRIMARY
-        hover = T.SURFACE_ACTIVE
-        active = T.SURFACE_HOVER
+        rim = T.BORDER_ACTIVE.name()
+        muted = T.TEXT_PRIMARY.name()
+        hover = T.SURFACE_ACTIVE.name()
+        active = T.SURFACE_HOVER.name()
     return _STYLE_TMPL.format(base=base, rail=rail, rim=rim, row=row,
                               row_rim=row_rim, text=text, input_bg=input_bg,
                               border=border, cyan=cyan, muted=muted,
@@ -197,8 +198,7 @@ class SettingsWindow(QWidget):
         from backend.core.win_accessibility import preferences
         scale, contrast, _ = preferences(self.store)
         self.rows["appearance.distance_from_top"].widget.setEnabled(self.store.get("appearance.shape") == "Island")
-        self.setStyleSheet(STYLE.replace("#252F3B", "#BFD7EA").replace("#B7C7DB", "#FFFFFF")
-                           if contrast else STYLE)
+        self.setStyleSheet(_style(contrast))
         typography(self, scale, contrast)
         self.preview.update()
 

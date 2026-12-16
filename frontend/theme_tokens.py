@@ -52,3 +52,7 @@ class ThemeTokens:
         grad.setColorAt(0.0, QColor(255, 255, 255, 60))
         grad.setColorAt(1.0, QColor(255, 255, 255, 10))
         return grad
+
+    @staticmethod
+    def to_hex(color):
+        return color.name()

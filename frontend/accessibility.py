@@ -30,7 +30,7 @@ def typography(root, text, contrast, zoom=1.0):
         if isinstance(widget, (QLabel, QPushButton)):
             style = widget._logical_style
             if contrast:
-                for color in (MUTED.name(), "#94A3B8", "#A6B4C9", "#B7C7DB"):
+                for color in (T.TEXT_MUTED.name(), "#94A3B8", "#A6B4C9", "#B7C7DB"):
                     style = style.replace(color, "#FFFFFF")
                 style = style.replace("#344256", "#BFD7EA")
             if widget.styleSheet() != style:

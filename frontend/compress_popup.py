@@ -22,7 +22,7 @@ class CompressPopup(QDialog):
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle("Compress")
         self.setObjectName("compression")
-        self.setStyleSheet("QDialog#compression{background:#11151e;border:1px solid #384555;}"
+        self.setStyleSheet(f"QDialog#compression{{background:{T.SURFACE_GLASS.name()};border:1px solid {T.BORDER_SUBTLE.name()}}}"
                            "QLabel{background:transparent;border:none}")
         self.host, self.anchor = host, anchor
         self.pending = list(map(Path,paths))

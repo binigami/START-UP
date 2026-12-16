@@ -9,11 +9,14 @@ from frontend.theme_tokens import ThemeTokens as T
 
 
 class ShelfLayout:
+    def _publish(self, topic, payload):
+        # For testing: do nothing
+        pass
     def toggle_overflow(self):
         self._overflow_open = not getattr(self, "_overflow_open", False)
         self.overflow_bar.setVisible(self._overflow_open)
         from frontend.icons import icon
-        self.more_btn.setIcon(icon("chevron_up" if self._overflow_open else "hub", "#D7E7FA"))
+        self.more_btn.setIcon(icon("chevron_up" if self._overflow_open else "hub", T.TEXT_PRIMARY.name()))
         self.more_btn.setToolTip("Less" if self._overflow_open else "More")
 
     def sync_pinned(self, pinned):
@@ -30,7 +33,7 @@ class ShelfLayout:
     def _build_studio(self):
         host = self
         root = QVBoxLayout(host)
-        host.setStyleSheet("QToolTip{color:#F8FAFC;background:#1C2330;border:1px solid #344256;padding:4px}")
+        host.setStyleSheet(f"QToolTip{{color:{T.TEXT_PRIMARY.name()};background:{T.SURFACE_BASE.name()};border:1px solid {T.BORDER_SUBTLE.name()};padding:4px}}")
         root.setSizeConstraint(root.SizeConstraint.SetNoConstraint)
         self.root_layout = root
         root.setContentsMargins(14, 12, 14, 12)
@@ -167,7 +170,7 @@ class ShelfLayout:
         self.convert_panel.setVisible(False)
         root.addWidget(self.convert_panel)
         self.hint_label = _lab("Drop files here to get started", 14, True)
-        self.hint_label.setStyleSheet("background:#161B24;color:#BCD1E5;border:1px dashed #33455C;border-radius:16px")
+        self.hint_label.setStyleSheet(f"background:{T.SURFACE_GLASS.name()};color:{T.TEXT_MUTED.name()};border:1px dashed {T.BORDER_SUBTLE.name()};border-radius:16px")
         self.hint_label.setAlignment(Qt.AlignCenter)
         self.hint_label.setVisible(False)
         root.addWidget(self.hint_label)

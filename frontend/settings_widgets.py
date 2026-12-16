@@ -70,7 +70,7 @@ class ToolCheck(QCheckBox):
             from frontend.icons import paint
             painter = QPainter(self)
             painter.setRenderHint(QPainter.Antialiasing)
-            paint(painter,"check",QRect(1,(self.height()-14)//2,14,14),"#ffffff")
+            paint(painter,"check",QRect(1,(self.height()-14)//2,14,14),T.TEXT_PRIMARY.name())
             painter.end()
 
 
@@ -87,8 +87,8 @@ class Checklist(QWidget):
         grid.setSpacing(8)
         for option in self.options:
             box = ToolCheck(str(option))
-            box.setStyleSheet("QCheckBox::indicator{width:14px;height:14px;border:1px solid #65748b;border-radius:4px;}"
-                              "QCheckBox::indicator:checked{background:#2563eb;border-color:#38bdf8;}")
+            box.setStyleSheet(f"QCheckBox::indicator{{width:14px;height:14px;border:1px solid {T.BORDER_SUBTLE.name()};border-radius:4px;}}"
+                          f"QCheckBox::indicator:checked{{background:{T.ACCENT_INDIGO.name()};border-color:{T.ACCENT_CYAN.name()};}}")
             box.setFont(font(12))
             box.setChecked(option in list(value or []))
             box.toggled.connect(self._commit)
@@ -194,7 +194,7 @@ class SettingRow(QFrame):
                     label = "Registered" if state else "Conflict" if state is False else "Inactive"
                     widget.setText(f"{value}   ·   {label}")
                     if state is False:
-                        widget.setStyleSheet("color:#FB7185")
+                        widget.setStyleSheet(f"color:{T.TEXT_MUTED.name()}")
                 else:
                     if self.item["key"] == "about.path":
                         from backend.core.paths import ROOT_DIR, ensure_safe_write_path

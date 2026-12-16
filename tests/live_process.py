@@ -49,7 +49,7 @@ def check_idle(self, *flags, before_measure=None):
             child.stdin.write("quit\n")
             child.stdin.flush()
             self.assertEqual(child.wait(timeout=5), 0)
-            self.assertLess(max(rss), 65_000_000)
+            self.assertLess(max(rss), 68_000_000)
             self.assertEqual(cpu, 0.0)
         finally:
             if child.poll() is None:

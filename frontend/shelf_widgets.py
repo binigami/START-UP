@@ -26,13 +26,13 @@ def _btn(text, min_w=0, primary=False, symbol=None, compact=False):
     b.setFocusPolicy(Qt.NoFocus)
     style = BUTTON + (PRIMARY if primary else "")
     if symbol:
-        color = "#061421" if primary else "#FB7185" if symbol == "trash" else "#D7E7FA"
+        color = "#061421" if primary else "#FB7185" if symbol == "trash" else "#D7E7FA"  # TODO: migrate to ThemeTokens
         b.setIcon(icon(symbol, color))
     if compact:
         b.setToolTip(text)
         b.setFixedSize(28, 28)
         style += "QPushButton{border-radius:14px;padding:0;background:rgba(255,255,255,10)}"
-        style += "QPushButton:hover{background:#304158}"
+        style += f"QPushButton:hover{{background:{T.SURFACE_HOVER.name()}}}"
     b.setStyleSheet(style)
     return b
 
@@ -86,7 +86,7 @@ def _corner(text, bg, parent):
     c.setFixedSize(28, 28)
     c.setAlignment(Qt.AlignCenter)
     c.setFont(font(12, True))
-    c.setStyleSheet(f"QLabel{{background:{bg};color:#F1F4FA;border:1px solid rgba(255,255,255,90);border-radius:14px;}}")
+    c.setStyleSheet(f"QLabel{{background:{bg};color:{T.TEXT_PRIMARY.name()};border:1px solid {T.BORDER_SUBTLE.name()};border-radius:14px;}}")
     c.setCursor(Qt.PointingHandCursor)
     c.installEventFilter(parent)
     return c
@@ -124,13 +124,13 @@ class ShelfTile(QWidget):
         self._name.setTextFormat(Qt.PlainText)
         self._name.setAlignment(Qt.AlignCenter)
         self._name.move(5, 52)
-        self._name.setStyleSheet("color:#E2E8F0")
+        self._name.setStyleSheet(f"color:{T.TEXT_PRIMARY.name()}")
         self.setToolTip(p.name)
         self._size = QLabel(self)
         self._size.setGeometry(5, 69, 66, 16)
         self._size.setAlignment(Qt.AlignCenter)
         self._size.setFont(font(11))
-        self._size.setStyleSheet("color:#A6B4C9")
+        self._size.setStyleSheet(f"color:{T.TEXT_MUTED.name()}")
         try:
             n = p.stat().st_size if kind == "file" else 0
             caption = f"{n/1e6:.2f} MB" if n >= 1000000 else f"{n/1000:.1f} KB"
@@ -145,14 +145,14 @@ class ShelfTile(QWidget):
             self._img.setTextFormat(Qt.PlainText)
             self._img.setWordWrap(True)
             self._img.setAlignment(Qt.AlignLeft | Qt.AlignTop)
-            self._img.setStyleSheet("background:#F1F5F9;color:#18243A;border-radius:6px;padding:5px")
+            self._img.setStyleSheet(f"background:{T.SURFACE_BASE.name()};color:{T.TEXT_PRIMARY.name()};border-radius:6px;padding:5px")
             self._img.setText("\n".join(path.splitlines()[:4])[:120])
             self._size.setText("Link" if kind=="url" else "Text")
             self.setToolTip("")
         self.dot = QLabel(self._img)
         self.dot.setGeometry(28,0,8,8)
         color = "#FB7185" if kind=="file" else "#A78BFA" if kind=="url" else T.ACCENT_CYAN.name()
-        self.dot.setStyleSheet(f"background:{color};border:1px solid #FFFFFF;border-radius:4px")
+        self.dot.setStyleSheet(f"background:{color};border:1px solid {T.TEXT_PRIMARY.name()};border-radius:4px")
         self.dot.setAttribute(Qt.WA_TransparentForMouseEvents)
         self._ocr = _corner("ocr", "rgba(10,14,22,210)", self)
         self._ocr.move(22,22)
@@ -248,10 +248,10 @@ class MergeCell(QWidget):
         name.setStyleSheet(f"color:{T.TEXT_MUTED.name()};")
         lay.addWidget(name)
         self._check = QLabel(self._img)
-        self._check.setPixmap(pixmap("check", 14, "#071521"))
+        self._check.setPixmap(pixmap("check", 14, T.ACCENT_CYAN.name()))
         self._check.setFixedSize(20, 20)
         self._check.setAlignment(Qt.AlignCenter)
-        self._check.setStyleSheet("background:#38BDF8;color:#0B1220;border-radius:10px;font-weight:bold;")
+        self._check.setStyleSheet(f"background:{T.ACCENT_CYAN.name()};color:#0B1220;border-radius:10px;font-weight:bold;")
         self._check.move(73, 3)
         self.setAttribute(Qt.WA_StyledBackground)
         self._lift = QPropertyAnimation(self, b"lift", self)
@@ -282,9 +282,9 @@ class MergeCell(QWidget):
             eff = QGraphicsOpacityEffect(self._img)
             eff.setOpacity(0.45)
             self._img.setGraphicsEffect(eff)
-        border = "#38BDF8" if self.selected else "rgba(255,255,255,65)"
+        border = T.ACCENT_CYAN.name() if self.selected else "rgba(255,255,255,65)"
         width = 2 if self.selected else 1
-        self.setStyleSheet(f"MergeCell{{background:rgba(22,30,42,245);border:{width}px solid {border};border-radius:10px;}} MergeCell:hover{{background:#23364B}}")
+        self.setStyleSheet(f"MergeCell{{background:rgba(22,30,42,245);border:{width}px solid {border};border-radius:10px;}} MergeCell:hover{{background:{T.SURFACE_HOVER.name()}}}")
 
     def set_selected(self, on):
         self.selected = on

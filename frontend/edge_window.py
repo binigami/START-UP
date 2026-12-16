@@ -247,7 +247,7 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
         p.setOpacity(self._ink)
         if self.sensor:
             from PySide6.QtGui import QColor
-            p.fillRect(self.rect(), QColor("#38bdf8"))
+            p.fillRect(self.rect(), QColor(T.ACCENT_CYAN.name()))
             p.end()
             return
         if self.machine.active[0] in ("expanded", "drop_action"):
@@ -302,7 +302,8 @@ class EdgeWindow(IslandInput, IslandPreferences, Previews, Studio, MergePicker, 
         self.highlight = -1
         self.update()
         self.schedule_collapse()
-        super().leaveEvent(event)
+        if event is not None:
+            super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event):
         if self.end_drag():
