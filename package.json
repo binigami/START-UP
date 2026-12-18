@@ -1,0 +1,6 @@
+{
+  "name": "startup-notch",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Start Up Notch — static frontend (public/), hosted by the Tauri shell in src-tauri"
+}

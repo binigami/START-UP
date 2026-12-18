@@ -1,0 +1,9 @@
+{
+  "$schema": "Gen",
+  "identifier": "default",
+  "description": "Default capability for the transparent notch window",
+  "windows": ["notch"],
+  "permissions": [
+    "core:default"
+  ]
+}

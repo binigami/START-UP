@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" data-theme="glass">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Start Up Notch</title>
+<link rel="stylesheet" href="island.css">
+</head>
+<body>
+
+<!-- A single transparent, frameless, always-on-top window. The island is pinned to the
+     top-center of the window; the OS window is resized/recentered (Rust) to match it. -->
+<div class="island" id="island" data-s="idle">
+  <div class="clip">
+
+    <!-- Ambient glow behind the content (fills the notch + ears). -->
+    <div class="glow"></div>
+
+    <!-- Collapsed: sleeping cat, centered in the pill. -->
+    <div class="ly l-idle">
+      <div class="cat" id="cat"></div>
+    </div>
+
+    <!-- Expanded: large clock, date, brand hint. -->
+    <div class="ly l-exp">
+      <div class="bigclock"><span class="hh">--</span><i>:</i><span class="mm">--</span><small class="mer">PM</small></div>
+      <div class="bdate">—</div>
+      <div class="hint">Start Up Notch</div>
+    </div>
+
+  </div>
+</div>
+
+<script src="vendor/lottie.min.js"></script>
+<script src="notch.js"></script>
+</body>
+</html>
