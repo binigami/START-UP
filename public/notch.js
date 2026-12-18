@@ -1,8 +1,8 @@
 /* ========================================================
    Start Up Notch — hover state machine + premium spring motion.
    Collapsed "idle" pill; hover expands to the panel; leave
-   collapses after a calm delay. The Rust side resizes the
-   OS window to match via the `notch_state` command.
+   collapses after a calm delay. Windows tracks the pointer independently;
+   the transparent OS window and its alpha surface stay fixed.
    ======================================================== */
 
 const STATES = {
@@ -27,7 +27,6 @@ const $$ = (sel, root = island) => Array.from(root.querySelectorAll(sel));
 
 let isExpanded = false;
 let collapseTimer = null;
-let shrinkTimer = null;
 let catAnim = null;
 
 /* Sleeping cat (Lottie) shown centered in the collapsed pill. */
@@ -44,16 +43,62 @@ function initCat() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Tauri bridge: ask Rust to resize + recenter the transparent window.
-   In v2 the IPC bridge is __TAURI_INTERNALS__ (plain static frontend).
-   No-op when opened in a plain browser (the UI still animates).       */
-const invoke =
-  (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) ||
-  (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) ||
-  null;
+/* Browser previews and non-Windows builds keep ordinary DOM hover. Windows
+   supplies ordered edges even while the native window is passing input through. */
+function useDomHover() {
+  island.addEventListener('mouseenter', expand);
+  island.addEventListener('mouseleave', collapse);
+  if (island.matches(':hover')) expand();
+}
 
-function notchState(state) {
-  if (invoke) invoke('notch_state', { state }).catch(() => {});
+async function connectHover() {
+  const core = window.__TAURI__?.core;
+  if (!core?.Channel) {
+    console.warn(window.__TAURI_INTERNALS__
+      ? '[notch] Tauri hover channel unavailable; using DOM hover.'
+      : '[notch] Browser preview: no Tauri bridge; using DOM hover.');
+    useDomHover();
+    return;
+  }
+
+  try {
+    const edges = new core.Channel();
+    edges.onmessage = edge => {
+      if (edge === 'enter') expand();
+      else if (edge === 'leave') collapse();
+      else if (edge === 'hidden') {
+        clearTimeout(collapseTimer);
+        if (isExpanded) doCollapse();
+      }
+    };
+    const session = await core.invoke('notch_connect', { edges });
+    if (session === null) { useDomHover(); return; } // Non-Windows.
+
+    // No animation replica: sample the actual CSS spring (including reversals).
+    // ResizeObserver is dormant at rest. Coalesce during motion, trailing sample included.
+    let pending = null, seq = 0, last = '';
+    function report() {
+      pending = null;
+      const { width: w, height: h } = island.getBoundingClientRect();
+      const style = getComputedStyle(island);
+      const e = parseFloat(style.getPropertyValue('--e'));
+      const r = parseFloat(style.borderBottomLeftRadius);
+      if (!w || !h) return; // A hidden WebView may have no layout.
+      const key = [w, h, e, r].join('/');
+      if (key === last) return;
+      last = key;
+      core.invoke('notch_shape', { session, seq: ++seq, shape: { w, h, e, r } })
+        .catch(error => { last = ''; console.warn('[notch] Rust notch_shape failed:', error); });
+    }
+    const observer = new ResizeObserver(() => {
+      if (pending === null) pending = setTimeout(report, 40);
+    });
+    observer.observe(island);
+    report();
+  } catch (error) {
+    console.warn('[notch] Rust notch_connect failed; using DOM hover:', error);
+    useDomHover();
+  }
 }
 
 /* Web Animations entrance, matching the reference `anim()`/`enterEach`. */
@@ -61,7 +106,7 @@ function anim(el, keyframes, opts) {
   if (!el || !el.animate) return;
   try {
     el.animate(keyframes, Object.assign({ easing: EASE_OUT, fill: 'backwards' }, opts));
-  } catch (e) { /* animation not critical */ }
+  } catch (error) { console.warn('[notch] Optional entrance animation failed:', error); }
 }
 function enterEach(els, keyframes, delay, step, opts) {
   Array.from(els).forEach((el, i) => anim(el, keyframes, Object.assign({ delay: delay + i * step }, opts)));
@@ -71,13 +116,10 @@ function enterEach(els, keyframes, delay, step, opts) {
 /* Expand / collapse                                                   */
 function expand() {
   clearTimeout(collapseTimer);
-  clearTimeout(shrinkTimer);
   if (isExpanded) return;
   isExpanded = true;
 
-  // Grow the window immediately (extra area is transparent) so the panel is never clipped.
   island.dataset.s = 'expanded';
-  notchState('expanded');
 
   // The cat only shows while collapsed; pause it so it isn't rendered off-screen.
   if (catAnim) catAnim.pause();
@@ -98,13 +140,7 @@ function doCollapse() {
   island.dataset.s = 'idle';
   // The cat fades back in with the .l-idle layer; resume its loop now.
   if (catAnim) catAnim.play();
-  // Shrink the SetWindowRgn only after the 620ms CSS spring finishes settling,
-  // so neither the ears nor shadow are ever clipped mid-collapse.
-  shrinkTimer = setTimeout(() => notchState('idle'), 780);
 }
-
-island.addEventListener('mouseenter', expand);
-island.addEventListener('mouseleave', collapse);
 
 /* ------------------------------------------------------------------ */
 /* Live clock                                                          */
@@ -126,6 +162,6 @@ tick();
 setInterval(tick, 1000);
 
 /* ------------------------------------------------------------------ */
-/* Boot: start the cat, then sync the window to the idle box.          */
+/* Boot: start the cat and register the hover source.                 */
 initCat();
-notchState('idle');
+connectHover();

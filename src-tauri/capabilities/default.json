@@ -1,5 +1,5 @@
 {
-  "$schema": "Gen",
+  "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capability for the transparent notch window",
   "windows": ["notch"],
