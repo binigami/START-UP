@@ -1,167 +1,102 @@
-/* ========================================================
-   Start Up Notch — hover state machine + premium spring motion.
-   Collapsed "idle" pill; hover expands to the panel; leave
-   collapses after a calm delay. Windows tracks the pointer independently;
-   the transparent OS window and its alpha surface stay fixed.
-   ======================================================== */
-
-const STATES = {
-  idle:     { w: 150, h: 32,  e: 10 },
-  expanded: { w: 420, h: 140, e: 22 },
-};
-
-const SPRING   = 'cubic-bezier(0.34, 1.56, 0.64, 1)';
-const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
-const RISE = [
-  { opacity: 0, translate: '0 10px' },
-  { opacity: 1, translate: '0 0' },
-];
-
-// Leave the notch for this long before it folds back (the reference notch uses 850ms).
-const COLLAPSE_DELAY = 850;
-
-const island = document.getElementById('island');
-const lExp = island.querySelector('.l-exp');
-const $ = (sel, root = island) => root.querySelector(sel);
-const $$ = (sel, root = island) => Array.from(root.querySelectorAll(sel));
-
-let isExpanded = false;
-let collapseTimer = null;
-let catAnim = null;
-
-/* Sleeping cat (Lottie) shown centered in the collapsed pill. */
-function initCat() {
-  const el = document.getElementById('cat');
-  if (!el || !window.lottie) return;
-  catAnim = window.lottie.loadAnimation({
-    container: el,
-    renderer: 'svg',
-    loop: true,
-    autoplay: true,
-    path: 'cat_sleeping.json',
+/* The desktop state machine listens to native dwell edges even when click-through
+   prevents DOM enter/leave. Browser-only previews use a cancellable timer. */
+(() => {
+  'use strict';
+  const island=document.getElementById('island'),material=island.querySelector('.bar-material');
+  const film=window.LiveVideoSurface.mount(document.getElementById('bar-video'));
+  const pet=window.NotchPets.mount(document.getElementById('bar-pet'),{active:false});
+  let api=null,open=false,over=false,maximized=false,fold=null,dwell=null,clock=null;
+  function stopFold(){clearTimeout(fold);fold=null}
+  function stopDwell(){clearTimeout(dwell);dwell=null}
+  function updateClock(){
+    clearTimeout(clock);clock=null;if(!api?.shown||document.hidden||(!open&&!['clock','date'].includes(api.settings.resting_content)))return;
+    const t=new Date(),m=String(t.getMinutes()).padStart(2,'0'),h=String(t.getHours()%12||12);
+    island.querySelector('.hh').textContent=h;island.querySelector('.mm').textContent=m;
+    island.querySelector('.mer').textContent=t.getHours()>=12?'PM':'AM';
+    island.querySelector('.rest-clock').textContent=h+':'+m;
+    island.querySelector('.bdate').textContent=t.toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'});
+    const date=island.querySelector('.rest-date');
+    date.textContent=t.toLocaleDateString(undefined,{month:'short',day:'numeric'});date.dateTime=t.getFullYear()+'-'+String(t.getMonth()+1).padStart(2,'0')+'-'+String(t.getDate()).padStart(2,'0');
+    const nextMidnight=new Date(t.getFullYear(),t.getMonth(),t.getDate()+1)-t;
+    clock=setTimeout(updateClock,(!open&&api.settings.resting_content==='date'?nextMidnight:60000-t.getSeconds()*1000-t.getMilliseconds())+12);
+  }
+  function playback(){
+    if(!api)return;
+    const s=api.settings;
+    film.update({path:s.live_video_path??null,enabled:s.glass_theme==='live_video',expanded:open,active:api.shown&&!document.hidden,quiet:api.quiet});
+    pet.update({type:s.pet_type,behavior:s.pet_behavior,quiet:document.documentElement.dataset.s8Quiet==='true',travel:true,
+      active:api.shown&&!document.hidden&&!open&&s.resting_content==='pet'&&!strip()});
+  }
+  function strip(){return island.dataset.strip==='true'||island.dataset.slim==='true'}
+  function triggerHover(inside){island.dataset.triggerHover=String(inside&&!open&&strip())}
+  function trigger(first){
+    if(open||!strip())return null;
+    // Measured in local CSS px. Rust projects this X span onto the signed
+    // physical monitor top, then adds hover-only padding (never clickable).
+    const target=Math.min(innerWidth,(island.dataset.strip==='true'?85:108)*api.settings.resting_scale_pct/100);
+    const center=api.layout?.x??(first.x+first.w/2);
+    return {x:Math.max(0,Math.min(innerWidth-target,center-target/2)),y:first.y,
+      w:target,h:2,r:1,topRadius:1,ears:0};
+  }
+  function expand() {
+    stopFold();if(!api.shown||open||api.dragging||api.menuOpen||api.settings.collapsed_click_through==='passthrough_locked')return;
+    open=true;triggerHover(false);island.dataset.s='expanded';updateClock();playback();api.geometry(1050);
+    if(!api.quiet) island.querySelectorAll('.hh,.mm,.bdate,.hint').forEach((el,i)=>
+      el.animate([{opacity:0,translate:'0 9px'},{opacity:1,translate:'0 0'}],
+        {duration:400,delay:100+35*i,fill:'backwards',easing:'cubic-bezier(.22,1,.36,1)'}));
+  }
+  function collapse(){stopFold();stopDwell();if(!open)return;
+    open=false;island.dataset.s='idle';playback();updateClock();api.geometry(1050);}
+  function scheduleFold(){stopFold();if(open&&!api.menuOpen&&!api.dragging)fold=setTimeout(collapse,api.settings.auto_collapse_delay_ms)}
+  function hover(inside,ctx){
+    api=ctx;over=inside;stopDwell();
+    if(inside){stopFold();if(ctx.native)expand();else if(ctx.settings.hover_expand_delay_ms)dwell=setTimeout(expand,ctx.settings.hover_expand_delay_ms);else expand();}
+    else scheduleFold();
+  }
+  function surface(s,ctx) {
+    api=ctx;island.dataset.shape=s.bar_shape;island.dataset.rest=s.resting_content;
+    material.dataset.surface=s.glass_theme;material.classList.toggle('s8-surface',!['obsidian','oled','slate'].includes(s.glass_theme));
+    island.dataset.surface=s.glass_theme;
+    island.dataset.strip=String(s.hidden_until_hover||s.resting_content==='stealth');
+    island.dataset.slim=String(maximized&&s.slim_on_maximized);
+    if(!strip())triggerHover(false);
+    island.dataset.draggable=String(s.bar_shape==='island'&&s.bar_position==='custom');
+    island.style.setProperty('--rest-scale',String(s.resting_scale_pct/100));
+    island.style.setProperty('--open-scale',String(s.open_scale_pct/100));
+    island.style.setProperty('--roundness',String(({soft:.68,balanced:1,pill:2.2})[s.corner_roundness]||1));
+    island.style.setProperty('--rim',String(s.rim_intensity_pct/100));
+    if(s.collapsed_click_through==='passthrough_locked')collapse();
+    if(!ctx.native&&over)hover(true,ctx);else if(fold!==null)scheduleFold();
+    playback();updateClock();
+  }
+  api=window.ShellRuntime.create('bar',{
+    apply:surface,expanded:()=>open,hover,trigger,triggerHover,
+    visibility:(shown,ctx)=>{api=ctx;if(!shown){over=false;triggerHover(false);collapse();stopDwell();stopFold()}playback();updateClock()},
+    maximized:(v,ctx)=>{maximized=v;island.dataset.slim=String(v&&ctx.settings.slim_on_maximized);if(!strip())triggerHover(false);playback();ctx.geometry(950)},
+    menu:on=>{stopFold();if(!on&&!over)scheduleFold()},
+    geometry:()=>{const b=island.getBoundingClientRect(),s=getComputedStyle(island),r=Math.min(parseFloat(s.borderBottomLeftRadius)||0,b.width/2,b.height/(island.dataset.shape==='island'?2:1));
+      return {x:b.x,y:b.y,w:b.width,h:b.height,r,topRadius:island.dataset.shape==='island'?r:0,ears:Math.min(parseFloat(s.getPropertyValue('--e'))||0,b.height)}}
   });
-}
-
-/* ------------------------------------------------------------------ */
-/* Browser previews and non-Windows builds keep ordinary DOM hover. Windows
-   supplies ordered edges even while the native window is passing input through. */
-function useDomHover() {
-  island.addEventListener('mouseenter', expand);
-  island.addEventListener('mouseleave', collapse);
-  if (island.matches(':hover')) expand();
-}
-
-async function connectHover() {
-  const core = window.__TAURI__?.core;
-  if (!core?.Channel) {
-    console.warn(window.__TAURI_INTERNALS__
-      ? '[notch] Tauri hover channel unavailable; using DOM hover.'
-      : '[notch] Browser preview: no Tauri bridge; using DOM hover.');
-    useDomHover();
-    return;
-  }
-
-  try {
-    const edges = new core.Channel();
-    edges.onmessage = edge => {
-      if (edge === 'enter') expand();
-      else if (edge === 'leave') collapse();
-      else if (edge === 'hidden') {
-        clearTimeout(collapseTimer);
-        if (isExpanded) doCollapse();
-      }
-    };
-    const session = await core.invoke('notch_connect', { edges });
-    if (session === null) { useDomHover(); return; } // Non-Windows.
-
-    // No animation replica: sample the actual CSS spring (including reversals).
-    // ResizeObserver is dormant at rest. Coalesce during motion, trailing sample included.
-    let pending = null, seq = 0, last = '';
-    function report() {
-      pending = null;
-      const { width: w, height: h } = island.getBoundingClientRect();
-      const style = getComputedStyle(island);
-      const e = parseFloat(style.getPropertyValue('--e'));
-      const r = parseFloat(style.borderBottomLeftRadius);
-      if (!w || !h) return; // A hidden WebView may have no layout.
-      const key = [w, h, e, r].join('/');
-      if (key === last) return;
-      last = key;
-      core.invoke('notch_shape', { session, seq: ++seq, shape: { w, h, e, r } })
-        .catch(error => { last = ''; console.warn('[notch] Rust notch_shape failed:', error); });
-    }
-    const observer = new ResizeObserver(() => {
-      if (pending === null) pending = setTimeout(report, 40);
+  document.addEventListener('visibilitychange',()=>{playback();updateClock()});
+  addEventListener('pagehide',()=>{stopFold();stopDwell();clearTimeout(clock);film.destroy();pet.destroy()},{once:true});
+  if(!api.native){
+    // Demo only. Never add a transparent DOM catcher to the desktop overlay.
+    let lastOver=false;
+    document.addEventListener('pointermove',e=>{
+      const b=island.getBoundingClientRect();
+      const visible=e.clientX>=b.left&&e.clientX<=b.right&&e.clientY>=b.top&&e.clientY<=b.bottom;
+      const edge=!open&&strip()&&e.clientX>=b.left-24&&e.clientX<=b.right+24&&e.clientY>=0&&e.clientY<=18;
+      triggerHover(edge);
+      const hit=visible||edge;
+      if(hit!==lastOver){lastOver=hit;hover(hit,api)}
     });
-    observer.observe(island);
-    report();
-  } catch (error) {
-    console.warn('[notch] Rust notch_connect failed; using DOM hover:', error);
-    useDomHover();
+    document.addEventListener('pointerleave',()=>{lastOver=false;triggerHover(false);hover(false,api)});
   }
-}
-
-/* Web Animations entrance, matching the reference `anim()`/`enterEach`. */
-function anim(el, keyframes, opts) {
-  if (!el || !el.animate) return;
-  try {
-    el.animate(keyframes, Object.assign({ easing: EASE_OUT, fill: 'backwards' }, opts));
-  } catch (error) { console.warn('[notch] Optional entrance animation failed:', error); }
-}
-function enterEach(els, keyframes, delay, step, opts) {
-  Array.from(els).forEach((el, i) => anim(el, keyframes, Object.assign({ delay: delay + i * step }, opts)));
-}
-
-/* ------------------------------------------------------------------ */
-/* Expand / collapse                                                   */
-function expand() {
-  clearTimeout(collapseTimer);
-  if (isExpanded) return;
-  isExpanded = true;
-
-  island.dataset.s = 'expanded';
-
-  // The cat only shows while collapsed; pause it so it isn't rendered off-screen.
-  if (catAnim) catAnim.pause();
-
-  // Stagger the expanded content in with a spring, like the reference player entrance.
-  enterEach($$('.hh, .mm, .bdate', lExp), RISE, 230, 40, { duration: 560, easing: SPRING });
-  anim($('.hint', lExp), [{ opacity: 0 }, { opacity: 1 }], { delay: 340, duration: 500, easing: EASE_OUT });
-}
-
-function collapse() {
-  if (!isExpanded) return;
-  clearTimeout(collapseTimer);
-  collapseTimer = setTimeout(doCollapse, COLLAPSE_DELAY);
-}
-
-function doCollapse() {
-  isExpanded = false;
-  island.dataset.s = 'idle';
-  // The cat fades back in with the .l-idle layer; resume its loop now.
-  if (catAnim) catAnim.play();
-}
-
-/* ------------------------------------------------------------------ */
-/* Live clock                                                          */
-function tick() {
-  const now = new Date();
-  let h = now.getHours();
-  const mer = h >= 12 ? 'PM' : 'AM';
-  h = h % 12 || 12;
-  const m = String(now.getMinutes()).padStart(2, '0');
-  const date = now.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-
-  $$('.l-exp .hh').forEach((el) => (el.textContent = String(h)));
-  $$('.l-exp .mm').forEach((el) => (el.textContent = m));
-  $$('.l-exp .mer').forEach((el) => (el.textContent = mer));
-  const bd = $('.bdate');
-  if (bd) bd.textContent = date;
-}
-tick();
-setInterval(tick, 1000);
-
-/* ------------------------------------------------------------------ */
-/* Boot: start the cat and register the hover source.                 */
-initCat();
-connectHover();
+  api.bindDrag(island,()=>island.dataset.draggable==='true',on=>{island.classList.toggle('dragging',on);stopFold();if(!on&&!over)scheduleFold()});
+  island.addEventListener('contextmenu',e=>api.openMenu(e,[
+    api.settings.bar_shape==='notch'?['switch_island','Switch to Island','island']:['switch_notch','Switch to Notch','notch'],
+    ['toggle_dock',api.settings.dock_enabled?'Hide Floating Dock':'Show Floating Dock',api.settings.dock_enabled?'hide':'show'],
+    ['open_settings','Open Settings','settings']
+  ]));
+  new ResizeObserver(()=>api.geometry()).observe(island);
+})();

@@ -5,20 +5,24 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Start Up Notch</title>
 <link rel="stylesheet" href="island.css">
+<link rel="stylesheet" href="shell-glass.css">
+<link rel="stylesheet" href="surface-themes.css"><link rel="stylesheet" href="pets.css">
+<link rel="stylesheet" href="live-video.css">
 </head>
 <body>
 
-<!-- A single transparent, frameless, always-on-top window. The island is pinned to the
-     top-center of the window; the OS window is resized/recentered (Rust) to match it. -->
-<div class="island" id="island" data-s="idle">
+<!-- One transparent bar HWND. Shape and monitor anchor come from the native store. -->
+<div class="island" id="island" data-lv-paint data-s="idle" aria-label="Start Up bar">
+  <div class="bar-material" aria-hidden="true"><span id="bar-video" class="lv-host"></span></div>
   <div class="clip">
 
     <!-- Ambient glow behind the content (fills the notch + ears). -->
     <div class="glow"></div>
 
-    <!-- Collapsed: sleeping cat, centered in the pill. -->
+    <!-- Sleeping cat uses the original local Lottie; other poses share the Settings sprite renderer. -->
     <div class="ly l-idle">
-      <div class="cat" id="cat"></div>
+      <div id="bar-pet" aria-hidden="true"></div>
+      <time class="rest-clock"></time><time class="rest-date"></time><i class="rest-dot" aria-hidden="true"></i>
     </div>
 
     <!-- Expanded: large clock, date, brand hint. -->
@@ -32,6 +36,9 @@
 </div>
 
 <script src="vendor/lottie.min.js"></script>
+<script src="pets.js"></script>
+<script src="live-video.js"></script>
+<script src="shell-runtime.js"></script>
 <script src="notch.js"></script>
 </body>
 </html>

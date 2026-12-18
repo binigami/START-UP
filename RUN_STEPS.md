@@ -1,60 +1,67 @@
-# Step 4: Windows 11 transparent notch and click-through
+# Step 8.1: Dock skins and local video
 
-Apply this **overlay** to `dev/notch-tray-fixes`: the partner's `3248400` source with `patch_step3_tray_fixes.zip` already applied. It is not a full project and does not target the React rebuild. Nothing in `Files/` or `src/` is replaced. The HTML, CSS, cat JSON and Lottie player are unchanged.
+Apply this ZIP over the verified Step 8 `dev/notch-tray-fixes` checkout. It adds the two Dock designs, a clearly disabled Custom Skin marketplace placeholder, and a local Live Video surface. No wallpaper, franchise image, sample video, marketplace, or radial wheel is included. The original sleeping cat and Lottie player are unchanged.
 
-## 1. Apply and launch
+## 1. Extract and refresh timestamps
 
-1. **Quit** the existing notch from its tray menu. Commit/back up any uncommitted edits before overwriting matching files. Save this ZIP to Downloads.
-2. Open **PowerShell** and paste:
+Open Windows PowerShell in your normal development setup. You need the existing x64 MSVC Rust toolchain (cloud checks used Rust/Cargo 1.100.1), Visual Studio Build Tools (**Desktop development with C++** plus Windows SDK), Edge WebView2, and Node.js 22.12+ with npm. Quit any running copy from the tray before extracting. If the ZIP is not in Downloads, change only the `$zip` line.
 
 ```powershell
 Set-Location -LiteralPath 'D:\Projects\First Startup'
-Test-Path -LiteralPath '.\src-tauri\src\tray.rs'
-Test-Path -LiteralPath '.\public\cat_sleeping.json'
+$env:Path = "E:\Software\cargo\bin;$env:Path"
+$env:CARGO_TARGET_DIR = 'D:\Caches\cargo-target'
+
+$zip = Join-Path $HOME 'Downloads\patch_step8_1_omnitrix_pokeball_livevideo.zip'
+if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) { throw "ZIP not found: $zip" }
+Expand-Archive -LiteralPath $zip -DestinationPath (Get-Location).Path -Force
+
+# Refresh only the paths updated by this patch, for a reused Cargo cache.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$patch = [IO.Compression.ZipFile]::OpenRead($zip)
+try {
+  $now = [DateTime]::UtcNow
+  foreach ($entry in $patch.Entries) {
+    if ($entry.Name) {
+      $path = Join-Path (Get-Location).Path $entry.FullName
+      (Get-Item -LiteralPath $path -ErrorAction Stop).LastWriteTimeUtc = $now
+    }
+  }
+} finally { $patch.Dispose() }
 ```
 
-Both checks should print `True`. Confirm this is your Step 3 checkout; if either check fails, stop. Extract into the project root (not a new subfolder), then build and launch:
+## 2. Build, test and run
+
+Use the same PowerShell window. Stop if a command fails so the next command does not accidentally run old output.
 
 ```powershell
-Expand-Archive -LiteralPath "$HOME\Downloads\patch_step4_fix_white_box.zip" -DestinationPath 'D:\Projects\First Startup' -Force
-$env:Path = 'E:\Software\cargo\bin;' + $env:Path
-$env:CARGO_TARGET_DIR = 'D:\Caches\cargo-target'
-cargo --version
-rustc -vV
+# Only needed if Step 8’s installed dependencies are absent.
+if (-not (Test-Path -LiteralPath .\node_modules\.bin\vite.cmd)) { npm.cmd ci }
+npm.cmd run typecheck
+npm.cmd run build
+Get-ChildItem -Recurse -File .\dist | Select-Object FullName
+
+cargo test --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --lib
 cargo run --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup
 ```
 
-Use Rust/Cargo 1.100.1 and the MSVC host (usually `x86_64-pc-windows-msvc`), Visual Studio C++ Build Tools with **Desktop development with C++** and a Windows SDK, and the Edge WebView2 Runtime. [Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows). No npm, Node, Vite, Python, or frontend server is needed. `--locked` works with the existing **Step 3** lock: the only dependency change is which Windows API features are enabled. The first build may download crates. Build outputs go to your configured Cargo target directory; `src-tauri/gen/` can regenerate. Stop the app with tray **Quit**.
+Direct Cargo invocation does **not** run Vite for you. Run `npm.cmd run build` again after changing the frontend. Keep both lockfiles; don't regenerate them to work around a build error. Vite writes to `dist/` and Cargo writes to `D:\Caches\cargo-target`. First-time dependency installation may need internet; the compiled app uses local assets only and does not need Vite, Node, or a CDN at runtime.
 
-Run the shipped hit-test and positioning unit tests in the same PowerShell after quitting:
+To work on React Settings with hot reload instead, quit the embedded run and run `npm.cmd run tauri dev`. This starts Vite on port 1420; don't start a second copy. Open Settings from the tray. For a browser-only preview, `npm.cmd run dev` serves `/`, `/dock.html`, and `/settings.html`; browser previews don't move native windows or write the Windows config.
 
-```powershell
-cargo test --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --lib
-```
+## 3. Try the new options on Windows 11
 
-## 2. Windows 11 smoke test
+1. In **Settings → Floating Dock → Dock Skin**, choose **Omnitrix** or **Poké Orb**. Check hover and click on the desktop Dock, not just in the preview. The watch ring is a noninteractive visual preview, not a wheel. Right-click still opens the Step 8 Dock menu, and drag/snap should still work.
+2. Under **Notch / Island → Glass theme / Surface**, choose **Custom Skin**. The dark fallback applies immediately; the website and import are clearly marked as not available. The same choice is available in **Floating Dock → Dock Glass Theme** when matching is off.
+3. Select **Live Video** and choose a local `.mp4` or `.webm` you own. Start with a short MP4 with H.264 or a WebM with VP8/VP9. Expand the Bar: the video should loop silently behind the clock. Collapse it: it should stop playing and the rim should retain the sampled tint. The matching Dock uses the tint but never loops the video. When matching is off, choosing its own Live Video theme still uses the one shared clip.
+4. Try a second clip, cancelling the picker, **Clear video**, and a restart. A cleared or undecodable clip shows the Live Video fallback tint instead. Test Battery, Reduce Motion, hide/show and tray-only recovery. A plain browser preview cannot open the desktop picker.
+5. Recheck the sleeping cat, the original skins and other surfaces, 100%/125%/150% strip hover, Edge click-through, DWM transparency, and absence from Alt+Tab and the taskbar. On Windows, the embedded Cargo run is the reference for file picking and video playback.
 
-| Check | What to do and what should happen |
-|---|---|
-| **No white box at 150% (144 DPI)** | Set the display scale to 150%, put a maximized dark Edge window under the notch and relaunch. Inspect the cat, ears, rounded lower corners, expanded clock and the entire animation when opening/closing. The page or dark bar must remain visible through the empty portions of the 520 × 190 logical-pixel canvas. No white rectangle, white fringe or misplaced window at startup. Repeat with the cursor stationary **outside** (click-through active) and **inside** (click-through inactive), then over a light surface. Tauri/Tao changes Windows input-related extended styles; Chromium alone cannot certify DWM compositing in either mode. |
-| **Edge URL bar and tabs** | With the notch **collapsed**, click the Edge address bar just below the cat and inside the notch window's invisible canvas. Type in the bar. Click an Edge tab just beside the pill and the transparent area under an ear. Those clicks must reach Edge, without activating the notch. Use a harmless page and don't hit Close accidentally. The painted pill and its thin ears should still react. Soft shadows are not hit targets. |
-| **Stationary enter/leave** | Move into the idle black pill and stop moving: the clock should open without a second mouse movement. Move outside the expanded silhouette and stop, still inside the transparent canvas: clicks should pass through; the normal **850 ms** delay and original CSS collapse should finish. There must be no stuck-open state or clipped animation. |
-| **Rapid reversals** | Enter and leave quickly, re-enter **before** the 850 ms expires, then cross the ears and rounded bottom corners during a spring transition. Return while it is shrinking. Expect timer cancellation on re-entry, one smooth transition, no repeated enter loop, and no dead zone requiring another pixel of movement. A 40 ms monitor inherently samples, so a pass entirely between ticks can be missed; motion/shape boundaries can lag roughly a sample (plus layout reporting during an animation). |
-| **Scaling, orientation, placement** | Repeat startup/hover at 100%, 125% and 150%. If possible, place a secondary display left/above the primary (negative coordinates), temporarily make it the launch/primary display, then relaunch. Check that the visible center and the real mouse target agree, including at both side edges. Initial placement still uses the window's current monitor, falling back to primary, not cursor-following. |
-| **Tray and lifecycle** | In the tray/overflow, choose **Hide Notch**. The window disappears, the icon stays, and the monitor parks. Choose **Show Notch**; test motionless hover again. Repeat rapidly and try repeated Show or Hide. Select **Quit** once while shown and again on a second run while hidden. The process and icon should disappear, the terminal should return, and a fresh launch should work normally. |
+### Where the clip is stored
 
-**Real idle CPU and RAM:** Quit the debug instance, then run the release build below. In Task Manager or Process Explorer, identify `startup.exe` and **only its own** WebView2 browser/renderer/GPU/utility processes. Do not include your regular Edge windows, Cargo, or the editor.
+Settings saves the original path and an internal cache reference in JSON. The app plays a local copy under `%LOCALAPPDATA%\com.startup.notch\live-video` (one active clip, up to 512 MiB). It leaves the original untouched and never uploads it. The desktop grants the WebView access only to that copy. **Clear video** revokes access and removes the copy; if Windows still has it open, cleanup is deferred. Network paths are not supported.
 
-```powershell
-cargo run --release --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup
-```
+## Verification on the cloud computer
 
-After startup settles, leave the visible notch collapsed for one minute. Record the time-averaged CPU, private working set for the app and for its WebView2 children, and their sum. Repeat after a minute hidden, then after Show and ten hover cycles. Use the same metric and machine conditions every time; private working set avoids double-counting shared pages. The **cursor monitor** has no timer wakeups while parked; hiding is not a claim that every WebView2 subprocess will show zero CPU. No memory trimming or RAM-limit claim.
-
-## 3. What changed and what was checked
-
-- No app code sets a window region. Startup remains hidden → position → initialize click-through and tray → show. The native canvas is still fixed, non-focusable, always on top, frameless, shadowless and transparent. WebView2/DWM owns painting; input changes use Tauri's `set_ignore_cursor_events` only when the desired mode changes.
-- A visible Windows monitor samples `GetCursorPos` and `GetWindowRect` every ~40 ms on a per-monitor-DPI-aware thread. It uses **signed physical screen coordinates**, not global logical coordinates. The hit shape is the black body, concave ears, and rounded lower corners, with no old shadow/overshoot rectangle. The frontend reports real interpolated CSS dimensions only when they change, including overshoot/reversals. There is no steady-state stream of geometry messages. Enter/leave edges use an ordered Tauri channel, independent of WebView2's mouse messages. Browsers and non-Windows builds keep ordinary DOM hover.
-- The original cat/clock, appearance, delay and spring are preserved. The old 780 ms delayed *native region shrink* is gone because there is no clipping; it was not a visual animation timer. Configurable hover-expand delay and collapsed click-through mode remain future settings, not new controls.
-- A locked Windows x64 GNU/LLVM **cross-build** linked from Linux using Rust/Cargo 1.100.1. Host tests exercised the production geometry at all three scales with both positive and negative origins, including actual/transparent parts of both ears and lower corners, intermediate footprints and spring overshoot. A test using simulated Windows input/window calls exercised the real monitor loop: stationary enter, independent leave, no redundant OS toggles, stale/out-of-order geometry, hidden parking, Show resynchronization, and clean stop.
-- Chromium with the Step 3 CSP enforced passed checks for hover, re-entry cancellation, cat pause/resume and clock updates; static compact and expanded screenshots matched Step 3 pixel for pixel at controlled frames. A simulated native hover channel additionally exercised enter/leave without browser mouse events, Hide/Show synchronization, exact final shapes, and no shape IPC at rest. **These are not Windows DWM/WebView2 or tray runtime tests**. Use the checklist above on the affected machine to confirm the fix and record CPU/RAM.
+- **Build:** TypeScript and the production Vite build passed. `dist/` includes the updated Dock and Settings plus the local video renderer; the sleeping-cat data and bundled Lottie player are byte-for-byte unchanged. The npm lockfile is unchanged. The included Cargo lockfile adds the range-request dependency required by Tauri’s file asset protocol.
+- **Chromium:** Inspected both new skins, the Custom Skin placeholder and Live Video at **960 × 650** and **820 × 540**, with zero CSP or console errors in the verified runs. With a simulated Tauri bridge and local media responses, also checked actual H.264 MP4 and WebM playback, muted looping, reduction/visibility pause, tint-only Dock, corrupt-file fallback, and same-name reselection.
+- **Rust:** The Linux-host `cargo test --locked` suite passed **18 tests**, including Step 8 migration, the new enum values, path validation, and a copy that preserves the previous import on failure. The Windows x64 Cargo cross-check passed. The Windows picker, actual WebView2 asset transport, and DWM/Alt+Tab behavior still need the Windows 11 smoke checks above.

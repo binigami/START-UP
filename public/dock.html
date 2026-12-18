@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark"><title>Start Up · Floating Dock</title>
+<link rel="stylesheet" href="shell-glass.css"><link rel="stylesheet" href="dock.css">
+<link rel="stylesheet" href="surface-themes.css"><link rel="stylesheet" href="pets.css"><link rel="stylesheet" href="dock-skins.css">
+<link rel="stylesheet" href="live-video.css">
+</head>
+<body>
+<div class="dock-anchor" id="anchor">
+  <button id="orb" data-lv-paint type="button" aria-label="Floating Dock. Drag to move; right-click for options." aria-haspopup="menu">
+    <span class="orb-skin" aria-hidden="true">
+      <span id="dock-video" class="lv-host" aria-hidden="true"></span>
+      <i class="orb-aura"></i><i class="orb-glint"></i>
+      <span id="dock-skin-content"></span>
+    </span>
+  </button>
+  <div class="orb-effects" aria-hidden="true"></div>
+</div>
+<script src="vendor/lottie.min.js"></script><script src="pets.js"></script><script src="dock-skins.js"></script>
+<script src="live-video.js"></script>
+<script src="shell-runtime.js"></script><script src="dock.js"></script>
+</body></html>

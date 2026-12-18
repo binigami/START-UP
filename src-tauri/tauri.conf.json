@@ -4,7 +4,10 @@
   "version": "0.1.0",
   "identifier": "com.startup.notch",
   "build": {
-    "frontendDist": "../public"
+    "frontendDist": "../dist",
+    "beforeBuildCommand": "npm run build",
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420"
   },
   "app": {
     "withGlobalTauri": true,
@@ -12,8 +15,8 @@
       {
         "label": "notch",
         "title": "Start Up Notch",
-        "width": 520,
-        "height": 190,
+        "width": 640,
+        "height": 320,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,
@@ -22,10 +25,30 @@
         "resizable": false,
         "shadow": false,
         "visible": false
+      },
+      {
+        "label": "dock",
+        "title": "Start Up Dock",
+        "width": 320,
+        "height": 300,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focusable": false,
+        "resizable": false,
+        "shadow": false,
+        "visible": false,
+        "url": "dock.html"
       }
     ],
     "security": {
-      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self' asset: http://asset.localhost; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "devCsp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; media-src 'self' asset: http://asset.localhost; connect-src 'self' ws://localhost:1420 http://localhost:1420 ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "assetProtocol": {
+        "enable": true,
+        "scope": []
+      }
     }
   },
   "bundle": {

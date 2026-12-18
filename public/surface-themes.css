@@ -1,0 +1,82 @@
+/* Shared material library: shell surfaces, Settings swatches, and playgrounds use
+   the same paint. No remote texture, pseudo-element, filter, canvas or shader. */
+[data-accent="ice_blue"] { --s8-accent: #96afff; --s8-accent-rgb: 150 175 255; }
+[data-accent="cyan"]     { --s8-accent: #5cdced; --s8-accent-rgb: 92 220 237; }
+[data-accent="indigo"]   { --s8-accent: #7e8eff; --s8-accent-rgb: 126 142 255; }
+[data-accent="emerald"]  { --s8-accent: #67ddad; --s8-accent-rgb: 103 221 173; }
+[data-accent="violet"]   { --s8-accent: #c299ff; --s8-accent-rgb: 194 153 255; }
+[data-accent="rose"]     { --s8-accent: #f39aaa; --s8-accent-rgb: 243 154 170; }
+[data-accent="coral"]    { --s8-accent: #ff947d; --s8-accent-rgb: 255 148 125; }
+[data-accent="amber"]    { --s8-accent: #f5bf66; --s8-accent-rgb: 245 191 102; }
+[data-accent="lime"]     { --s8-accent: #b7dc71; --s8-accent-rgb: 183 220 113; }
+[data-accent="teal"]     { --s8-accent: #55d1bf; --s8-accent-rgb: 85 209 191; }
+[data-accent="lavender"] { --s8-accent: #d2bbff; --s8-accent-rgb: 210 187 255; }
+[data-accent="white"]    { --s8-accent: #edf3ff; --s8-accent-rgb: 237 243 255; }
+
+[data-surface="obsidian"] {
+  --s8-edge: #080a10; --s8-rim: #a7b7de;
+  --s8-image: radial-gradient(100% 120% at 50% 130%,#39405877,transparent 75%),linear-gradient(155deg,#242937,#0e111a 47%,#08090e);
+}
+[data-surface="oled"] {
+  --s8-edge: #000; --s8-rim: #838492;
+  --s8-image: linear-gradient(155deg,#101015 0%,#000 38%,#000);
+}
+[data-surface="slate"] {
+  --s8-edge: #293040; --s8-rim: #c8d3e1;
+  --s8-image: radial-gradient(100% 120% at 88% 108%,#71809459,transparent 70%),linear-gradient(150deg,#465163,#252f3c 44%,#131924);
+}
+[data-surface="chroma"] {
+  --s8-edge: #303b4b; --s8-rim: #d7f4ff; --s8-size: 220% 180%,170% 145%,100% 100%;
+  --s8-image: linear-gradient(121deg,transparent 24%,#80cde140 39%,#eaf5fa9c 45%,#8296ad48 49%,transparent 57%),
+    radial-gradient(ellipse at 62% -17%,#c1ccdc 0%,#7b899d 19%,#3b4658 34%,#1c2431 41%,#778499 49%,#303f50 56%,transparent 68%),
+    linear-gradient(153deg,#253343,#a9b7c6 22%,#263140 39%,#303c51 58%,#141b26 76%,#65768b);
+}
+[data-surface="chroma_black"] {
+  --s8-edge: #11151d; --s8-rim: #a5b7d6; --s8-size: 240% 170%,170% 150%,100% 100%;
+  --s8-image: linear-gradient(122deg,transparent 27%,#788eae0d 35%,#8ca2b544 43%,#8d79aa22 46%,#35465706 51%,transparent 61%),
+    radial-gradient(ellipse at 70% -30%,#687385 0%,#35424e 33%,#10161d 48%,#313140 57%,#080b10 65%,transparent 70%),
+    linear-gradient(145deg,#090b11,#171c24 34%,#292a37 40%,#07090e 63%,#1c2530);
+}
+[data-surface="rose"] {
+  --s8-edge: #34212a; --s8-rim: #eeb2bd;
+  --s8-image: radial-gradient(90% 140% at 8% -36%,#eda3a79e,transparent 76%),radial-gradient(90% 150% at 100% 130%,#a9476e91,transparent 66%),linear-gradient(150deg,#663743,#38202b 44%,#1b1320);
+}
+[data-surface="lavender"] {
+  --s8-edge: #312b48; --s8-rim: #dacaef;
+  --s8-image: radial-gradient(95% 135% at 13% -22%,#c3b5f085,transparent 72%),radial-gradient(110% 145% at 98% 127%,#9369b694,transparent 61%),linear-gradient(145deg,#504763,#322b47 48%,#1c172c);
+}
+[data-surface="peach"] {
+  --s8-edge: #432c2a; --s8-rim: #efb69c;
+  --s8-image: radial-gradient(85% 140% at 8% -14%,#f6b98385,transparent 73%),radial-gradient(94% 145% at 90% 128%,#bc634c91,transparent 65%),linear-gradient(142deg,#6d483d,#452b2e 43%,#221922);
+}
+[data-surface="sakura"] {
+  --s8-edge: #4e3447; --s8-rim: #ffd2e2; --s8-size: 225% 130%,100% 100%,100% 100%;
+  --s8-image: linear-gradient(117deg,transparent 22%,#f6b6d72c 36%,#ffe2ea5c 41%,transparent 52%),
+    radial-gradient(95% 150% at 80% -35%,#d8a8d384,transparent 69%),
+    linear-gradient(145deg,#916979,#523147 40%,#2a2032 64%,#684054);
+}
+[data-surface="candy"] {
+  --s8-edge: #363346; --s8-rim: #dccffb; --s8-size: 225% 165%,170% 155%,100% 100%;
+  --s8-image: linear-gradient(130deg,transparent 18%,#85dbde52 29%,#c7c1f374 37%,#ffb8cc6b 43%,#ffd8a347 51%,transparent 62%),
+    radial-gradient(105% 145% at 82% 115%,#ba7fc259,transparent 65%),
+    linear-gradient(135deg,#263b48,#393048 44%,#253449 70%,#533851);
+}
+.s8-surface[data-surface] {
+  background-image:var(--s8-image);
+  background-size:var(--s8-size,100% 100%);
+  background-repeat:no-repeat;
+  background-position:35% 35%,48% 50%,50% 50%;
+}
+.s8-surface:is([data-surface="chroma"],[data-surface="chroma_black"],[data-surface="sakura"],[data-surface="candy"]) {
+  animation:s8-surface-flow 14s ease-in-out infinite alternate;
+}
+.s8-surface[data-surface="chroma_black"] { animation-duration:20s; }
+.s8-surface[data-surface="sakura"] { animation-duration:18s; }
+@keyframes s8-surface-flow {
+  from {background-position:12% 20%,32% 38%,50% 50%}
+  to {background-position:88% 65%,75% 58%,50% 50%}
+}
+/* Keep the same painted material when quiet; stop rather than switching to a blank surface. */
+:is([data-s8-quiet="true"],[data-quiet="true"],[data-profile="battery"],[data-shown="false"]) .s8-surface,
+.s8-surface[data-s8-quiet="true"] { animation-play-state:paused!important; }
+@media (prefers-reduced-motion:reduce) { .s8-surface[data-surface] { animation-play-state:paused!important; } }

@@ -1,10 +1,9 @@
 //! Right-click menu for the Windows notification area; hiding never quits the app.
-use crate::features::notch::controller::notch_window;
-use crate::platform::windows::window::Monitor;
+use crate::preferences::change;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
-    AppHandle, Manager,
+    AppHandle,
 };
 
 pub fn install(app: &AppHandle) -> Result<(), String> {
@@ -12,11 +11,17 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
         MenuItem::with_id(app, id, title, true, None::<&str>)
             .map_err(|e| format!("create tray item '{title}': {e}"))
     };
-    let show = item("notch-show", "Show Notch")?;
-    let hide = item("notch-hide", "Hide Notch")?;
+    let show = item("notch-show", "Show Notch / Island")?;
+    let hide = item("notch-hide", "Hide Notch / Island")?;
+    let dock_show = item("dock-show", "Show Floating Dock")?;
+    let dock_hide = item("dock-hide", "Hide Floating Dock")?;
+    let settings = item("notch-settings", "Settings...")?;
     let quit = item("notch-quit", "Quit")?;
-    let menu = Menu::with_items(app, &[&show, &hide, &quit])
-        .map_err(|e| format!("create tray menu: {e}"))?;
+    let menu = Menu::with_items(
+        app,
+        &[&show, &hide, &dock_show, &dock_hide, &settings, &quit],
+    )
+    .map_err(|e| format!("create tray menu: {e}"))?;
     // tauri-build embeds icons/icon.ico as the Windows application icon.
     let icon = app
         .default_window_icon()
@@ -28,26 +33,26 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| {
             let result = match event.id.as_ref() {
-                "notch-show" => notch_window(app).and_then(|win| {
-                    let monitor = app
-                        .try_state::<Monitor>()
-                        .ok_or("cursor monitor not installed")?;
-                    win.show().map_err(|e| e.to_string())?;
-                    monitor.visible(true);
-                    Ok(())
-                }),
-                "notch-hide" => notch_window(app).and_then(|win| {
-                    let monitor = app
-                        .try_state::<Monitor>()
-                        .ok_or("cursor monitor not installed")?;
-                    win.hide().map_err(|e| e.to_string())?;
-                    monitor.visible(false);
-                    Ok(())
-                }),
+                "notch-settings" => crate::preferences::open(app),
+                "notch-show" | "notch-hide" | "dock-show" | "dock-hide" => {
+                    let id = event.id.as_ref().to_string();
+                    change(
+                        app,
+                        move |s| {
+                            let mut n = s.clone();
+                            match id.as_str() {
+                                "notch-show" => n.bar_enabled = true,
+                                "notch-hide" => n.bar_enabled = false,
+                                "dock-show" => n.dock_enabled = true,
+                                _ => n.dock_enabled = false,
+                            };
+                            Ok(n)
+                        },
+                        None,
+                    )
+                    .map(|_| ())
+                }
                 "notch-quit" => {
-                    if let Some(monitor) = app.try_state::<Monitor>() {
-                        monitor.stop();
-                    }
                     app.exit(0);
                     return;
                 }

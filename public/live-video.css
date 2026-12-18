@@ -1,0 +1,19 @@
+/* Step 8.1 only: no style applies to any of the original 10 materials. */
+[data-surface="custom_skin"] {
+  --s8-edge:#182230;--s8-rim:#bccbdf;
+  --s8-image:radial-gradient(100% 150% at 90% 120%,#47718145,transparent 68%),linear-gradient(135deg,#273143,#131a28 52%,#141c28);
+}
+[data-surface="live_video"] {
+  --s8-edge:rgb(var(--lv-edge-rgb,64 84 127)/.72);
+  --s8-rim:rgb(var(--lv-rgb,115 147 206));
+  --s8-image:radial-gradient(130% 170% at 15% 0%,rgb(var(--lv-rgb,115 147 206)/.54),transparent 70%),radial-gradient(90% 120% at 96% 90%,rgb(var(--lv-edge-rgb,64 84 127)/.62),transparent 78%),linear-gradient(145deg,#151a28,#090b11 70%);
+}
+[data-lv-paint][data-lv-active="true"] { --shell-rgb:var(--lv-rgb,115 147 206); }
+.lv-host {position:absolute;inset:0;display:block;overflow:hidden;border-radius:inherit;pointer-events:none;}
+.lv-host:not([data-lv-video="true"]) {display:none;}
+.lv-film {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;pointer-events:none;}
+.lv-host[data-lv-video="true"]::after {
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(180deg,#05091320,#05081133 35%,#0406108c);box-shadow:inset 0 0 0 1px rgb(var(--lv-rgb,115 147 206)/.36);
+}
+.lv-host:is([data-lv-state="fallback"],[data-lv-state="unselected"])::after {display:none}

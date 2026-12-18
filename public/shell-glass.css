@@ -1,0 +1,59 @@
+/* The same physical materials are used by the live Dock and the Settings playground.
+   This sheet deliberately owns no global resets or screen coordinates. */
+.orb-skin, .shell-pop { --shell-fg: rgb(var(--shell-rgb,150 175 255)); }
+.orb-skin {
+  position:absolute; inset:0; display:grid; place-items:center; isolation:isolate; overflow:hidden;
+  pointer-events:none; border-radius:50%; color:color-mix(in srgb,var(--shell-fg),white 47%);
+  background:
+    radial-gradient(62% 39% at var(--orb-hot-x,33%) var(--orb-hot-y,17%),rgb(255 255 255/.13),transparent 95%),
+    radial-gradient(85% 82% at 67% 106%,rgb(var(--shell-rgb,150 175 255)/.36),transparent 83%),
+    radial-gradient(69% 67% at 26% 26%,var(--shell-top,#222837),var(--shell-base,#090b12) 83%,#06070b);
+  box-shadow:inset 0 0 0 1px rgb(var(--shell-rgb,150 175 255)/.48),inset 0 1px 0 1px #ffffff38,
+    inset 0 -1px 1px 1px #0009,inset 0 -5px 9px -6px var(--shell-fg);
+}
+.orb-skin::after { content:"";position:absolute;inset:7.2%;border-radius:50%;
+  border:1px solid rgb(var(--shell-rgb,150 175 255)/.13);border-top-color:rgb(255 255 255/.18); }
+.orb-aura,.orb-glint { position:absolute;inset:0;border-radius:50%;pointer-events:none; }
+.orb-aura { background:radial-gradient(closest-side at 50% 58%,rgb(var(--shell-rgb,150 175 255)/.40),transparent 89%);
+  animation:shell-breathe 4.8s ease-in-out infinite alternate; }
+.orb-glint { background:conic-gradient(from 165deg,transparent 0deg 242deg,rgb(255 255 255/.08) 264deg,rgb(240 246 255/.93) 277deg,transparent 298deg);
+  mask:radial-gradient(closest-side,transparent calc(100% - 1.7px),#000 calc(100% - 1px)); animation:shell-sweep 12s linear infinite; }
+.orb-mark { position:absolute;inset:15%;width:70%;height:70%;overflow:visible;filter:drop-shadow(0 1px 2px #000a) drop-shadow(0 0 3px rgb(var(--shell-rgb,150 175 255)/.3)); }
+@keyframes shell-breathe { from{opacity:.35;scale:.88} to{opacity:.96;scale:1.06} }
+@keyframes shell-sweep { to{transform:rotate(360deg)} }
+[data-pulse="off"] .orb-aura,.orb-skin[data-pulse="off"] .orb-aura { animation:none;opacity:.38; }
+[data-quiet="true"] :is(.orb-aura,.orb-glint),[data-profile="battery"] :is(.orb-aura,.orb-glint) {animation:none}
+[data-profile="balanced"] .orb-glint { animation:none; }
+.shell-pop {
+  box-sizing:border-box; width:200px;max-width:100%; padding:6px;
+  font:500 12px/1.2 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  color:#eff2fa; text-align:left; pointer-events:auto; user-select:none; z-index:20;
+  background:radial-gradient(125% 100% at 105% 0%,rgb(var(--shell-rgb,150 175 255)/.13),transparent 64%),
+  linear-gradient(150deg,#191d29fc,#0d1019fc 65%); border:1px solid #a7b3d345; border-radius:13px;
+  box-shadow:inset 0 1px 0 #ffffff17,0 8px 23px -12px #000c,0 1px 4px #0006;
+  transform-origin:var(--menu-pivot,50% 0%); animation:shell-pop-in .18s cubic-bezier(.22,.95,.3,1.16) both;
+}
+.shell-pop[hidden] {display:none!important}
+.shell-pop header { display:flex;align-items:center;gap:6px;padding:4px 6px 7px;margin:0 0 3px;border-bottom:1px solid #a7b3d32a;
+  color:#b6c1da; font:650 9px/1.3 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;letter-spacing:.13em;}
+.shell-pop header>i,.shell-current { width:5px;height:5px;background:var(--shell-fg);box-shadow:0 0 6px var(--shell-fg);border-radius:50%;flex:none; }
+.shell-pop header small {margin-left:auto;font:600 8px/1.3 "Segoe UI",system-ui,sans-serif;color:#98a5bd;letter-spacing:.09em}
+.shell-pop button { position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;gap:8px;width:100%;
+  box-sizing:border-box;min-height:30px;padding:6px 8px;border:1px solid transparent;border-radius:7px;
+  color:#dbe1f2;background:transparent;font:inherit;text-align:left;cursor:pointer; margin:0;
+  transition:background .14s,transform .14s,border-color .14s;animation:shell-item .19s both; }
+.shell-pop button:nth-of-type(2){animation-delay:20ms}.shell-pop button:nth-of-type(3){animation-delay:40ms}.shell-pop button:nth-of-type(4){animation-delay:60ms}
+.shell-pop button::before {content:"";position:absolute;inset:0;z-index:-1;opacity:0;
+  background:radial-gradient(90px at var(--hot-x,30%) var(--hot-y,40%),rgb(var(--shell-rgb,150 175 255)/.24),transparent),linear-gradient(110deg,transparent 25%,#ffffff12 48%,transparent 70%);
+  background-size:auto,220% 100%;transition:opacity .18s,background-position .25s}
+.shell-pop button:is(:hover,:focus-visible) {outline:none;box-shadow:inset 0 1px 0 #ffffff12;border-color:#a3b9ff42;background:rgb(var(--shell-rgb,150 175 255)/.08)}
+.shell-pop button:is(:hover,:focus-visible)::before {opacity:1;background-position:center,75% 50%}
+.shell-pop button:active {transform:scale(.96)}
+.shell-pop svg {width:16px;height:16px;display:block;flex:none;color:var(--shell-fg)}
+.shell-pop button>span { flex:1;white-space:nowrap }
+.shell-click-ink {position:absolute;pointer-events:none;border-radius:50%;background:rgb(var(--shell-rgb,150 175 255)/.25);transform:translate(-50%,-50%);z-index:-1;}
+@keyframes shell-pop-in {from{opacity:0;transform:translateY(-3px) scale(.955)}to{opacity:1;transform:none}}
+@keyframes shell-item {from{opacity:0;translate:0 -2px}to{opacity:1;translate:none}}
+@media(prefers-reduced-motion:reduce){:root:not([data-motion-mode="off"]) :is(.orb-aura,.orb-glint,.shell-pop,.shell-pop button){animation:none!important}}
+[data-quiet="true"] :is(.shell-pop,.shell-pop button) {animation:none!important;transition:none!important}
+.shell-pop button:nth-of-type(5){animation-delay:80ms}

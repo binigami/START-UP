@@ -1,0 +1,44 @@
+/* Intrinsic skins: all proportions follow the host orb, from picker tile to desktop. */
+.dock-skin-host { position:absolute; inset:0; display:grid; place-items:center; border-radius:inherit; pointer-events:none; overflow:hidden; color:var(--skin-color,var(--s8-accent,var(--accent,#a7caff))); }
+.dock-skin-host>* { display:block; pointer-events:none; }
+.skin-original-mark { width:70%; height:70%; color:color-mix(in srgb,currentColor,white 47%); filter:drop-shadow(0 1px 2px #000a) drop-shadow(0 0 3px color-mix(in srgb,currentColor 30%,transparent)); }
+.skin-pet-seat { width:85%; height:79%; align-self:center; margin-top:1%; position:relative; }
+.skin-chrome,.skin-pulse,.skin-core { position:relative; width:76%; height:76%; border-radius:50%; overflow:hidden; }
+.skin-chrome { box-shadow:0 1px 2px #01020ca8; background:#69778d; }
+.skin-chrome-glass { position:absolute; inset:-22%; border-radius:50%; background:
+ radial-gradient(ellipse at 39% 21%,#fff 0%,#fefeffa8 4%,transparent 21%),
+ linear-gradient(150deg,#e2dafa 8%,#626982 24%,#b2dae9 39%,#e0eff9 46%,#333c52 49%,#111629 61%,#7e7c9a 76%,#3c4a6a 90%);
+ animation:skin-chrome-sheen 8s ease-in-out infinite alternate; }
+.skin-chrome-rim { position:absolute; inset:0; border-radius:50%; box-shadow:inset 0 0 0 1px #eaf0ff85,inset -1px -2px 4px color-mix(in srgb,currentColor 65%,transparent); }
+@keyframes skin-chrome-sheen { from { transform:rotate(-14deg) } to { transform:rotate(20deg) } }
+.skin-pulse { display:grid; place-items:center; overflow:visible; }
+.skin-wave,.skin-wave-second { position:absolute; inset:7%; border-radius:50%; border:1px solid currentColor; opacity:.8; animation:skin-wave-out 3s ease-out infinite; }
+.skin-wave-second { inset:22%; opacity:.55; animation-delay:-1.5s; }
+.skin-pulse-center,.skin-core-seed { position:absolute; inset:39%; border-radius:50%; background:radial-gradient(circle at 38% 30%,#fff,currentColor 65%); box-shadow:0 0 7px currentColor; }
+@keyframes skin-wave-out { 0% { transform:scale(.72); opacity:.25 } 32% { opacity:.92 } 100% { transform:scale(1.06); opacity:.32 } }
+.skin-core { background:radial-gradient(circle,color-mix(in srgb,currentColor 15%,transparent),transparent 60%); }
+.skin-core-seed { inset:40%; box-shadow:0 0 3px currentColor, 0 0 8px color-mix(in srgb,currentColor 40%,transparent); }
+.dock-skin-host[data-skin-quiet="true"] *, [data-s8-quiet="true"] .dock-skin-host * { animation-play-state:paused!important; }
+@media(prefers-reduced-motion:reduce){.dock-skin-host * { animation-play-state:paused!important; }}
+
+/* Step 8.1 faceplates. No pointer target is added: the OS hit-test and previous
+   press, ripple, drag, and snap paths still own interaction. */
+.dock-skin-host > .d81-face {width:99%;height:99%;display:block;overflow:visible}
+.d81-wheel-hint {opacity:0;transform:rotate(-12deg) scale(.93);transform-origin:50% 50%;transition:opacity .15s,transform .26s cubic-bezier(.2,.85,.25,1)}
+.d81-light-echo {opacity:0;transform-origin:50% 50%}
+.d81-dial {transition:filter .16s}
+:is(#orb[data-over="true"],#orb:hover,.orb-v2.hovering,.demo-orb:hover,.skin-grid button:hover,.skin-grid button:focus-visible,[data-ring-preview="true"]) .d81-wheel-hint {
+  opacity:.85;transform:rotate(0) scale(1)
+}
+:is(#orb[data-over="true"],#orb:hover,.orb-v2.hovering,.demo-orb:hover,.skin-grid button:hover) .d81-light-echo {
+  animation:d81-watch-pulse 1.9s ease-out infinite
+}
+@keyframes d81-watch-pulse {0%{opacity:.48;transform:scale(.96)}80%,100%{opacity:0;transform:scale(1.19)}}
+:is(#orb.pressing,.demo-orb:active,.skin-grid button:active) .d81-dial {filter:brightness(1.23)}
+.dock-anchor:has([data-dock-skin="omnitrix"]) .orb-effects {--shell-rgb:169 249 85}
+.orb-v2:has([data-dock-skin="omnitrix"]) > .orb-ring {border-color:#a9f955;box-shadow:0 0 7px #9aef596b}
+.d81-ball-body,.d81-ball-latch {transform-origin:50% 53.5%;transition:transform .28s cubic-bezier(.2,1.45,.4,1)}
+:is(#orb.pressing,.demo-orb:active,.skin-grid button:active) .d81-ball-body {transform:translateY(1px) scale(.985,.95)}
+:is(#orb.pressing,.demo-orb:active,.skin-grid button:active) .d81-ball-latch {transform:scale(.89)}
+.dock-skin-host[data-skin-quiet="true"] .d81-face * {animation:none!important;transition:none!important}
+@media(prefers-reduced-motion:reduce){.d81-face *{animation:none!important;transition:none!important}}

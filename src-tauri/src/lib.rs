@@ -1,39 +1,54 @@
 mod features;
+mod media;
 mod platform;
+mod preferences;
+mod settings;
+mod shells;
 #[cfg(windows)]
 mod tray;
 
-use features::notch::{controller, positioning};
-#[cfg(windows)]
-use {platform::windows::window::Monitor, tauri::Manager};
+use features::notch::controller;
+use tauri::Manager;
 
 fn start(app: &tauri::AppHandle) -> Result<(), String> {
-    let win = controller::notch_window(app)?;
-    positioning::place_top_center(&win)?;
+    let path = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("app config directory: {e}"))?
+        .join("settings.json");
+    let saved = settings::load(&path).map_err(|e| format!("load settings: {e}"))?;
+    app.manage(settings::Store {
+        path,
+        current: std::sync::Mutex::new(saved.clone()),
+    });
+    media::on_start(app, &saved);
+    let desktop = shells::Desktop::start(app, &saved)?;
+    app.manage(desktop);
     #[cfg(windows)]
-    {
-        tray::install(app)?;
-        let monitor = Monitor::start(win.clone())?;
-        if !app.manage(monitor) {
-            return Err("a cursor monitor is already installed".into());
-        }
-        let monitor = app.state::<Monitor>();
-        if let Err(e) = win.show() {
-            monitor.stop();
-            return Err(format!("show prepared notch: {e}"));
-        }
-        monitor.visible(true);
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    win.show().map_err(|e| format!("show prepared notch: {e}"))
+    tray::install(app)?;
+    app.state::<shells::Desktop>().refresh(app, &saved, None)
 }
 
 pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
-            controller::notch_connect,
-            controller::notch_shape
+            media::pick_live_video,
+            media::clear_live_video,
+            media::live_video_source,
+            controller::shell_layout,
+            controller::shell_ready,
+            controller::shell_geometry,
+            controller::shell_drag,
+            controller::shell_action,
+            preferences::settings_patch,
+            preferences::settings_path,
+            preferences::list_monitors,
+            preferences::reset_bar_position,
+            preferences::reset_dock_position,
+            preferences::pulse_dock_preview,
+            preferences::settings_get,
+            preferences::settings_save,
+            preferences::settings_reset
         ])
         .setup(|app| {
             start(app.handle()).map_err(|error| {
@@ -44,9 +59,8 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("failed to build Start Up Notch")
         .run(|_app, _event| {
-            #[cfg(windows)]
             if matches!(_event, tauri::RunEvent::Exit) {
-                if let Some(monitor) = _app.try_state::<Monitor>() {
+                if let Some(monitor) = _app.try_state::<shells::Desktop>() {
                     monitor.stop();
                 }
             }
