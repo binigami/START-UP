@@ -8,6 +8,12 @@
 <link rel="stylesheet" href="shell-glass.css">
 <link rel="stylesheet" href="surface-themes.css"><link rel="stylesheet" href="pets.css">
 <link rel="stylesheet" href="live-video.css">
+<link rel="stylesheet" href="bar-menu.css">
+<link rel="stylesheet" href="conversion-shell.css"><link rel="stylesheet" href="compression-panel.css">
+<link rel="stylesheet" href="desktop-effects.css">
+<link rel="stylesheet" href="shell-motion.css">
+<link rel="stylesheet" href="media-panel.css">
+<link rel="stylesheet" href="desktop-tools.css">
 </head>
 <body>
 
@@ -20,25 +26,30 @@
     <div class="glow"></div>
 
     <!-- Sleeping cat uses the original local Lottie; other poses share the Settings sprite renderer. -->
-    <div class="ly l-idle">
+    <div class="ly l-idle" id="bar-opener" role="button" tabindex="0" aria-label="Open bar menu" aria-controls="bar-menu" aria-expanded="false">
       <div id="bar-pet" aria-hidden="true"></div>
       <time class="rest-clock"></time><time class="rest-date"></time><i class="rest-dot" aria-hidden="true"></i>
     </div>
 
-    <!-- Expanded: large clock, date, brand hint. -->
-    <div class="ly l-exp">
-      <div class="bigclock"><span class="hh">--</span><i>:</i><span class="mm">--</span><small class="mer">PM</small></div>
-      <div class="bdate">—</div>
-      <div class="hint">Start Up Notch</div>
+    <div id="bar-conversion" data-shell-no-drag hidden></div>
+
+    <!-- The clock and date remain part of the expanded header, above the material. -->
+    <div class="ly l-exp" id="bar-menu">
+      <div class="bar-time-block">
+        <div class="bigclock"><span class="hh">--</span><i>:</i><span class="mm">--</span><small class="mer">PM</small></div>
+        <div class="bdate">—</div>
+      </div>
     </div>
 
   </div>
 </div>
 
+<script src="media-wheel.js"></script><script src="media-panel.js"></script><script src="shelf.js"></script><script src="clipboard.js"></script><script src="desktop-tools.js"></script>
 <script src="vendor/lottie.min.js"></script>
 <script src="pets.js"></script>
 <script src="live-video.js"></script>
-<script src="shell-runtime.js"></script>
+<script src="compression-panel.js"></script><script src="conversion-shell.js"></script><script src="desktop-effects.js"></script><script src="shell-runtime.js"></script>
+<script src="bar-menu.js"></script>
 <script src="notch.js"></script>
 </body>
 </html>

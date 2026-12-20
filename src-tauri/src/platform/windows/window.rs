@@ -65,6 +65,9 @@ pub fn maximized() -> Option<bool> {
         Some(IsZoomed(w) != 0)
     }
 }
+pub fn left_down() -> bool {
+    unsafe { GetAsyncKeyState(VK_LBUTTON as i32) < 0 }
+}
 pub fn keys() -> (bool, bool) {
     unsafe {
         (
@@ -72,6 +75,44 @@ pub fn keys() -> (bool, bool) {
             GetAsyncKeyState(VK_ESCAPE as i32) < 0,
         )
     }
+}
+/// Return focus on an explicit menu close only if the user's foreground
+/// window is still ours and the previous HWND still belongs to the same PID.
+#[derive(Clone, Copy)]
+pub struct FocusTarget {
+    hwnd: usize,
+    pid: u32,
+}
+pub fn capture_focus(win: &WebviewWindow) -> Result<Option<FocusTarget>, String> {
+    let own = win.hwnd().map_err(|e| e.to_string())?.0;
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() || hwnd == own {
+        return Ok(None);
+    }
+    let mut pid = 0;
+    Ok(
+        (unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } != 0).then_some(FocusTarget {
+            hwnd: hwnd as usize,
+            pid,
+        }),
+    )
+}
+pub fn restore_focus(win: &WebviewWindow, previous: Option<FocusTarget>) -> Result<(), String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+    if let Some(p) = previous {
+        let own = win.hwnd().map_err(|e| e.to_string())?.0;
+        let mut pid = 0;
+        if unsafe { GetForegroundWindow() } == own
+            && unsafe { GetWindowThreadProcessId(p.hwnd as HWND, &mut pid) } != 0
+            && pid == p.pid
+        {
+            // Windows retains the final say on foreground activation.
+            unsafe {
+                SetForegroundWindow(p.hwnd as HWND);
+            }
+        }
+    }
+    Ok(())
 }
 // Scope the shell policy strictly to each shell's owner thread and HWND.
 // Tao rebuilds extended styles on click-through changes. Catch the proposed
@@ -87,6 +128,14 @@ use windows_sys::Win32::{
         },
     },
 };
+// The visible 40 ms worker observes these messages without enumerating displays
+// on every tick. Hidden shells simply place from a fresh snapshot on Show.
+use std::sync::atomic::{AtomicU64, Ordering};
+static DISPLAY_EPOCH: AtomicU64 = AtomicU64::new(1);
+pub fn display_epoch() -> u64 {
+    DISPLAY_EPOCH.load(Ordering::Acquire)
+}
+
 const SUBCLASS: usize = 0x4e544348;
 fn shell_bits(bits: u32) -> u32 {
     (bits | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW
@@ -99,6 +148,14 @@ unsafe extern "system" fn shell_guard(
     id: usize,
     _: usize,
 ) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_SETWORKAREA, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE,
+    };
+    if matches!(msg, WM_DISPLAYCHANGE | WM_DPICHANGED)
+        || (msg == WM_SETTINGCHANGE && wp == SPI_SETWORKAREA as usize)
+    {
+        DISPLAY_EPOCH.fetch_add(1, Ordering::Release);
+    }
     if msg == WM_NCDESTROY {
         unsafe {
             RemoveWindowSubclass(hwnd, Some(shell_guard), id);
@@ -164,20 +221,6 @@ pub fn ensure_shell_style(win: &WebviewWindow) -> Result<(), String> {
     }
     Ok(())
 }
-#[cfg(test)]
-mod shell_tests {
-    use super::*;
-    #[test]
-    fn preserves_unrelated_bits() {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-        };
-        let keep = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
-        assert_eq!(shell_bits(keep | WS_EX_APPWINDOW), keep | WS_EX_TOOLWINDOW);
-        assert_eq!(shell_bits(0), WS_EX_TOOLWINDOW);
-    }
-}
-
 /// Consult the OS only when a shell starts a native travel/hide transition.
 pub fn animation_enabled() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -193,4 +236,46 @@ pub fn animation_enabled() -> bool {
         )
     };
     enabled != 0
+}
+
+/// Move and resize the frameless shell in one native update. Two calls can paint
+/// the old client at its new origin before WebView2 sees its new viewport.
+pub fn place_atomic(
+    w: &WebviewWindow,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    let h = w.hwnd().map_err(|e| e.to_string())?.0;
+    if unsafe {
+        SetWindowPos(
+            h,
+            std::ptr::null_mut(),
+            x,
+            y,
+            width as i32,
+            height as i32,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    } == 0
+    {
+        Err(std::io::Error::last_os_error().to_string())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+    #[test]
+    fn preserves_unrelated_bits() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        };
+        let keep = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+        assert_eq!(shell_bits(keep | WS_EX_APPWINDOW), keep | WS_EX_TOOLWINDOW);
+        assert_eq!(shell_bits(0), WS_EX_TOOLWINDOW);
+    }
 }

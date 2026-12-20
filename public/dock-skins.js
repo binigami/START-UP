@@ -57,7 +57,7 @@
       path("M33.2 31.7L66.8 31.7L52.6 49.1H47.4Z",lime,{stroke:"#bef879","stroke-width":1,"stroke-linejoin":"round"},dial);
       path("M47.4 50.9H52.6L66.8 68.3H33.2Z",lime,{stroke:"#90d760","stroke-width":1,"stroke-linejoin":"round"},dial);
       path("M27 37A27 27 0 0 1 54 23.6","none",{stroke:"#efffe7","stroke-width":1.4,opacity:.32,"stroke-linecap":"round"});
-      // Decorative closed-state preview only. No menu items or radial actions.
+      // The six bezel marks are the closed-state echo of the interactive wheel.
       const ring = el("g",{class:"d81-wheel-hint",fill:"none",stroke:"#b6ff66","stroke-width":2.5,"stroke-linecap":"round"},svg);
       for(const angle of [0,60,120,180,240,300])
         path("M34.2 13.4A40 40 0 0 1 54.8 10.3","none",{transform:"rotate("+angle+" 50 50)"},ring);
@@ -123,6 +123,7 @@
       const name = Object.hasOwn(skins,options.skin) ? options.skin : "icon_orb";
       host.dataset.dockSkin = name;
       host.dataset.skinQuiet = String(Boolean(options.paused || !options.active));
+      host.dataset.wheelLinked = String(Boolean(options.wheelOpen && name === "omnitrix"));
       if (options.accent && CSS.supports("color", options.accent)) {
         host.style.setProperty("--skin-color",options.accent);
         host.style.setProperty("--pet-accent",options.accent);
@@ -145,7 +146,7 @@
       mounted?.destroy?.();
       host.replaceChildren();
       host.classList.remove("dock-skin-host");
-      delete host.dataset.dockSkin; delete host.dataset.skinQuiet;
+      delete host.dataset.dockSkin; delete host.dataset.skinQuiet; delete host.dataset.wheelLinked;
       host.style.removeProperty("--skin-color"); host.style.removeProperty("--pet-accent");
     }};
   }

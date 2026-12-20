@@ -69,17 +69,7 @@ fn app_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())?
         .join("live-video"))
 }
-fn linked(m: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        m.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT, including junctions
-    }
-    #[cfg(not(windows))]
-    {
-        m.file_type().is_symlink()
-    }
-}
+use crate::platform::storage::linked;
 fn safe_dir(dir: &Path, create: bool) -> Result<(), String> {
     if create {
         fs::create_dir_all(dir).map_err(|e| format!("Create local video directory: {e}"))?;
@@ -107,7 +97,7 @@ fn granted(app: &AppHandle, dir: &Path, key: &str) -> Result<Option<PathBuf>, St
         .map_err(|e| format!("Allow selected video: {e}"))?;
     Ok(Some(p))
 }
-pub(crate) fn on_start(app: &AppHandle, s: &Settings) {
+pub(crate) fn on_start(app: &AppHandle, s: &Settings, allow_sweep: bool) {
     let Ok(dir) = app_dir(app) else { return };
     if safe_dir(&dir, false).is_err() {
         return;
@@ -117,13 +107,18 @@ pub(crate) fn on_start(app: &AppHandle, s: &Settings) {
             eprintln!("[video] {e}");
         }
     }
+    if allow_sweep {
+        sweep_unreferenced(&dir, s.live_video_cache_key.as_deref(), SystemTime::now());
+    }
+}
+fn sweep_unreferenced(dir: &Path, active: Option<&str>, now: SystemTime) {
     // Sweep abandoned imports or files a previous WebView held open. Wait a
     // day before deleting unknown-old entries so another live import is safe.
-    if let Ok(entries) = fs::read_dir(&dir) {
+    if let Ok(entries) = fs::read_dir(dir) {
         for ent in entries.flatten() {
             let name = ent.file_name();
             let name = name.to_string_lossy();
-            if !valid_key(&name) || s.live_video_cache_key.as_deref() == Some(name.as_ref()) {
+            if !valid_key(&name) || active == Some(name.as_ref()) {
                 continue;
             }
             let p = ent.path();
@@ -132,7 +127,7 @@ pub(crate) fn on_start(app: &AppHandle, s: &Settings) {
                     && !linked(&m)
                     && m.modified()
                         .ok()
-                        .and_then(|t| t.elapsed().ok())
+                        .and_then(|t| now.duration_since(t).ok())
                         .is_some_and(|age| age >= Duration::from_secs(86_400))
             }) {
                 if let Err(e) = fs::remove_file(p) {
@@ -169,6 +164,23 @@ pub(crate) fn after_commit(app: &AppHandle, previous: Option<&str>, next: &Setti
         }
     }
 }
+fn clip_available(dir: &Path, key: Option<&str>) -> bool {
+    key.and_then(|k| valid_snapshot(dir, k))
+        .is_some_and(|p| File::open(p).is_ok())
+}
+#[tauri::command]
+pub(crate) fn live_video_available(app: AppHandle, window: WebviewWindow) -> Result<bool, String> {
+    preferences::settings_only(&window)?;
+    let store = app.state::<Store>();
+    let key = store
+        .current
+        .lock()
+        .map_err(|_| "Settings unavailable.")?
+        .live_video_cache_key
+        .clone();
+    Ok(clip_available(&app_dir(&app)?, key.as_deref()))
+}
+
 #[derive(Serialize)]
 pub(crate) struct Source {
     path: PathBuf,
@@ -257,69 +269,14 @@ fn cache_copy(dir: &Path, src: &Path, ext: &str) -> Result<String, String> {
     }
     Ok(key)
 }
-#[cfg(windows)]
-fn select_file(window: &WebviewWindow) -> Result<Option<PathBuf>, String> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::UI::Controls::Dialogs::*;
-    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
-    let filter: Vec<u16> = "Video files (*.mp4;*.webm)\0*.mp4;*.webm\0\0"
-        .encode_utf16()
-        .collect();
-    let title: Vec<u16> = "Choose a local wallpaper video\0".encode_utf16().collect();
-    let mut result = vec![0u16; 32768];
-    let mut dialog = OPENFILENAMEW::default();
-    dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-    dialog.hwndOwner = hwnd;
-    dialog.lpstrFilter = filter.as_ptr();
-    dialog.nFilterIndex = 1;
-    dialog.lpstrFile = result.as_mut_ptr();
-    dialog.nMaxFile = result.len() as u32;
-    dialog.lpstrTitle = title.as_ptr();
-    dialog.Flags = OFN_EXPLORER
-        | OFN_FILEMUSTEXIST
-        | OFN_PATHMUSTEXIST
-        | OFN_NOCHANGEDIR
-        | OFN_DONTADDTORECENT;
-    // All pointers stay alive during this synchronous, owned Win32 dialog.
-    if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
-        let code = unsafe { CommDlgExtendedError() };
-        return if code == 0 {
-            Ok(None)
-        } else {
-            Err(format!("Open file picker: Windows error {code:#x}"))
-        };
-    }
-    let n = result
-        .iter()
-        .position(|&x| x == 0)
-        .ok_or("Invalid picker response.")?;
-    Ok(Some(std::ffi::OsString::from_wide(&result[..n]).into()))
-}
-#[cfg(not(windows))]
-fn select_file(_: &WebviewWindow) -> Result<Option<PathBuf>, String> {
-    Err("The native video picker is available on Windows.".into())
-}
-#[cfg(windows)]
-fn local_drive(d: &str) -> Result<(), String> {
-    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-
-    if !valid_origin(d) || d.as_bytes().get(1) != Some(&b':') {
-        return Err("Network or device paths are not supported.".into());
-    }
-    let root = [d.as_bytes()[0] as u16, b':' as u16, b'\\' as u16, 0];
-    // Fixed, removable, optical and RAM drive. Excludes mapped network drives.
-    if !matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6) {
-        return Err("Choose a video on a local drive.".into());
-    }
-    Ok(())
-}
+use crate::platform::dialog::select_file;
 fn canonical_local(src: &Path) -> Result<(PathBuf, String), String> {
     let text = src.to_str().ok_or("Unsupported filename encoding.")?;
     if !valid_origin(text) {
         return Err("Choose a local MP4 or WebM on a local drive.".into());
     }
     #[cfg(windows)]
-    local_drive(text)?; // never resolve a mapped network drive
+    crate::platform::storage::local_drive(src)?; // never resolve a mapped network drive
     let actual = src
         .canonicalize()
         .map_err(|e| format!("Resolve selected file: {e}"))?;
@@ -327,7 +284,7 @@ fn canonical_local(src: &Path) -> Result<(PathBuf, String), String> {
     #[cfg(windows)]
     let display = {
         let d = display.strip_prefix(r"\\?\").unwrap_or(display);
-        local_drive(d)?;
+        crate::platform::storage::local_drive(Path::new(d))?;
         d
     };
     if !valid_origin(display) {
@@ -470,6 +427,28 @@ mod tests {
         assert!(s
             .patch(json!({"live_video_cache_key":"clip-00000000000000000000000000000000.mp4"}))
             .is_err());
+    }
+    #[test]
+    fn sweep_keeps_active_snapshot_and_availability_tracks_missing_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "s82-media-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let keep = "clip-00000000000000000000000000000001.mp4";
+        let orphan = "clip-00000000000000000000000000000002.mp4";
+        assert!(!clip_available(&dir, Some(keep)));
+        fs::write(dir.join(keep), b"active").unwrap();
+        fs::write(dir.join(orphan), b"old").unwrap();
+        let later = SystemTime::now() + Duration::from_secs(172800);
+        sweep_unreferenced(&dir, Some(keep), later);
+        assert!(clip_available(&dir, Some(keep)));
+        assert!(!clip_available(&dir, Some(orphan)));
+        assert!(!clip_available(&dir, None));
+        fs::remove_file(dir.join(keep)).unwrap();
+        assert!(!clip_available(&dir, Some(keep)));
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn import_creates_separate_bounded_snapshot_and_rejects_mismatched_container() {

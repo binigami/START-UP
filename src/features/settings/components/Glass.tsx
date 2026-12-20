@@ -24,7 +24,7 @@ export function GlassButton({
       {...props}
       className={"glass-button " + className}
       whileHover={quiet ? undefined : { y: -1 }}
-      whileTap={quiet ? undefined : { scale: 0.96 }}
+      whileTap={quiet ? undefined : { scale: 0.97 }}
       transition={{ type: "spring", stiffness: 500, damping: 30 }}
       onPointerMove={(e) => {
         if (!quiet) {
@@ -256,13 +256,14 @@ export function PrecisionSlider({
 }) {
   const id = useId(),
     [hold, setHold] = useState(false),
+    quietSlider=useQuiet(),
     fmt = (n: number) => (format ? format(n) : n + unit);
   return (
     <div className="v-field v-slider">
       <div className="slider-label">
         <label htmlFor={id}>{label}</label>
         <output htmlFor={id} className={"value-tag" + (hold ? " holding" : "")}>
-          {fmt(value)}
+          <motion.span key={fmt(value)} initial={quietSlider?false:{opacity:.65}} animate={{opacity:1}} transition={{duration:.1}}>{fmt(value)}</motion.span>
         </output>
       </div>
       {hint && <small>{hint}</small>}

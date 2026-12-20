@@ -14,6 +14,7 @@ import {
   type Theme,
 } from "../types";
 import { GlassButton, useQuiet } from "./Glass";
+import { InlineMenu } from "./MenuSpecimen";
 import { Icon } from "./Icon";
 import { PetArt, SkinArt } from "./SurfaceArt";
 import { VideoPreviewLayer } from "./VideoPreviewLayer";
@@ -125,6 +126,24 @@ function useDrag(
     },
   };
 }
+// The previous finish is kept only for this transition; never copy pets or start a second video.
+function useGlassTransition<S extends HTMLElement>(key:string,ms:number) {
+  const host=useRef<S>(null),last=useRef<{key:string;image:string;color:string}|null>(null);
+  useLayoutEffect(()=>{
+    const el=host.current;
+    if(!el){last.current=null;return}
+    const skin=getComputedStyle(el),tint=getComputedStyle(el,"::before").backgroundImage,
+      base=skin.backgroundImage, image=[tint,base].filter(i=>i&&i!=="none").join(", ")||"none";
+    const old=last.current;last.current={key,image,color:skin.backgroundColor};
+    if(!old||old.key===key||!ms||(!old.color&&old.image==="none"))return;
+    const ghost=document.createElement("i");ghost.className="s101-old-glass";
+    ghost.setAttribute("aria-hidden","true");ghost.style.backgroundImage=old.image;
+    ghost.style.backgroundColor=old.color;el.prepend(ghost);
+    const a=ghost.animate([{opacity:1},{opacity:0}],{duration:ms,easing:"ease-in-out",fill:"both"});
+    a.finished.then(()=>ghost.remove(),()=>ghost.remove());
+    return()=>{a.cancel();ghost.remove()};
+  },[key,ms]);return host;
+}
 function Orb({
   s,
   pos,
@@ -143,9 +162,11 @@ function Orb({
   const quiet = useQuiet(),
     theme = s.dock_match_bar_theme ? s.glass_theme : s.dock_glass_theme,
     accent = s.dock_match_bar_theme ? s.accent_color : s.dock_accent_color;
+  const preset=s.dock_match_bar_theme?s.bar_shell_preset:s.dock_shell_preset;
+  const finish=useGlassTransition<HTMLSpanElement>([theme,accent,preset].join("|"),quiet?0:s.surface_crossfade_ms);
   return (
-    <span
-      className={
+    <span data-quick-style={preset||undefined}
+      data-shell-orb="" className={
         "orb-v2" +
         (small ? " small" : "") +
         (dragging ? " dragging" : "") +
@@ -162,7 +183,7 @@ function Orb({
       }
     >
       <span
-        className={"orb-skin" + surfaceClass(theme)}
+        ref={finish} className={"orb-skin" + surfaceClass(theme)}
         data-lv-paint={theme === "live_video" ? "" : undefined}
         data-surface={theme}
         data-accent={accent}
@@ -199,18 +220,20 @@ function SceneChrome({ code }: { code: string }) {
 export function PreviewStage({
   s,
   change,
-  ping,
+  ping, openEditor,
 }: {
   s: Settings;
   change: Patch;
-  ping: number;
+  ping: number; openEditor:()=>void;
 }) {
   const { sz, el } = useBounds(),
     quiet = useQuiet(),
     [inside, hover] = useState(false),
-    [open, setOpen] = useState(false),
+    [open, setOpen] = useState(s.bar_open_on_launch),
+    noHover=useRef(false),keyFocus=useRef(false),barElement=useRef<HTMLDivElement>(null),
     [hit, setHit] = useState<{ id: number; pass: boolean } | null>(null),
     [now, setNow] = useState(() => new Date());
+  const finish=useGlassTransition<HTMLDivElement>([s.glass_theme,s.accent_color,s.bar_shell_preset,s.bar_enabled].join("|"),quiet?0:s.surface_crossfade_ms);
   const island = s.bar_shape === "island",
     custom = island && s.bar_position === "custom",
     locked = s.collapsed_click_through === "passthrough_locked",
@@ -221,7 +244,8 @@ export function PreviewStage({
       setOpen(false);
       return;
     }
-    if (inside && !open) {
+    if(s.bar_pin_open){setOpen(true);return;}
+    if (inside && !open && !noHover.current && s.bar_open_trigger!=="click") {
       const t = setTimeout(() => setOpen(true), s.hover_expand_delay_ms);
       return () => clearTimeout(t);
     }
@@ -235,7 +259,7 @@ export function PreviewStage({
     s.bar_enabled,
     locked,
     s.hover_expand_delay_ms,
-    s.auto_collapse_delay_ms,
+    s.auto_collapse_delay_ms,s.bar_pin_open,s.bar_open_trigger,
   ]);
   useEffect(() => {
     if (hit) {
@@ -254,8 +278,9 @@ export function PreviewStage({
     return () => clearInterval(t);
   }, [open, s.resting_content, s.bar_enabled]);
   const k = (folded ? s.resting_scale_pct : s.open_scale_pct) / 100,
-    w = (folded ? 104 : 174) * k,
-    h = hidden && folded ? 2 : (folded ? 27 : 55) * k,
+    panelScale=Math.min(.72*k,(sz.w-20)/s.bar_expanded_width,(sz.h-9)/s.bar_expanded_height),
+    w = folded?104*k:s.bar_expanded_width*panelScale,
+    h = hidden && folded ? 2 : folded?27*k:s.bar_expanded_height*panelScale,
     travel = { x: Math.max(1, sz.w - w), y: Math.max(1, sz.h - h) };
   const edge =
     s.bar_position === "left"
@@ -311,6 +336,7 @@ export function PreviewStage({
               (hidden && folded ? " stealth" : "") +
               (custom ? " draggable" : "")
             }
+            ref={barElement} data-shell-bar-motion={s.animation_speed} data-bar-speed={s.bar_anim_speed} data-quick-style={s.bar_shell_preset||undefined}
             data-drag={drag.dragging}
             data-surface={s.glass_theme}
             data-accent={s.accent_color}
@@ -323,48 +349,45 @@ export function PreviewStage({
                 left: drag.pos.x * travel.x,
                 top: hidden && folded ? 0 : drag.pos.y * travel.y,
                 "--pv-r":
-                  s.corner_roundness === "soft"
+                  open ? s.bar_corner_radius*panelScale+"px" : s.corner_roundness === "soft"
                     ? "7px"
                     : s.corner_roundness === "balanced"
                       ? "15px"
                       : "36px",
                 "--pv-rim": s.rim_intensity_pct / 100,
-                "--pv-time":
-                  s.animation_speed === "quick"
-                    ? ".27s"
-                    : s.animation_speed === "relaxed"
-                      ? ".78s"
-                      : ".56s",
               } as CSSProperties
             }
-            role="button"
-            tabIndex={0}
+            role={open?"group":"button"}
+            tabIndex={open?-1:0}
             aria-label="Interactive preview bar"
             onPointerEnter={() => hover(true)}
-            onPointerLeave={() => hover(false)}
+            onPointerLeave={() => {noHover.current=false;hover(false)}}
             onFocus={(e) => {
               if (e.currentTarget.matches(":focus-visible")) hover(true);
             }}
-            onBlur={() => hover(false)}
-            {...drag.handlers}
-            onClick={() => {
+            onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))hover(false)}}
+            {...(!open?drag.handlers:{})}
+            onClick={(e) => {
+              if(open || (e.target as Element).closest(".s9-shared-menu"))return;
               if (drag.swallow.current) {
                 drag.swallow.current = false;
                 return;
               }
               setHit({ id: Date.now(), pass });
+              if(!pass&&s.bar_open_trigger!=="hover"){keyFocus.current=false;setOpen(true)}
             }}
             onKeyDown={(e) => {
-              if (e.key === " " || e.key === "Enter") {
+              if (!open&&(e.key === " " || e.key === "Enter")) {
                 e.preventDefault();
                 setHit({ id: Date.now(), pass });
+                if(!locked){keyFocus.current=true;setOpen(true)}
               }
             }}
           >
             {hidden && folded && (
               <span className="s8-preview-band" aria-hidden="true" />
             )}
-            <div
+            <div ref={finish}
               className={
                 "bar-v2-inner" +
                 (hidden && folded ? "" : surfaceClass(s.glass_theme))
@@ -390,10 +413,11 @@ export function PreviewStage({
                   })}
                 </strong>
               )}
-              {(open || s.resting_content === "clock") && (
+              {open&&<div className="s9-inline-bar" style={{width:s.bar_expanded_width,height:s.bar_expanded_height,transform:"scale("+panelScale+")"}}><InlineMenu kind="bar" s={s} clock={time} focus={keyFocus.current} settings={openEditor} close={()=>{if(s.bar_pin_open)return;noHover.current=true;setOpen(false);requestAnimationFrame(()=>barElement.current?.focus({preventScroll:true}));}}/></div>}
+              {!open && s.resting_content === "clock" && (
                 <strong>
                   {time}
-                  {open && <small>START UP / LIVE</small>}
+
                 </strong>
               )}
               {!open && s.resting_content === "dot" && (
@@ -438,8 +462,6 @@ export function PreviewStage({
   );
 }
 const choices = [
-  ["notch", "Switch to Notch"],
-  ["island", "Switch to Island"],
   ["toggle-bar", ""],
   ["settings", "Open Settings"],
   ["hide", "Hide Dock"],
@@ -448,16 +470,16 @@ export function DockPlayground({
   s,
   change,
   ping,
-  focusSettings,
+  focusSettings, openEditor,
 }: {
   s: Settings;
   change: Patch;
   ping: number;
-  focusSettings: () => void;
+  focusSettings: () => void;openEditor:()=>void;
 }) {
   const quiet = useQuiet(),
     { sz, el } = useBounds(),
-    [menu, setMenu] = useState(false),
+    [menu, setMenu] = useState(false),[wheel,setWheel]=useState(false),[retainWheel,setRetainWheel]=useState(false),wantsFocus=useRef(false),hoverBlocked=useRef(false),wheelHost=useRef<HTMLDivElement>(null),
     [pressed, pulse] = useState(0),
     [over, hover] = useState(false),
     button = useRef<HTMLButtonElement>(null),
@@ -499,8 +521,16 @@ export function DockPlayground({
       document.removeEventListener("pointerdown", outside);
     };
   }, [menu]);
-  const current = s.bar_enabled ? s.bar_shape : null,
-    near = d.dragging && Math.min(x, sz.w - x - size, y, sz.h - y - size) < 30;
+  useLayoutEffect(()=>{if(wheel)setRetainWheel(true)},[wheel]);
+  const closeWheel=()=>{hoverBlocked.current=true;setWheel(false);requestAnimationFrame(()=>button.current?.focus({preventScroll:true}))};
+  useEffect(()=>{if(!over||wheel||menu||d.dragging||hoverBlocked.current||s.wheel_trigger==="click")return;
+    const t=window.setTimeout(()=>{wantsFocus.current=false;setWheel(true)},Math.max(80,s.hover_expand_delay_ms));return()=>clearTimeout(t);
+  },[over,wheel,menu,d.dragging,s.wheel_trigger,s.hover_expand_delay_ms]);
+  useEffect(()=>{if(!wheel)return;const outside=(e:globalThis.PointerEvent)=>{if(!wheelHost.current?.contains(e.target as Node)&&!button.current?.contains(e.target as Node)){hoverBlocked.current=true;setWheel(false)}};
+    document.addEventListener("pointerdown",outside);return()=>document.removeEventListener("pointerdown",outside)},[wheel]);
+  const wheelSize=Math.min(sz.w-12,sz.h-8,(window.StartupWheel?.radius?.(s)??136)*2+16);
+  const wheelX=clamp(x+(size-wheelSize)/2,sz.w-wheelSize),wheelY=clamp(y+(size-wheelSize)/2,sz.h-wheelSize);
+  const near = d.dragging && Math.min(x, sz.w - x - size, y, sz.h - y - size) < 30;
   return (
     <section
       className={"v-preview dock-play" + (menu ? " menu-open" : "")}
@@ -526,18 +556,18 @@ export function DockPlayground({
         </div>
         <button
           type="button"
-          ref={button}
+          ref={button} data-wheel-carrier={wheel||retainWheel?"":undefined}
           className={"demo-orb" + (d.dragging ? " dragging" : "")}
           style={{ left: x, top: y, width: size, height: size }}
           aria-label="Drag or click preview Dock orb"
           aria-haspopup="menu"
-          aria-expanded={menu}
+          aria-expanded={menu||wheel}
           onContextMenu={(e) => {
             e.preventDefault();
-            setMenu(true);
+            setWheel(false);setMenu(true);
           }}
           onPointerEnter={() => hover(true)}
-          onPointerLeave={() => hover(false)}
+          onPointerLeave={() => {hoverBlocked.current=false;hover(false)}}
           {...d.handlers}
           onPointerMove={(e) => {
             d.handlers.onPointerMove(e);
@@ -553,12 +583,12 @@ export function DockPlayground({
               );
             }
           }}
-          onClick={() => {
+          onClick={(e) => {
             if (d.swallow.current) {
               d.swallow.current = false;
               return;
             }
-            pulse((i) => i + 1);
+            pulse((i) => i + 1);if(s.wheel_trigger!=="hover"||e.detail===0){wantsFocus.current=e.detail===0;setWheel(true);setMenu(false)}
           }}
           onKeyDown={(e) => {
             if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
@@ -575,6 +605,8 @@ export function DockPlayground({
             dragging={d.dragging}
           />
         </button>
+        {(wheel||retainWheel)&&<div className="s9-inline-wheel" ref={wheelHost} style={{width:wheelSize,height:wheelSize,left:wheelX,top:wheelY}}>
+          <InlineMenu s={s} kind="wheel" visible={wheel} onClosed={()=>setRetainWheel(false)} carrier={()=>button.current} edge={{x:x+size/2-wheelX-wheelSize/2,y:y+size/2-wheelY-wheelSize/2}} focus={wantsFocus.current} close={closeWheel} settings={openEditor} hide={()=>{change({dock_enabled:false});closeWheel()}}/></div>}
         {menu && (
           <section
             onBlur={(e) => {
@@ -626,19 +658,13 @@ export function DockPlayground({
                 role="menuitem"
                 key={icon}
                 onClick={() => {
-                  if (icon === "notch" || icon === "island")
-                    change({
-                      bar_enabled: true,
-                      bar_shape: icon,
-                      ...(icon === "notch" && s.bar_position === "custom"
-                        ? { bar_position: "center" as const }
-                        : {}),
-                    });
-                  else if (icon === "toggle-bar")
-                    change({ bar_enabled: !s.bar_enabled });
+                  setMenu(false);
+                  // Restore focus before the selected menu button is removed.
+                  // Open Settings intentionally transfers it to that destination.
+                  button.current?.focus({ preventScroll: true });
+                  if (icon === "toggle-bar") change({ bar_enabled: !s.bar_enabled });
                   else if (icon === "hide") change({ dock_enabled: false });
                   else focusSettings();
-                  setMenu(false);
                 }}
               >
                 <svg viewBox="0 0 24 24">
@@ -659,7 +685,6 @@ export function DockPlayground({
                       (s.bar_shape === "notch" ? "Notch" : "Island")
                     : label}
                 </span>
-                {current === icon && <i className="shell-current" />}
               </GlassButton>
             ))}
           </section>
@@ -673,7 +698,7 @@ export function DockPlayground({
         <GlassButton
           className="menu-switch"
           aria-pressed={menu}
-          onClick={() => setMenu((v) => !v)}
+          onClick={() => {setWheel(false);setMenu((v) => !v)}}
         >
           <Icon name="layers" size={12} /> Preview Menu
         </GlassButton>

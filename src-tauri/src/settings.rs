@@ -1,4 +1,4 @@
-//! Step 5–7 files deserialize with Step 8 defaults; values use CSS/monitor-local units.
+//! Step 5–8.2 settings migrate per field. Geometry uses CSS/monitor-local units.
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{
     fs,
@@ -72,9 +72,199 @@ bound!(read_auto_collapse_delay_ms, 0, 5000);
 bound!(read_dock_orb_size_px, 44, 68);
 bound!(read_dock_idle_opacity_pct, 40, 100);
 bound!(read_dock_hover_scale_pct, 100, 115);
+
+#[path = "settings_clipboard.rs"]
+mod clipboard_fields;
+#[path = "settings_conv.rs"]
+mod conv;
+#[path = "settings_media.rs"]
+mod media_fields;
+#[path = "settings_menu.rs"]
+mod menu;
+#[path = "settings_shelf.rs"]
+mod shelf_fields;
+pub use menu::{
+    BarAnimSpeed, BarMenuLayout, BarOpenTrigger, BarTabTransition, MenuSlot, WheelAnimSpeed,
+    WheelAtmosphere, WheelLabelMode, WheelOpenStyle, WheelShape, WheelSizePreset, WheelTrigger,
+};
+macro_rules! bound16 {
+    ($name:ident, $lo:literal, $hi:literal) => {
+        fn $name<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+            bounded::<D, $lo, $hi>(d).map(|value| value as u16)
+        }
+    };
+}
+bound16!(read_bar_corner_radius, 8, 36);
+bound16!(read_bar_expanded_width, 300, 620);
+bound16!(read_bar_expanded_height, 96, 260);
+bound16!(read_bar_side_padding, 8, 32);
+bound16!(read_wheel_radius, 92, 190);
+bound16!(read_wheel_inner_radius, 28, 72);
+bound16!(read_wheel_safe_padding, 0, 32);
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    #[serde(deserialize_with = "shelf_fields::shelf_enabled")]
+    pub shelf_enabled: bool,
+    #[serde(deserialize_with = "shelf_fields::shelf_watch_downloads")]
+    pub shelf_watch_downloads: bool,
+    #[serde(deserialize_with = "shelf_fields::shelf_downloads_path")]
+    pub shelf_downloads_path: String,
+    #[serde(deserialize_with = "shelf_fields::shelf_auto_open_on_output")]
+    pub shelf_auto_open_on_output: bool,
+    #[serde(deserialize_with = "shelf_fields::shelf_auto_close_ms")]
+    pub shelf_auto_close_ms: u16,
+    #[serde(deserialize_with = "shelf_fields::shelf_max_items")]
+    pub shelf_max_items: u16,
+    #[serde(deserialize_with = "shelf_fields::shelf_show_thumbnails")]
+    pub shelf_show_thumbnails: bool,
+    #[serde(deserialize_with = "clipboard_fields::clipboard_enabled")]
+    pub clipboard_enabled: bool,
+    #[serde(deserialize_with = "clipboard_fields::clipboard_capture_images")]
+    pub clipboard_capture_images: bool,
+    #[serde(deserialize_with = "clipboard_fields::clipboard_capture_files")]
+    pub clipboard_capture_files: bool,
+    #[serde(deserialize_with = "clipboard_fields::clipboard_max_items")]
+    pub clipboard_max_items: u16,
+    #[serde(deserialize_with = "clipboard_fields::clipboard_filter_sensitive")]
+    pub clipboard_filter_sensitive: bool,
+    #[serde(deserialize_with = "clipboard_fields::clipboard_deduplicate")]
+    pub clipboard_deduplicate: bool,
+    #[serde(deserialize_with = "media_fields::media_surface_finish")]
+    pub media_surface_finish: String,
+    #[serde(deserialize_with = "media_fields::yes")]
+    pub media_enabled: bool,
+    #[serde(deserialize_with = "media_fields::yes")]
+    pub media_progress_wave_animate: bool,
+    #[serde(deserialize_with = "media_fields::yes")]
+    pub media_progress_seekable: bool,
+    #[serde(deserialize_with = "media_fields::yes")]
+    pub media_progress_show_thumb: bool,
+    #[serde(deserialize_with = "media_fields::yes")]
+    pub media_show_album_art: bool,
+    #[serde(deserialize_with = "media_fields::yes")]
+    pub media_show_app_badge: bool,
+    #[serde(deserialize_with = "media_fields::yes")]
+    pub media_notch_mini_indicator: bool,
+    #[serde(deserialize_with = "media_fields::yes")]
+    pub media_auto_switch_session: bool,
+    #[serde(deserialize_with = "media_fields::yes")]
+    pub media_key_fallback: bool,
+    #[serde(deserialize_with = "media_fields::yes")]
+    pub media_smart_loop_fallback: bool,
+    #[serde(deserialize_with = "media_fields::yes")]
+    pub media_output_switcher_enabled: bool,
+    #[serde(deserialize_with = "media_fields::yes")]
+    pub media_switch_all_roles: bool,
+    #[serde(deserialize_with = "media_fields::yes")]
+    pub media_hotkey_enabled: bool,
+    #[serde(deserialize_with = "media_fields::progress_style")]
+    pub media_progress_style: String,
+    #[serde(deserialize_with = "media_fields::dock_ring_thickness")]
+    pub media_dock_ring_thickness: u8,
+    #[serde(deserialize_with = "media_fields::dock_center_mode")]
+    pub media_dock_center_mode: String,
+    #[serde(deserialize_with = "media_fields::timestamp_format")]
+    pub media_timestamp_format: String,
+    #[serde(deserialize_with = "media_fields::excluded_apps")]
+    pub media_excluded_apps: Vec<String>,
+    #[serde(deserialize_with = "media_fields::volume_step")]
+    pub media_volume_step: u8,
+    #[serde(deserialize_with = "media_fields::hotkey")]
+    pub media_hotkey: String,
+    #[serde(deserialize_with = "conv::engines_dir")]
+    pub engines_dir: String,
+    pub conversion_engine_autopopup: bool,
+    pub conversion_auto_resume: bool,
+    pub conversion_ready_only: bool,
+    pub destroy_settings_on_close: bool,
+    #[serde(deserialize_with = "conv::performance_tier")]
+    pub performance_tier: String,
+    #[serde(deserialize_with = "conv::shell_preset")]
+    pub bar_shell_preset: Option<String>,
+    #[serde(deserialize_with = "conv::shell_preset")]
+    pub dock_shell_preset: Option<String>,
+    #[serde(deserialize_with = "conv::crossfade_ms")]
+    pub surface_crossfade_ms: u16,
+    pub telemetry_enabled: bool,
+    pub telemetry_cpu: bool,
+    pub telemetry_ram: bool,
+    pub telemetry_gpu: bool,
+    pub telemetry_net: bool,
+    #[serde(deserialize_with = "conv::telemetry_detail")]
+    pub telemetry_detail: String,
+    #[serde(deserialize_with = "read_wheel_safe_padding")]
+    pub wheel_safe_padding_px: u16,
+    #[serde(deserialize_with = "conv::path_string")]
+    pub compression_output_dir: String,
+    pub compression_save_duplicates: bool,
+    #[serde(deserialize_with = "conv::compression_mode")]
+    pub compression_mode: String,
+    pub compression_allow_aggressive: bool,
+    pub compression_custom_target_bytes: u64,
+    pub compression_notify_optimized: bool,
+    pub conversion_enabled: bool,
+    pub conversion_allow_on_bar: bool,
+    pub conversion_allow_on_dock: bool,
+    #[serde(deserialize_with = "conv::conversion_output_dir")]
+    pub conversion_output_dir: String,
+    pub conversion_save_duplicates: bool,
+    #[serde(deserialize_with = "conv::conversion_quality_preset")]
+    pub conversion_quality_preset: String,
+    pub conversion_open_folder_after: bool,
+    pub conversion_show_size_delta: bool,
+    #[serde(deserialize_with = "conv::conversion_ffmpeg_path")]
+    pub conversion_ffmpeg_path: String,
+    #[serde(deserialize_with = "conv::conversion_soffice_path")]
+    pub conversion_soffice_path: String,
+    #[serde(deserialize_with = "conv::conversion_jpg_matte")]
+    pub conversion_jpg_matte: String,
+    pub conversion_show_placeholders: bool,
+    #[serde(deserialize_with = "conv::wheel_close_animation")]
+    pub wheel_close_animation: String,
+    #[serde(deserialize_with = "conv::wheel_edge_behavior")]
+    pub wheel_edge_behavior: String,
+    #[serde(deserialize_with = "conv::chrome_intensity")]
+    pub chrome_intensity: String,
+
+    pub bar_menu_layout: BarMenuLayout,
+    pub bar_open_trigger: BarOpenTrigger,
+    pub bar_pin_open: bool,
+    pub bar_open_on_launch: bool,
+    pub bar_anim_speed: BarAnimSpeed,
+    pub bar_tab_transition: BarTabTransition,
+    #[serde(deserialize_with = "read_bar_corner_radius")]
+    pub bar_corner_radius: u16,
+    #[serde(deserialize_with = "read_bar_expanded_width")]
+    pub bar_expanded_width: u16,
+    #[serde(deserialize_with = "read_bar_expanded_height")]
+    pub bar_expanded_height: u16,
+    #[serde(deserialize_with = "read_bar_side_padding")]
+    pub bar_side_padding: u16,
+    pub bar_show_labels: bool,
+    pub bar_default_slot: String,
+    #[serde(deserialize_with = "menu::read_bar_slots")]
+    pub bar_slots: Vec<MenuSlot>,
+    pub wheel_shape: WheelShape,
+    pub wheel_size_preset: WheelSizePreset,
+    #[serde(deserialize_with = "read_wheel_radius")]
+    pub wheel_radius: u16,
+    #[serde(deserialize_with = "read_wheel_inner_radius")]
+    pub wheel_inner_radius: u16,
+    #[serde(deserialize_with = "menu::read_sector_count")]
+    pub wheel_sector_count: u8,
+    pub wheel_trigger: WheelTrigger,
+    pub wheel_release_to_select: bool,
+    pub wheel_anim_speed: WheelAnimSpeed,
+    pub wheel_open_style: WheelOpenStyle,
+    pub wheel_label_mode: WheelLabelMode,
+    pub wheel_show_center_readout: bool,
+    pub wheel_accent_hover: bool,
+    pub wheel_atmosphere: WheelAtmosphere,
+    pub wheel_omnitrix_green_ring: bool,
+    #[serde(deserialize_with = "menu::read_wheel_slots")]
+    pub wheel_slots: Vec<MenuSlot>,
     pub bar_enabled: bool,
     pub bar_shape: Shape,
     pub bar_monitor: String,
@@ -137,6 +327,105 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            shelf_enabled: true,
+            shelf_watch_downloads: true,
+            shelf_downloads_path: "".into(),
+            shelf_auto_open_on_output: true,
+            shelf_auto_close_ms: 2500,
+            shelf_max_items: 100,
+            shelf_show_thumbnails: true,
+            clipboard_enabled: false,
+            clipboard_capture_images: true,
+            clipboard_capture_files: true,
+            clipboard_max_items: 100,
+            clipboard_filter_sensitive: true,
+            clipboard_deduplicate: true,
+            media_surface_finish: "adaptive".into(),
+            media_enabled: true,
+            media_progress_wave_animate: true,
+            media_progress_seekable: true,
+            media_progress_show_thumb: true,
+            media_show_album_art: true,
+            media_show_app_badge: true,
+            media_notch_mini_indicator: true,
+            media_auto_switch_session: true,
+            media_key_fallback: true,
+            media_smart_loop_fallback: true,
+            media_output_switcher_enabled: true,
+            media_switch_all_roles: true,
+            media_hotkey_enabled: true,
+            media_progress_style: "wave".into(),
+            media_dock_ring_thickness: 4,
+            media_dock_center_mode: "art_and_time".into(),
+            media_timestamp_format: "elapsed_total".into(),
+            media_excluded_apps: vec![],
+            media_volume_step: 5,
+            media_hotkey: "Alt+M".into(),
+            engines_dir: String::new(),
+            conversion_engine_autopopup: true,
+            conversion_auto_resume: true,
+            conversion_ready_only: false,
+            destroy_settings_on_close: true,
+            performance_tier: "auto".into(),
+            bar_shell_preset: None,
+            dock_shell_preset: None,
+            surface_crossfade_ms: 300,
+            telemetry_enabled: false,
+            telemetry_cpu: true,
+            telemetry_ram: true,
+            telemetry_gpu: true,
+            telemetry_net: true,
+            telemetry_detail: "compact".into(),
+            wheel_safe_padding_px: 8,
+            compression_output_dir: String::new(),
+            compression_save_duplicates: false,
+            compression_mode: "safe_recommended".into(),
+            compression_allow_aggressive: false,
+            compression_custom_target_bytes: 1_000_000,
+            compression_notify_optimized: true,
+            conversion_enabled: true,
+            conversion_allow_on_bar: true,
+            conversion_allow_on_dock: true,
+            conversion_output_dir: "".into(),
+            conversion_save_duplicates: false,
+            conversion_quality_preset: "balanced".into(),
+            conversion_open_folder_after: false,
+            conversion_show_size_delta: true,
+            conversion_ffmpeg_path: "".into(),
+            conversion_soffice_path: "".into(),
+            conversion_jpg_matte: "white".into(),
+            conversion_show_placeholders: true,
+            wheel_close_animation: "smooth_reverse".into(),
+            wheel_edge_behavior: "glide".into(),
+            chrome_intensity: "minimal".into(),
+            bar_menu_layout: BarMenuLayout::CompactRow,
+            bar_open_trigger: BarOpenTrigger::Both,
+            bar_pin_open: false,
+            bar_open_on_launch: false,
+            bar_anim_speed: BarAnimSpeed::Standard,
+            bar_tab_transition: BarTabTransition::Morph,
+            bar_corner_radius: 22,
+            bar_expanded_width: 420,
+            bar_expanded_height: 156,
+            bar_side_padding: 16,
+            bar_show_labels: true,
+            bar_default_slot: "last_used".into(),
+            bar_slots: menu::default_bar_slots(),
+            wheel_shape: WheelShape::SegmentedRing,
+            wheel_size_preset: WheelSizePreset::Medium,
+            wheel_radius: 136,
+            wheel_inner_radius: 46,
+            wheel_sector_count: 6,
+            wheel_trigger: WheelTrigger::Click,
+            wheel_release_to_select: false,
+            wheel_anim_speed: WheelAnimSpeed::Normal,
+            wheel_open_style: WheelOpenStyle::IrisExpand,
+            wheel_label_mode: WheelLabelMode::BelowIcon,
+            wheel_show_center_readout: true,
+            wheel_accent_hover: true,
+            wheel_atmosphere: WheelAtmosphere::Subtle,
+            wheel_omnitrix_green_ring: true,
+            wheel_slots: menu::default_wheel_slots(6),
             bar_enabled: true,
             bar_shape: Shape::Notch,
             bar_monitor: "primary".into(),
@@ -188,7 +477,30 @@ fn optional_video_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Strin
         .map(str::to_owned))
 }
 impl Settings {
+    pub fn effective_wheel_radius(&self) -> u16 {
+        match self.wheel_size_preset {
+            WheelSizePreset::Small => 108,
+            WheelSizePreset::Medium => 136,
+            WheelSizePreset::Large => 166,
+            WheelSizePreset::Custom => self.wheel_radius,
+        }
+    }
     pub fn normalize(mut self) -> Self {
+        if menu::legacy_bar(&self.bar_slots) {
+            self.bar_slots = menu::default_bar_slots();
+        }
+        self.wheel_slots = menu::resize_wheel(self.wheel_slots, self.wheel_sector_count);
+        if self.bar_default_slot != "last_used"
+            && !self
+                .bar_slots
+                .iter()
+                .any(|row| row.enabled && row.id == self.bar_default_slot)
+        {
+            self.bar_default_slot = "last_used".into();
+        }
+        self.compression_custom_target_bytes = self
+            .compression_custom_target_bytes
+            .clamp(1, 1_000_000_000_000);
         self.live_video_path = self
             .live_video_path
             .filter(|v| crate::media::valid_origin(v));
@@ -211,6 +523,16 @@ impl Settings {
             if matches!(k.as_str(), "live_video_path" | "live_video_cache_key") {
                 return Err("Use the local video picker to replace or clear a file.".into());
             }
+            if matches!(
+                k.as_str(),
+                "conversion_ffmpeg_path"
+                    | "conversion_soffice_path"
+                    | "conversion_output_dir"
+                    | "compression_output_dir"
+                    | "engines_dir"
+            ) {
+                return Err("Change conversion locations using the native picker.".into());
+            }
             if !obj.contains_key(k) {
                 return Err(format!("unknown preference: {k}"));
             }
@@ -221,21 +543,127 @@ impl Settings {
             .map_err(|e| e.to_string())
     }
 }
+#[derive(Debug)]
+pub enum Recovery {
+    BackedUp(String),
+    OriginalInPlace,
+}
+impl Recovery {
+    pub fn notice(&self) -> String {
+        match self {
+            Self::BackedUp(file) => format!("Defaults loaded because settings.json was damaged. The original is saved as {file}."),
+            Self::OriginalInPlace => "Defaults loaded because settings.json was damaged. The original is protected; saving will retry the backup first.".into(),
+        }
+    }
+}
+
 pub struct Store {
     pub path: PathBuf,
     pub current: Mutex<Settings>,
+    pub recovery: Mutex<Option<Recovery>>,
 }
-pub fn load(path: &Path) -> io::Result<Settings> {
-    match fs::read(path) {
-        Ok(data) => Ok(serde_json::from_slice::<Settings>(&data)
-            .map(Settings::normalize)
-            .unwrap_or_else(|e| {
-                eprintln!("[notch] ignoring invalid settings: {e}");
-                Settings::default()
-            })),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
-        Err(e) => Err(e),
+impl Store {
+    pub fn save(&self, value: Settings) -> io::Result<()> {
+        let mut recovery = self
+            .recovery
+            .lock()
+            .map_err(|_| io::Error::other("settings recovery lock unavailable"))?;
+        if matches!(*recovery, Some(Recovery::OriginalInPlace)) {
+            *recovery = Some(Recovery::BackedUp(backup_corrupt(&self.path)?));
+        }
+        persist(&self.path, value)
     }
+}
+pub struct Loaded {
+    pub settings: Settings,
+    pub recovery: Option<Recovery>,
+    pub allow_cache_sweep: bool,
+}
+// Reserve a new name before moving; even a second launch cannot overwrite another backup.
+// Rename keeps exactly the original bytes. If it fails the source is never overwritten.
+fn backup_corrupt(path: &Path) -> io::Result<String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    loop {
+        let name = format!(
+            "settings.corrupt-{stamp}-{}-{}.json",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let backup = path.with_file_name(&name);
+        match fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&backup)
+        {
+            Ok(f) => drop(f),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+        if let Err(e) = fs::rename(path, &backup) {
+            let _ = fs::remove_file(backup); // Our empty reservation only.
+            return Err(e);
+        }
+        return Ok(name);
+    }
+}
+fn decode_disk(object: serde_json::Map<String, serde_json::Value>) -> Settings {
+    // Keep strict serde on writes/IPC. Reuse its per-field type checks, aliases and
+    // bounds for disk migration, then normalize once with the entire valid object.
+    let mut good = serde_json::Map::new();
+    for (key, value) in object {
+        if serde_json::from_value::<Settings>(serde_json::json!({(&key): &value})).is_ok() {
+            good.insert(key, value);
+        }
+    }
+    serde_json::from_value::<Settings>(good.into())
+        .expect("individually validated settings")
+        .normalize()
+}
+pub fn load(path: &Path) -> io::Result<Loaded> {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(Loaded {
+                settings: Settings::default(),
+                recovery: None,
+                allow_cache_sweep: false,
+            });
+        }
+        Err(e) => return Err(e),
+    };
+    if let Ok(serde_json::Value::Object(object)) = serde_json::from_slice(&data) {
+        let named = object
+            .get("live_video_cache_key")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        let settings = decode_disk(object);
+        // A stored, valid cache key may still be recoverable even if its companion
+        // origin is damaged. Never prune a snapshot we cannot classify confidently.
+        let allow_cache_sweep = named.as_deref().is_none_or(|k| {
+            !crate::media::valid_key(k) || Some(k) == settings.live_video_cache_key.as_deref()
+        });
+        return Ok(Loaded {
+            settings,
+            recovery: None,
+            allow_cache_sweep,
+        });
+    }
+    let recovery = match backup_corrupt(path) {
+        Ok(file) => Recovery::BackedUp(file),
+        Err(e) => {
+            eprintln!("[notch] could not back up damaged settings: {e}");
+            Recovery::OriginalInPlace
+        }
+    };
+    Ok(Loaded {
+        settings: Settings::default(),
+        recovery: Some(recovery),
+        allow_cache_sweep: false,
+    })
 }
 pub fn persist(path: &Path, settings: Settings) -> io::Result<()> {
     let dir = path
@@ -276,9 +704,9 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
-    fn default_json_is_the_step8_contract() {
+    fn default_json_covers_the_step101_contract_and_migrates_step9() {
         // Parse a JSON literal so this checks every externally visible key and value.
-        let expected:serde_json::Value=serde_json::from_str(r#"{
+        let mut expected:serde_json::Value=serde_json::from_str(r#"{
           "bar_enabled":true,"bar_shape":"notch","bar_monitor":"primary","bar_position":"center",
           "bar_edge_margin_px":16,"island_top_offset_px":10,"island_custom_x":null,"island_custom_y":null,
           "pet_type":"cat","pet_behavior":"auto","dock_skin":"icon_orb","dock_pet_follows_bar":true,"dock_pet_type":"cat",
@@ -290,7 +718,196 @@ mod tests {
           "dock_orb_size_px":54,"dock_idle_opacity_pct":88,"dock_hover_scale_pct":106,"dock_snap_edges":true,
           "dock_match_bar_theme":true,"dock_glass_theme":"obsidian","dock_accent_color":"cyan",
           "dock_idle_pulse":true,"dock_x":null,"dock_y":null}"#).unwrap();
+        // This literal is the complete Step 8.2 payload: missing new keys must migrate.
+        assert_eq!(
+            decode_disk(expected.as_object().unwrap().clone()),
+            Settings::default()
+        );
+        let new_fields:serde_json::Value=serde_json::from_str(r#"{
+          "bar_menu_layout": "compact_row",
+          "bar_open_trigger": "both",
+          "bar_pin_open": false,
+          "bar_open_on_launch": false,
+          "bar_anim_speed": "standard",
+          "bar_tab_transition": "morph",
+          "bar_corner_radius": 22,
+          "bar_expanded_width": 420,
+          "bar_expanded_height": 156,
+          "bar_side_padding": 16,
+          "bar_show_labels": true,
+          "bar_default_slot": "last_used",
+          "bar_slots": [
+            {"id":"placeholder_1","label":"Placeholder 1","icon":"square","kind":"placeholder","enabled":true},
+            {"id":"placeholder_2","label":"Placeholder 2","icon":"diamond","kind":"placeholder","enabled":true},
+            {"id":"placeholder_3","label":"Placeholder 3","icon":"circle","kind":"placeholder","enabled":true},
+            {"id":"placeholder_4","label":"Placeholder 4","icon":"triangle","kind":"placeholder","enabled":true},
+            {"id":"more","label":"More","icon":"more","kind":"more","enabled":true},
+            {"id":"settings","label":"Settings","icon":"settings","kind":"settings","enabled":true}
+          ],
+          "wheel_shape": "segmented_ring",
+          "wheel_size_preset": "medium",
+          "wheel_radius": 136,
+          "wheel_inner_radius": 46,
+          "wheel_sector_count": 6,
+          "wheel_trigger": "click",
+          "wheel_release_to_select": false,
+          "wheel_anim_speed": "normal",
+          "wheel_open_style": "iris_expand",
+          "wheel_label_mode": "below_icon",
+          "wheel_show_center_readout": true,
+          "wheel_accent_hover": true,
+          "wheel_atmosphere": "subtle",
+          "wheel_omnitrix_green_ring": true,
+          "wheel_slots": [
+            {"id":"placeholder_1","label":"Placeholder 1","icon":"square","kind":"placeholder","enabled":true},
+            {"id":"placeholder_2","label":"Placeholder 2","icon":"diamond","kind":"placeholder","enabled":true},
+            {"id":"placeholder_3","label":"Placeholder 3","icon":"circle","kind":"placeholder","enabled":true},
+            {"id":"placeholder_4","label":"Placeholder 4","icon":"triangle","kind":"placeholder","enabled":true},
+            {"id":"more","label":"More","icon":"more","kind":"more","enabled":true},
+            {"id":"settings","label":"Settings","icon":"settings","kind":"settings","enabled":true}
+          ]
+        }"#).unwrap();
+        expected
+            .as_object_mut()
+            .unwrap()
+            .extend(new_fields.as_object().unwrap().clone());
+        // Missing Step 10 fields load their defaults on the original Step 9 payload.
+        assert_eq!(
+            decode_disk(expected.as_object().unwrap().clone()),
+            Settings::default()
+        );
+        let conversion_defaults = json!({
+          "compression_output_dir":"", "compression_save_duplicates":false, "compression_mode":"safe_recommended",
+          "compression_allow_aggressive":false, "compression_custom_target_bytes":1_000_000, "compression_notify_optimized":true,
+          "conversion_enabled": true,
+          "conversion_allow_on_bar": true,
+          "conversion_allow_on_dock": true,
+          "conversion_output_dir": "",
+          "conversion_save_duplicates": false,
+          "conversion_quality_preset": "balanced",
+          "conversion_open_folder_after": false,
+          "conversion_show_size_delta": true,
+          "conversion_ffmpeg_path": "",
+          "conversion_soffice_path": "",
+          "conversion_jpg_matte": "white",
+          "conversion_show_placeholders": true,
+          "wheel_close_animation": "smooth_reverse",
+          "wheel_edge_behavior": "glide",
+          "chrome_intensity": "minimal"
+        });
+        expected
+            .as_object_mut()
+            .unwrap()
+            .extend(conversion_defaults.as_object().unwrap().clone());
+        // IDs and order remain stable; only the untouched starter wheel gains real actions.
+        for (row, (label, kind)) in expected["wheel_slots"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip([
+                ("This PC", "this_pc"),
+                ("Shelf", "shelf"),
+                ("Clipboard", "clipboard"),
+                ("Media", "media"),
+            ])
+        {
+            row["kind"] = json!(kind);
+            row["label"] = json!(label);
+        }
+        let studio_defaults = json!({
+            "engines_dir":"","conversion_engine_autopopup":true,"conversion_auto_resume":true,
+            "conversion_ready_only":false,"destroy_settings_on_close":true,"performance_tier":"auto",
+            "bar_shell_preset":null,"dock_shell_preset":null,"surface_crossfade_ms":300,
+            "telemetry_enabled":false,"telemetry_cpu":true,"telemetry_ram":true,
+            "telemetry_gpu":true,"telemetry_net":true,"telemetry_detail":"compact",
+            "wheel_safe_padding_px":8
+        });
+        expected
+            .as_object_mut()
+            .unwrap()
+            .extend(studio_defaults.as_object().unwrap().clone());
+        for i in [1, 2] {
+            expected["bar_slots"][i] = expected["wheel_slots"][i].clone();
+        }
+        expected["bar_slots"][3] = json!({"id":"placeholder_4","label":"Media","icon":"circle","kind":"media","enabled":true});
+        let media = json!({
+          "media_enabled": true,
+          "media_progress_wave_animate": true,
+          "media_progress_seekable": true,
+          "media_progress_show_thumb": true,
+          "media_show_album_art": true,
+          "media_show_app_badge": true,
+          "media_notch_mini_indicator": true,
+          "media_auto_switch_session": true,
+          "media_key_fallback": true,
+          "media_smart_loop_fallback": true,
+          "media_output_switcher_enabled": true,
+          "media_switch_all_roles": true,
+          "media_hotkey_enabled": true,
+          "media_progress_style": "wave",
+          "media_dock_ring_thickness": 4,
+          "media_dock_center_mode": "art_and_time",
+          "media_timestamp_format": "elapsed_total",
+          "media_excluded_apps": [],
+          "media_volume_step": 5,
+          "media_hotkey": "Alt+M"
+        });
+        expected
+            .as_object_mut()
+            .unwrap()
+            .extend(media.as_object().unwrap().clone());
+        let added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive"});
+        expected
+            .as_object_mut()
+            .unwrap()
+            .extend(added.as_object().unwrap().clone());
+        for key in added.as_object().unwrap().keys() {
+            let recovered = decode_disk(
+                json!({(key):{},"bar_enabled":false,"media_volume_step":9})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+            assert!(!recovered.bar_enabled);
+            assert_eq!(recovered.media_volume_step, 9);
+            assert_eq!(serde_json::to_value(recovered).unwrap()[key], expected[key]);
+        }
         assert_eq!(serde_json::to_value(Settings::default()).unwrap(), expected);
+    }
+    #[test]
+    fn conversion_disk_fields_fail_independently_and_renderer_cannot_replace_engine_paths() {
+        let fields = json!({"conversion_jpg_matte":"red", "conversion_allow_on_dock":false,"conversion_quality_preset":"future",
+            "wheel_close_animation":"quick_fade","conversion_show_size_delta":false,"bar_expanded_width":460,
+            "chrome_intensity":"neon","conversion_output_dir":"/tmp/Conversions","wheel_edge_behavior":"future"});
+        let s = decode_disk(fields.as_object().unwrap().clone());
+        assert_eq!(s.conversion_jpg_matte, "white");
+        assert_eq!(s.conversion_quality_preset, "balanced");
+        assert!(!s.conversion_allow_on_dock && !s.conversion_show_size_delta);
+        assert_eq!(s.bar_expanded_width, 460);
+        assert_eq!(s.wheel_close_animation, "quick_fade");
+        assert_eq!(s.chrome_intensity, "minimal");
+        assert_eq!(s.wheel_edge_behavior, "glide");
+        assert_eq!(s.conversion_output_dir, "/tmp/Conversions");
+        for k in [
+            "compression_output_dir",
+            "conversion_output_dir",
+            "conversion_soffice_path",
+            "conversion_ffmpeg_path",
+        ] {
+            assert!(s.patch(json!({(k):"/tmp/unapproved"})).is_err());
+        }
+        let live = s
+            .patch(
+                json!({"conversion_jpg_matte":"#FFaaCC","conversion_quality_preset":"high",
+            "chrome_intensity":"off","wheel_edge_behavior":"instant"}),
+            )
+            .unwrap();
+        assert_eq!(live.conversion_jpg_matte, "#ffaacc");
+        assert_eq!(live.conversion_quality_preset, "high");
+        assert_eq!(
+            serde_json::from_value::<Settings>(serde_json::to_value(&live).unwrap()).unwrap(),
+            live
+        );
     }
     #[test]
     fn legacy_migration_defaults() {
@@ -306,8 +923,8 @@ mod tests {
                 ..Settings::default()
             }
         );
-        assert_eq!(Settings::default().dock_enabled, false);
-        assert_eq!(Settings::default().bar_enabled, true);
+        assert!(!Settings::default().dock_enabled);
+        assert!(Settings::default().bar_enabled);
     }
     #[test]
     fn step7_cat_migrates_without_discarding_nondefault_preferences() {
@@ -354,6 +971,20 @@ mod tests {
             }
             assert!(defaults.patch(json!({(key): "not_a_mode"})).is_err());
         };
+        assert_enum(
+            "bar_menu_layout",
+            &["compact_row", "grid_cards", "split_panel"],
+        );
+        assert_enum("bar_open_trigger", &["both", "hover", "click"]);
+        assert_enum("bar_anim_speed", &["standard", "instant", "fast", "slow"]);
+        assert_enum("bar_tab_transition", &["morph", "slide", "fade"]);
+        assert_enum("wheel_shape", &["segmented_ring", "circle", "squircle"]);
+        assert_enum("wheel_size_preset", &["medium", "small", "large", "custom"]);
+        assert_enum("wheel_trigger", &["click", "hover", "both"]);
+        assert_enum("wheel_anim_speed", &["normal", "instant", "fast", "slow"]);
+        assert_enum("wheel_open_style", &["iris_expand", "pop", "spin_sweep"]);
+        assert_enum("wheel_label_mode", &["below_icon", "always", "center_only"]);
+        assert_enum("wheel_atmosphere", &["subtle", "off", "deep"]);
         for k in ["glass_theme", "dock_glass_theme"] {
             assert_enum(
                 k,
@@ -417,6 +1048,12 @@ mod tests {
             }
             assert!(s.patch(json!({(k):"abc"})).is_err());
         }
+        check("bar_corner_radius", 8, 36);
+        check("bar_expanded_width", 300, 620);
+        check("bar_expanded_height", 96, 260);
+        check("bar_side_padding", 8, 32);
+        check("wheel_radius", 92, 190);
+        check("wheel_inner_radius", 28, 72);
         check("bar_edge_margin_px", 0, 64);
         check("island_top_offset_px", 0, 24);
         check("resting_scale_pct", 80, 130);
@@ -454,6 +1091,151 @@ mod tests {
         assert!(custom.patch(json!({"bogus":1})).is_err());
     }
     #[test]
+    fn disk_migration_preserves_the_selected_clip_and_valid_sibling_fields() {
+        let key = "clip-0000000000000000000000000000001f.webm";
+        let object = json!({
+            "unknown_future": {"v": 3},
+            "bar_enabled": false, "dock_enabled": true,
+            "dock_skin": "future_skin", "bar_shape": false, "glass_theme": "live_video",
+            "live_video_path": "D:/Movies/night.webm", "live_video_cache_key": key,
+            "hover_expand_delay_ms": 9000, "pet_type": "fox", "resting_content": "cat"
+        });
+        let saved = decode_disk(object.as_object().unwrap().clone());
+        assert!(!saved.bar_enabled && saved.dock_enabled);
+        assert_eq!(
+            (saved.dock_skin, saved.bar_shape),
+            (DockSkin::IconOrb, Shape::Notch)
+        );
+        assert_eq!(saved.hover_expand_delay_ms, 2000);
+        assert_eq!(
+            (saved.pet_type, saved.resting_content),
+            (PetType::Fox, Content::Pet)
+        );
+        assert_eq!(saved.glass_theme, Theme::LiveVideo);
+        assert_eq!(saved.live_video_cache_key.as_deref(), Some(key));
+        assert_eq!(
+            saved.live_video_path.as_deref(),
+            Some("D:/Movies/night.webm")
+        );
+        // A live invalid patch must still reject instead of resetting a field.
+        assert!(saved.patch(json!({"dock_skin":"future_skin"})).is_err());
+    }
+
+    #[test]
+    fn step9_invalid_fields_are_isolated_on_disk_but_invalid_ipc_is_rejected() {
+        let bad = json!({"wheel_slots":[{"id":"malformed"}],"bar_slots":true,
+            "wheel_trigger":"later","wheel_shape":"circle","bar_open_trigger":"hover",
+            "wheel_radius":-100,"bar_expanded_height":99999,"dock_skin":"omnitrix","bar_pin_open":true,
+            "bar_default_slot":"missing","bar_anim_speed":"slow","wheel_sector_count":5});
+        let s = decode_disk(bad.as_object().unwrap().clone());
+        // Damage to one collection must not reset edits in the other collection.
+        for (broken, intact) in [("bar_slots", "wheel_slots"), ("wheel_slots", "bar_slots")] {
+            let mut rows = serde_json::to_value(menu::default_bar_slots()).unwrap();
+            rows[0]["label"] = json!("Saved custom");
+            let migrated = decode_disk(
+                json!({(broken): 5,(intact):rows})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+            let out = serde_json::to_value(migrated).unwrap();
+            assert_eq!(out[intact][0]["label"], "Saved custom");
+            assert_eq!(
+                out[broken][0]["label"],
+                if broken == "wheel_slots" {
+                    "This PC"
+                } else {
+                    "Placeholder 1"
+                }
+            );
+        }
+        assert_eq!(s.wheel_slots, menu::default_wheel_slots(6));
+        assert_eq!(s.bar_slots, menu::default_bar_slots());
+        assert_eq!(s.wheel_trigger, WheelTrigger::Click);
+        assert_eq!(s.wheel_shape, WheelShape::Circle);
+        assert_eq!(s.bar_open_trigger, BarOpenTrigger::Hover);
+        assert_eq!(s.bar_anim_speed, BarAnimSpeed::Slow);
+        assert_eq!(s.wheel_radius, 92);
+        assert_eq!(s.bar_expanded_height, 260);
+        assert_eq!(s.dock_skin, DockSkin::Omnitrix);
+        assert!(s.bar_pin_open);
+        assert_eq!(s.wheel_sector_count, 6);
+        assert_eq!(s.bar_default_slot, "last_used");
+        assert!(s.patch(json!({"wheel_sector_count":5})).is_err());
+        assert!(s.patch(json!({"bar_pin_open":"false"})).is_err());
+        assert!(s.patch(json!({"bar_slots":[{"id":"broken"}]})).is_err());
+    }
+
+    #[test]
+    fn slot_limits_sanitization_stable_ids_and_default_focus() {
+        let cfg = Settings::default();
+        let mut rows = serde_json::to_value(&cfg.bar_slots).unwrap();
+        rows[0]["label"] = json!("   Hello  <x>\n\u{202e}🙂  ");
+        rows[1]["label"] = json!("文".repeat(50));
+        rows[2]["icon"] = json!("not_an_icon");
+        let s = cfg
+            .patch(json!({"bar_slots":rows,"bar_default_slot":"placeholder_1"}))
+            .unwrap();
+        assert_eq!(s.bar_slots[0].label, "Hello x 🙂");
+        assert_eq!(s.bar_slots[1].label.chars().count(), 32);
+        assert_eq!(s.bar_slots[2].icon, "square");
+        assert_eq!(s.bar_default_slot, "placeholder_1");
+        let mut rows = serde_json::to_value(&s.bar_slots).unwrap();
+        rows[0]["enabled"] = json!(false);
+        let s = s.patch(json!({"bar_slots":rows})).unwrap();
+        assert_eq!(s.bar_default_slot, "last_used");
+        let mut invalid = serde_json::to_value(&s.bar_slots).unwrap();
+        invalid[1]["id"] = json!("placeholder_1");
+        assert!(s.patch(json!({"bar_slots":invalid})).is_err());
+        let hide = json!({"id":"hide_dock","kind":"hide_dock","label":"Hide Dock","icon":"hide","enabled":true});
+        assert!(s.patch(json!({"bar_slots":[hide]})).is_err());
+        let rows:Vec<_>=(1..=15).map(|i|json!({"id":format!("p_{i}"),"kind":"placeholder","label":"My slot","icon":"circle","enabled":true})).collect();
+        assert_eq!(
+            s.patch(json!({"bar_slots":rows})).unwrap().bar_slots.len(),
+            8
+        );
+    }
+
+    #[test]
+    fn wheel_canonical_sizes_and_authored_order_are_preserved() {
+        let s = Settings::default();
+        for n in [4u8, 6, 8] {
+            let v = s.patch(json!({"wheel_sector_count":n})).unwrap();
+            assert_eq!(v.wheel_slots, menu::default_wheel_slots(n));
+            assert_eq!(v.wheel_slots.len(), n as usize);
+        }
+        let mut rows = serde_json::to_value(&s.wheel_slots).unwrap();
+        rows[0]["label"] = json!("My field");
+        rows.as_array_mut().unwrap().swap(0, 1);
+        let custom = s
+            .patch(json!({"wheel_slots":rows,"wheel_sector_count":4}))
+            .unwrap();
+        assert_eq!(
+            custom
+                .wheel_slots
+                .iter()
+                .map(|x| x.id.as_str())
+                .collect::<Vec<_>>(),
+            ["placeholder_2", "placeholder_1", "more", "settings"]
+        );
+        let grown = custom.patch(json!({"wheel_sector_count":8})).unwrap();
+        assert_eq!(grown.wheel_slots.len(), 8);
+        assert_eq!(grown.wheel_slots[1].label, "My field");
+        assert_eq!(&grown.wheel_slots[..4], &custom.wheel_slots);
+        for (preset, want) in [
+            ("small", 108),
+            ("medium", 136),
+            ("large", 166),
+            ("custom", 180),
+        ] {
+            let cfg = s
+                .patch(json!({"wheel_size_preset":preset,"wheel_radius":180}))
+                .unwrap();
+            assert_eq!(cfg.effective_wheel_radius(), want);
+        }
+    }
+
+    #[test]
     fn missing_corrupt_and_replacement() {
         let dir = std::env::temp_dir().join(format!(
             "startup-config-test-{}-{}",
@@ -464,19 +1246,117 @@ mod tests {
                 .as_nanos()
         ));
         let path = dir.join("settings.json");
-        assert_eq!(load(&path).unwrap(), Settings::default());
+        assert_eq!(load(&path).unwrap().settings, Settings::default());
         fs::create_dir_all(&dir).unwrap();
         fs::write(&path, b"broken").unwrap();
-        assert_eq!(load(&path).unwrap(), Settings::default());
+        let recovered = load(&path).unwrap();
+        assert_eq!(recovered.settings, Settings::default());
+        assert!(!recovered.allow_cache_sweep);
+        let Some(Recovery::BackedUp(file)) = recovered.recovery else {
+            panic!("original was not backed up")
+        };
+        let backup = dir.join(file);
+        assert_eq!(fs::read(&backup).unwrap(), b"broken");
         let saved = Settings {
             hover_expand_delay_ms: 724,
             collapsed_click_through: ClickMode::PassthroughHover,
             ..Settings::default()
         };
         persist(&path, saved.clone()).unwrap();
-        assert_eq!(saved, load(&path).unwrap());
+        assert_eq!(saved, load(&path).unwrap().settings);
         persist(&path, Settings::default()).unwrap();
-        assert_eq!(load(&path).unwrap(), Settings::default());
+        assert_eq!(load(&path).unwrap().settings, Settings::default());
+        assert_eq!(fs::read(&backup).unwrap(), b"broken");
+        fs::write(&path, br#"{"new_field":42,"dock_skin":"unknown","dock_enabled":true,"hover_expand_delay_ms":9001,"bar_shape":3,"resting_content":"cat","live_video_path":null,"live_video_cache_key":"clip-00000000000000000000000000000001.webm"}"#).unwrap();
+        let loaded = load(&path).unwrap();
+        assert!(loaded.recovery.is_none());
+        assert!(!loaded.allow_cache_sweep);
+        assert_eq!(
+            loaded.settings,
+            Settings {
+                dock_enabled: true,
+                hover_expand_delay_ms: 2000,
+                ..Settings::default()
+            }
+        );
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod step101_preferences {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn migrating_step10_preserves_old_fields_and_ignores_damaged_new_fields() {
+        let old = json!({
+            "conversion_enabled":false,"motion_profile":"battery","glass_theme":"live_video",
+            "accent_color":"teal","dock_skin":"pokeball","bar_shell_preset":"future_style",
+            "surface_crossfade_ms":-10,"wheel_safe_padding_px":114,
+            "engines_dir":123,"telemetry_enabled":true,"performance_tier":"legacy",
+            "future_setting":"ignored"
+        });
+        let settings = decode_disk(old.as_object().unwrap().clone());
+        assert!(!settings.conversion_enabled);
+        assert_eq!(settings.motion_profile, Profile::Battery);
+        assert_eq!(settings.glass_theme, Theme::LiveVideo);
+        assert_eq!(settings.accent_color, Accent::Teal);
+        assert_eq!(settings.dock_skin, DockSkin::Pokeball);
+        assert!(settings.bar_shell_preset.is_none());
+        assert_eq!(settings.surface_crossfade_ms, 300);
+        assert_eq!(settings.wheel_safe_padding_px, 32);
+        assert!(settings.engines_dir.is_empty());
+        assert!(settings.telemetry_enabled);
+        assert_eq!(settings.performance_tier, "legacy");
+        assert!(settings.destroy_settings_on_close && settings.conversion_auto_resume);
+    }
+
+    #[test]
+    fn all_step101_controls_roundtrip_and_native_path_requires_picker() {
+        let path = tempfile::tempdir().unwrap();
+        let file = path.path().join("settings.json");
+        let settings = Settings::default().patch(json!({
+            "bar_shell_preset":"clr","dock_shell_preset":"shf","surface_crossfade_ms":1000,
+            "performance_tier":"standard","destroy_settings_on_close":false,"telemetry_enabled":true,
+            "telemetry_cpu":false,"telemetry_net":false,"telemetry_gpu":false,"telemetry_ram":true,
+            "telemetry_detail":"detailed","wheel_safe_padding_px":26,"conversion_ready_only":true,
+            "conversion_engine_autopopup":false,"conversion_auto_resume":false
+        })).unwrap();
+        assert!(settings
+            .patch(json!({"engines_dir":"D:\\untrusted"}))
+            .is_err());
+        persist(&file, settings.clone()).unwrap();
+        assert_eq!(settings, load(&file).unwrap().settings);
+    }
+}
+
+#[cfg(test)]
+mod step11_preferences {
+    use super::*;
+    #[test]
+    fn compression_preferences_roundtrip_isolate_bad_disk_values_and_protect_paths() {
+        let s=Settings::default().patch(serde_json::json!({"compression_mode":"custom_target","compression_custom_target_bytes":234_000,"compression_save_duplicates":true,"compression_allow_aggressive":true,"compression_notify_optimized":false})).unwrap();
+        let mut data = serde_json::to_value(&s).unwrap();
+        data["compression_output_dir"] = serde_json::json!("/chosen");
+        let good = decode_disk(data.as_object().unwrap().clone());
+        assert_eq!(good.compression_custom_target_bytes, 234_000);
+        assert_eq!(good.compression_mode, "custom_target");
+        assert!(
+            good.compression_save_duplicates
+                && good.compression_allow_aggressive
+                && !good.compression_notify_optimized
+        );
+        data["compression_mode"] = serde_json::json!("future");
+        data["compression_custom_target_bytes"] = serde_json::json!("damaged");
+        let recovered = decode_disk(data.as_object().unwrap().clone());
+        assert_eq!(recovered.compression_mode, "safe_recommended");
+        assert_eq!(recovered.compression_custom_target_bytes, 1_000_000);
+        assert!(
+            recovered.compression_allow_aggressive && recovered.compression_output_dir == "/chosen"
+        );
+        assert!(s
+            .patch(serde_json::json!({"compression_output_dir":"/forged"}))
+            .is_err());
     }
 }

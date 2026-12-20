@@ -1,0 +1,309 @@
+use crate::clipboard::{Capture, Content};
+use std::{
+    os::windows::ffi::{OsStrExt, OsStringExt},
+    path::{Path, PathBuf},
+    ptr::{null, null_mut},
+};
+use windows::{
+    core::{implement, BOOL, HRESULT, HSTRING},
+    Win32::{
+        System::{Com::IDataObject, Ole::*, SystemServices::MODIFIERKEYS_FLAGS},
+        UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName},
+    },
+};
+use windows_sys::Win32::{
+    Foundation::GlobalFree,
+    System::{DataExchange::*, Memory::*},
+    UI::{Shell::DragQueryFileW, WindowsAndMessaging::*},
+};
+#[implement(IDropSource)]
+struct Source;
+impl IDropSource_Impl for Source_Impl {
+    fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
+        if escape.as_bool() {
+            HRESULT(0x40101)
+        } else if keys.0 & 1 == 0 {
+            HRESULT(0x40100)
+        } else {
+            HRESULT(0)
+        }
+    }
+    fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
+        HRESULT(0x40102)
+    }
+}
+pub fn drag(path: &Path) -> windows::core::Result<()> {
+    unsafe {
+        OleInitialize(None)?;
+        let result = (|| {
+            // Shell file data objects supply CF_HDROP and the preferred shell formats.
+            let item: IShellItem =
+                SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
+            let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
+            let source: IDropSource = Source.into();
+            let mut effect = DROPEFFECT_NONE;
+            DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect).ok()
+        })();
+        OleUninitialize();
+        result
+    }
+}
+fn format(name: &str) -> u32 {
+    let s = HSTRING::from(name);
+    unsafe { RegisterClipboardFormatW(s.as_ptr()) }
+}
+fn hidden() -> windows_sys::Win32::Foundation::HWND {
+    unsafe {
+        CreateWindowExW(
+            0,
+            windows_sys::w!("STATIC"),
+            null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            null_mut(),
+            null(),
+        )
+    }
+}
+fn open(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+    for _ in 0..6 {
+        if unsafe { OpenClipboard(hwnd) } != 0 {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(8))
+    }
+    false
+}
+fn bytes(kind: u32, max: usize) -> Option<Vec<u8>> {
+    unsafe {
+        let handle = GetClipboardData(kind);
+        if handle.is_null() {
+            return None;
+        }
+        let n = GlobalSize(handle);
+        if n == 0 || n > max {
+            return None;
+        }
+        let p = GlobalLock(handle);
+        if p.is_null() {
+            return None;
+        }
+        let b = std::slice::from_raw_parts(p.cast::<u8>(), n).to_vec();
+        GlobalUnlock(handle);
+        Some(b)
+    }
+}
+fn bitmap(dib: &[u8]) -> Option<Vec<u8>> {
+    let word = |i| Some(u32::from_le_bytes(dib.get(i..i + 4)?.try_into().ok()?));
+    let header = word(0)?;
+    if !matches!(header, 40 | 52 | 56 | 108 | 124) {
+        return None;
+    }
+    let bits = u16::from_le_bytes(dib.get(14..16)?.try_into().ok()?);
+    let colors = match word(32)? {
+        0 if bits <= 8 => 1 << bits,
+        n => n,
+    };
+    let offset = 14
+        + header
+        + if header == 40 && word(16)? == 3 {
+            12
+        } else {
+            0
+        };
+    let offset = offset.checked_add(colors.checked_mul(4)?)?;
+    if offset as usize >= dib.len() + 14 {
+        return None;
+    }
+    let mut b = b"BM".to_vec();
+    b.extend(((dib.len() + 14) as u32).to_le_bytes());
+    b.extend([0; 4]);
+    b.extend(offset.to_le_bytes());
+    b.extend(dib);
+    Some(b)
+}
+fn read(cfg: &crate::settings::Settings) -> Option<Capture> {
+    let available = |k| unsafe { IsClipboardFormatAvailable(k) != 0 };
+    if available(format("ExcludeClipboardContentFromMonitorProcessing"))
+        || ["CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"]
+            .iter()
+            .any(|s| bytes(format(s), 32).is_some_and(|b| b.starts_with(&[0; 4])))
+    {
+        return None;
+    }
+    if available(15) {
+        if !cfg.clipboard_capture_files {
+            return None;
+        }
+        unsafe {
+            let h = GetClipboardData(15);
+            if h.is_null() {
+                return None;
+            }
+            let n = DragQueryFileW(h, u32::MAX, null_mut(), 0);
+            if !(1..=100).contains(&n) {
+                return None;
+            }
+            let mut paths = vec![];
+            for i in 0..n {
+                let len = DragQueryFileW(h, i, null_mut(), 0);
+                if len == 0 || len > 32767 {
+                    return None;
+                }
+                let mut path = vec![0; len as usize + 1];
+                if DragQueryFileW(h, i, path.as_mut_ptr(), len + 1) != len {
+                    return None;
+                }
+                paths.push(PathBuf::from(std::ffi::OsString::from_wide(
+                    &path[..len as usize],
+                )))
+            }
+            return Some(Capture::Files(paths));
+        }
+    }
+    if cfg.clipboard_capture_images {
+        if let Some(png) = bytes(format("PNG"), 48 << 20) {
+            return Some(Capture::Image(png, image::ImageFormat::Png));
+        }
+        if let Some(dib) = bytes(8, 48 << 20).or_else(|| bytes(17, 48 << 20)) {
+            return Some(Capture::Image(bitmap(&dib)?, image::ImageFormat::Bmp));
+        }
+    }
+    let b = bytes(13, 524290)?;
+    let words = b
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|x| u16::from_le_bytes([x[0], x[1]]))
+        .take_while(|n| *n != 0)
+        .collect::<Vec<_>>();
+    Some(Capture::Text(String::from_utf16_lossy(&words)))
+}
+static OWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub fn listen(app: tauri::AppHandle, ready: std::sync::mpsc::Sender<u32>) {
+    unsafe {
+        let hwnd = hidden();
+        if hwnd.is_null() {
+            return;
+        }
+        if AddClipboardFormatListener(hwnd) == 0 {
+            DestroyWindow(hwnd);
+            return;
+        }
+        let _ = ready.send(windows_sys::Win32::System::Threading::GetCurrentThreadId());
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_CLIPBOARDUPDATE {
+                if OWN.load(std::sync::atomic::Ordering::Acquire) == GetClipboardSequenceNumber() {
+                    continue;
+                }
+                let cfg = crate::shelf::config(&app);
+                if !cfg.clipboard_enabled || !open(hwnd) {
+                    continue;
+                }
+                let value = read(&cfg);
+                CloseClipboard();
+                if let Some(v) = value {
+                    crate::clipboard::capture(&app, v)
+                }
+            } else {
+                DispatchMessageW(&msg);
+            }
+        }
+        RemoveClipboardFormatListener(hwnd);
+        DestroyWindow(hwnd);
+    }
+}
+fn put(kind: u32, data: &[u8]) -> bool {
+    unsafe {
+        let h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, data.len());
+        if h.is_null() {
+            return false;
+        }
+        let dst = GlobalLock(h);
+        if !dst.is_null() {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), dst.cast(), data.len());
+            GlobalUnlock(h);
+            if !SetClipboardData(kind, h).is_null() {
+                return true;
+            }
+        }
+        GlobalFree(h);
+        false
+    }
+}
+pub fn copy(content: &Content) -> Result<(), String> {
+    let mut formats = vec![];
+    match content {
+        Content::Text(s) => formats.push((
+            13,
+            s.encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )),
+        Content::Files(paths) => {
+            let mut bytes = vec![0u8; 20];
+            bytes[0] = 20;
+            bytes[16] = 1;
+            for p in paths {
+                bytes.extend(
+                    p.as_os_str()
+                        .encode_wide()
+                        .chain([0])
+                        .flat_map(u16::to_le_bytes),
+                )
+            }
+            bytes.extend([0, 0]);
+            formats.push((15, bytes))
+        }
+        Content::Image(file) => {
+            let bytes = std::fs::read(file.path()).map_err(crate::shelf::error)?;
+            let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                .map_err(crate::shelf::error)?;
+            let mut bmp = std::io::Cursor::new(vec![]);
+            img.write_to(&mut bmp, image::ImageFormat::Bmp)
+                .map_err(crate::shelf::error)?;
+            formats.push((8, bmp.into_inner().split_off(14)));
+            formats.push((format("PNG"), bytes))
+        }
+    }
+    unsafe {
+        let hwnd = hidden();
+        if hwnd.is_null() {
+            return Err("Clipboard window unavailable".into());
+        }
+        let mut ok = false;
+        if open(hwnd) {
+            if EmptyClipboard() != 0 {
+                ok = formats.iter().all(|(k, b)| put(*k, b));
+            }
+            CloseClipboard();
+            OWN.store(
+                GetClipboardSequenceNumber(),
+                std::sync::atomic::Ordering::Release,
+            );
+        }
+        DestroyWindow(hwnd);
+        if ok {
+            Ok(())
+        } else {
+            Err("Windows clipboard is busy".into())
+        }
+    }
+}
+#[test]
+fn dib() {
+    assert!(bitmap(&[0; 12]).is_none());
+    let mut b = std::io::Cursor::new(vec![]);
+    image::RgbImage::new(10, 20)
+        .write_to(&mut b, image::ImageFormat::Bmp)
+        .unwrap();
+    let result = bitmap(&b.get_ref()[14..]).unwrap();
+    assert_eq!(image::load_from_memory(&result).unwrap().height(), 20)
+}

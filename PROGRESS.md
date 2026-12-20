@@ -11,8 +11,7 @@ This step adds three feature groups to the existing dual-shell notch/dock:
    100×100 inline SVG with gradient fills, decorative geometry, and an inert wheel
    hint ring for Omnitrix. The registry already contains `icon_orb`, `pet`,
    `chroma_sphere`, `pulse_ring`, and `minimal_core`; `omnitrix` and `pokeball`
-   are the two new entries. Settings exposes both in `Dock Skin` and in the
-   matching `Dock Glass Theme` picker.
+   are the two new entries. Settings exposes both in the `Dock Skin` picker.
 
 2. **Custom Skin marketplace placeholder.** `SurfaceOptions.tsx` and
    `types.ts` add `custom_skin` to the glass-theme enum. When selected,
@@ -23,7 +22,7 @@ This step adds three feature groups to the existing dual-shell notch/dock:
 3. **Live Video surface (MP4/WebM).** `public/live-video.js` +
    `public/live-video.css` implement the client-side renderer:
    - **Dominant-color extraction** via a 24×16 canvas sample of the
-     `<video>` element (quantized 5-bit-per-channel bins weighted by
+     `<video>` element (quantized 3-bit-per-channel bins weighted by
      saturation). The top bin becomes `--lv-rgb`; a secondary bin at
      distance > 80 becomes `--lv-edge-rgb`. On collapse, the last sampled
      palette persists as the rim tint. If no bin is found the CSS fallback
@@ -97,11 +96,12 @@ This step adds three feature groups to the existing dual-shell notch/dock:
 **Offline asset handling.** The `asset://` protocol registered via
 `protocol-asset` serves the locally-copied clip to the WebView. No CDN,
 no fetch. `convertFileSrc(path, 'asset')` on the JS side turns the
-Rust-returned `PathBuf` into a same-origin `asset://localhost/…` URL
-that Chromium accepts under the existing CSP (`'self'` origin).
+Rust-returned `PathBuf` into a scoped asset URL. Windows WebView2 uses
+`http://asset.localhost`, a separate asset origin allowed by
+`media-src`; other targets can use the `asset:` scheme.
 
 **Canvas colour sampling.** A 24×16 canvas is drawn from the current
-video frame. Each pixel is quantised to 5 bits per channel and binned;
+video frame. Each pixel is quantised to 3 bits per channel and binned;
 the weighted-popularity winner (weight = 1 + 0.9×saturation) gives the
 main RGB; a secondary bin at L1 distance > 80 gives the edge RGB. The
 sample runs at most once per 3.5 s while playing, and once at seek time
@@ -118,10 +118,10 @@ shape (drive prefix, no `..`, no control chars, ≤ 4096 chars,
 
 **Tauri / CSP guardrails.** Production CSP remains `script-src 'self'`,
 `style-src 'self'` — no `unsafe-inline` or `unsafe-eval` was added.
-The BroadcastChannel and `<video>` element are both same-origin
-WebView features. `crossOrigin='anonymous'` on the video element is
-set but never triggers a CORS request because `convertFileSrc` returns
-a same-origin `asset://` URL.
+The BroadcastChannel shares the palette between app-origin WebViews.
+The video element uses `crossOrigin='anonymous'` for media from the
+separately allowed asset origin, so the renderer can sample the canvas
+without broadening file access or the CSP.
 
 ### Problems / bugs encountered and fixed
 

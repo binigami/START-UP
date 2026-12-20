@@ -1,0 +1,33 @@
+/* Quick styles add independently tunable glass accents; they never replace the
+   selected surface, accent, pet, video source, wheel skin or click geometry. */
+:root{--quick-wash:none;--quick-rim:transparent;--quick-tone:0;--surface-fade:300ms}
+[data-quick-style=clr]{--quick-rim:#ecf3ff50;--quick-wash:linear-gradient(145deg,#d5e7ff38,transparent 58%);--quick-tone:.62}
+[data-quick-style=pil]{--quick-rim:#64779340;--quick-wash:radial-gradient(90% 80% at 50% 115%,#162735a8,#090c1788 85%);--quick-tone:.72}
+[data-quick-style=spl]{--quick-rim:#daecff50;--quick-wash:linear-gradient(125deg,#283d7060 17%,#c7f0ff47 41%,#0b112a40 53%,#b69eff55 80%);--quick-tone:.76}
+[data-quick-style=shf]{--quick-rim:#a9b9cc55;--quick-wash:linear-gradient(152deg,#718198a5,#34425866 48%,#25314286 80%);--quick-tone:.68}
+[data-quick-style=prm]{--quick-rim:#f3f6ff16;--quick-wash:linear-gradient(150deg,#111216c0,#000e 50%);--quick-tone:.86}
+[data-quick-style] :is(.bar-material,.orb-skin)::before {
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:var(--quick-wash);opacity:var(--quick-tone);box-shadow:inset 0 0 0 1px var(--quick-rim);
+}
+.shell-old-paint{position:absolute;inset:0;border-radius:inherit;pointer-events:none;will-change:opacity}
+.lv-film{animation:surface-show var(--surface-fade,0ms) ease-out both}
+@keyframes surface-show {from{opacity:0}to{opacity:1}}
+:root[data-tier=legacy] :is(.bar-material,.orb-skin,.shell-pop,.s9-wheel-art,#island){backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}
+:root[data-tier=standard] .orb-glint{animation-duration:22s;}
+:root[data-tier=standard] .s8-surface{animation-duration:28s;}
+[data-quiet=true] .lv-film{animation:none!important}
+.desktop-stats{display:flex;justify-content:center;gap:5px;pointer-events:none;position:absolute;z-index:11;
+  max-width:calc(100% - 10px);font:600 9px/1.1 "Segoe UI Variable Text","Segoe UI",sans-serif;color:#edf3ff;white-space:nowrap}
+.desktop-stats[hidden]{display:none!important}
+.desktop-stats span{overflow:hidden;text-overflow:ellipsis;padding:3px 5px;border-radius:4px;background:#161b26df;border:1px solid #ffffff16}
+.desktop-stats[data-detail=detailed] span{font-size:10px;padding:4px 6px}
+.bar-stats{bottom:3px;left:50%;translate:-50% 0}
+.dock-stats{bottom:calc(100% / 17);left:50%;translate:-50% 0}
+.lv-exit-frame{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;border-radius:inherit;filter:brightness(.8)}
+.clip:has(>.bar-stats:not([hidden])) :is(#bar-menu,#bar-conversion){bottom:23px}
+.bar-stats span{pointer-events:auto}
+.dock-stats{top:50%;bottom:auto;translate:-50% -50%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px;width:max-content;max-width:42%;text-align:center}
+.dock-stats span{padding:2px 3px;font-size:8px}
+.dock-stats[data-detail=detailed] span{padding:2px 3px;font-size:9px}
+#dock-wheel:has(>.dock-stats:not([hidden])) :is(.s9-center-title,.s9-center-code,.s9-core-mark){opacity:0}

@@ -1,0 +1,81 @@
+/* Shared desktop / Settings radial instrument. All paint is local SVG and CSS. */
+.s9-wheel {
+  --wheel-ink:#f5f5f7; --wheel-dim:#a6a7af; --wheel-color:var(--s8-accent,#a9c3e4);
+  --wheel-base:var(--s8-edge,#0b0d12); --wheel-time:225ms;
+  position:relative; isolation:isolate; display:block; aspect-ratio:1; min-width:0;
+  color:var(--wheel-ink); font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
+  -webkit-user-select:none;user-select:none;touch-action:none;pointer-events:auto;
+}
+.s9-wheel[data-open="false"]{visibility:hidden;pointer-events:none}
+.s9-wheel[data-speed="instant"]{--wheel-time:0ms}
+.s9-wheel[data-speed="fast"]{--wheel-time:135ms}
+.s9-wheel[data-speed="slow"]{--wheel-time:390ms}
+.s9-wheel-material,.s9-wheel-art{position:absolute;inset:0;display:block;width:100%;height:100%;margin:0;overflow:visible;transform-origin:center}
+.s9-wheel-material{border-radius:50%;background:var(--wheel-base);background-image:var(--s8-image,linear-gradient(145deg,#2a2d36,#0c0d12 65%));pointer-events:none;opacity:.97}
+.s9-wheel[data-shape="squircle"] .s9-wheel-material{background:none;clip-path:none}
+.s9-wheel-art{overflow:visible;outline:none}
+/* The native resize and both compositor transitions have distinct lifetimes. */
+.s10-wheel-layer{position:absolute;inset:0;transform-origin:center;opacity:0}
+.s9-wheel[data-phase=closed]{visibility:hidden;pointer-events:none}
+.s9-wheel[data-phase]:not([data-phase=closed]){visibility:visible}
+.s9-wheel[data-phase=closing]{pointer-events:none}
+.s9-wheel:is([data-phase=opening],[data-phase=closing]) .s10-wheel-layer{will-change:transform,opacity}
+.s9-wheel[data-phase=opening]:not([data-quiet=true]) .s9-wedge{animation:s10-wedge-enter min(180ms,var(--wheel-time)) cubic-bezier(.22,.65,.26,1) backwards;animation-delay:calc(var(--wedge-order) * 7ms);transform-origin:150px 150px}
+@keyframes s10-wedge-enter{from{opacity:0;transform:scale(.84)}to{opacity:1;transform:scale(1)}}
+.s10-guide-ring{color:var(--wheel-color);fill:none;stroke:currentColor;stroke-width:1.4;pointer-events:none;transform-origin:150px 150px;opacity:0;transition:transform .16s cubic-bezier(.18,.72,.28,1),opacity .14s}
+.s10-guide-ring[data-lit=true]{opacity:.68}
+.s9-rim{fill:color-mix(in srgb,var(--wheel-base) 63%,transparent);stroke:color-mix(in srgb,var(--s8-rim,#ccc) 39%,#333336);stroke-width:1;pointer-events:none}
+.s9-wheel[data-atmosphere="off"] .s9-wheel-material{opacity:0}
+.s9-wheel[data-atmosphere="off"] .s9-rim{fill:transparent;stroke-opacity:.4}
+.s9-wheel[data-atmosphere="deep"] .s9-wheel-material{filter:brightness(.72)}
+.s9-wheel[data-atmosphere="deep"] .s9-rim{fill:color-mix(in srgb,var(--wheel-color) 9%,var(--wheel-base))}
+.s9-ruler{fill:none;stroke:color-mix(in srgb,var(--s8-rim,#ddd) 70%,transparent);stroke-width:.9;pointer-events:none}
+.s9-ruler .minor{opacity:.43}.s9-ruler .major{opacity:.92;stroke-width:1.5}
+.s9-wedge{color:var(--wheel-ink);cursor:pointer;outline:none}
+.s9-wedge[data-disabled="true"]{cursor:default}
+.s9-sector-face{fill:color-mix(in srgb,var(--wheel-base) 77%,#36373a);fill-opacity:.91;stroke:#ffffff23;stroke-width:.8;transition:fill .12s,stroke .12s}
+.s9-wedge:nth-child(even) .s9-sector-face{fill:color-mix(in srgb,var(--wheel-base) 89%,#34363b)}
+.s9-lip{stroke:var(--wheel-color);stroke-width:1.45;opacity:.25;fill:none}
+.s9-glyph{color:#f1f1f4;pointer-events:none}
+.s9-wedge-label,.s9-center-title,.s9-center-code,.s9-count{font-family:inherit;text-anchor:middle;pointer-events:none;fill:currentColor;user-select:none}
+.s9-wedge-label{font-size:10.25px;font-weight:540;letter-spacing:-.13px;fill:#f1f1f4}
+.s9-count{font:600 6.2px ui-monospace,Consolas,monospace;fill:var(--wheel-dim)}
+.s9-wedge:is([data-hot="true"],:focus-visible) .s9-sector-face{fill:color-mix(in srgb,var(--wheel-base) 80%,#dddddf);stroke:#ffffff9c}
+.s9-wheel[data-accent-hover="true"] .s9-wedge:is([data-hot="true"],:focus-visible) .s9-sector-face{
+  fill:color-mix(in srgb,var(--wheel-color) 24%,var(--wheel-base));stroke:color-mix(in srgb,var(--wheel-color) 83%,#fff)}
+.s9-wedge:is([data-hot="true"],:focus-visible) .s9-lip{opacity:.96;stroke-width:2.2}
+.s9-wheel[data-accent-hover="false"] .s9-wedge:is([data-hot="true"],:focus-visible) .s9-lip{stroke:#d7d9df}
+.s9-wedge[data-disabled="true"] .s9-sector-face{fill-opacity:.4;stroke-opacity:.38}
+.s9-core{cursor:pointer;color:var(--wheel-ink);outline:none}
+.s9-core-face{fill:color-mix(in srgb,var(--wheel-base) 93%,black);stroke:color-mix(in srgb,var(--wheel-color) 37%,#333336);stroke-width:1.25}
+.s9-core-line{fill:none;stroke:#ffffff18;stroke-width:.8}
+.s9-core:is(:hover,:focus-visible) .s9-core-face{stroke:var(--wheel-color);stroke-width:2}
+.s9-center-title{font-size:12.2px;font-weight:610;letter-spacing:-.3px}
+.s9-center-code{fill:var(--wheel-dim);font:600 5.8px ui-monospace,Consolas,monospace;letter-spacing:1.1px}
+.s9-core-mark{stroke:#bcbec6;stroke-width:1.7;fill:none}
+.s9-wheel[data-readout="true"] .s9-core-mark{display:none}
+.s9-wheel[data-omnitrix="true"]{--wheel-base:#07140b;--wheel-color:#a3ff59;--wheel-dim:#b0ce9d;--wheel-ink:#f4ffeb;--s8-rim:#8cb96b}
+.s9-wheel[data-omnitrix="true"] .s9-wheel-material{background:radial-gradient(ellipse at 42% 30%,#335a20 0%,#14250e 55%,#060f09 90%)}
+.s9-wheel[data-omnitrix="true"] .s9-sector-face{fill:color-mix(in srgb,#153416 72%,#2b4424);stroke:#95eb624d}
+.s9-wheel[data-omnitrix="true"] .s9-lip{stroke:#c4ff87;stroke-width:2.45;opacity:.85}
+.s9-wheel[data-omnitrix="true"] .s9-glyph{color:#c8fa9d}
+.s9-wheel[data-omnitrix="true"] .s9-ruler{stroke:#adf678}
+.s9-wheel[data-omnitrix="true"][data-accent-hover="true"] .s9-wedge:is([data-hot="true"],:focus-visible) .s9-sector-face{fill:#42632c;stroke:#b7ff84}
+.s9-wheel[data-sub="true"] .s9-sector-face{fill-opacity:.53;stroke:var(--wheel-color);stroke-opacity:.38}
+.s9-confirm .s9-sector-face{animation:s9-slot-confirm .43s ease-out}
+@keyframes s9-slot-confirm{from{fill:#eceeef;stroke:white}to{stroke:var(--wheel-color)}}
+.s9-wheel-sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+.s9-wheel[data-quiet="true"] *{animation:none!important;transition:none!important}
+@media(prefers-reduced-motion:reduce){:root:not([data-motion-mode=off]) .s9-wheel *{animation:none!important;transition:none!important}}
+
+/* Material carries the hierarchy. Emphasize input focus, not every rim. */
+.s9-wheel{--wheel-hair:rgba(255,255,255,.08)}
+[data-chrome=crisp] .s9-wheel,.s9-wheel[data-chrome=crisp]{--wheel-hair:rgba(255,255,255,.22)}
+[data-chrome=off] .s9-wheel,.s9-wheel[data-chrome=off]{--wheel-hair:transparent}
+.s9-wheel .s9-rim,.s9-wheel .s9-core-line,.s9-wheel .s9-sector-face{stroke:var(--wheel-hair);stroke-width:.85}
+.s9-wheel .s9-lip{stroke-width:.85;opacity:.22}
+.s9-wheel[data-omnitrix=true] .s9-lip{stroke-width:1.15;opacity:.72}
+.s9-wheel .s9-wedge[data-hot=true] .s9-lip{stroke-width:1.25}
+.s9-wheel .s9-wedge:focus-visible .s9-sector-face,.s9-wheel .s9-core:focus-visible .s9-core-face{stroke:#f5f5f7;stroke-width:2}
+.s9-wheel .s9-wedge:active{transform-origin:center;transform-box:fill-box;transform:scale(.97)}
+.s9-wheel[data-quiet=true] .s9-wedge:active{transform:none}

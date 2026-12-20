@@ -1,0 +1,28 @@
+//! Platform-neutral interface to user-visible pickers and shell open/reveal.
+#[cfg(windows)]
+pub(crate) use super::windows::dialog::{pick, reveal, select_file, shell_open};
+#[derive(Clone, Copy)]
+pub(crate) enum Kind {
+    Output,
+    Ffmpeg,
+    Soffice,
+}
+#[cfg(not(windows))]
+mod fallback {
+    use super::Kind;
+    use std::path::{Path, PathBuf};
+    pub(crate) fn pick(_: &tauri::WebviewWindow, _: Kind) -> Result<Option<PathBuf>, String> {
+        Err("The desktop file and folder pickers are available on Windows.".into())
+    }
+    pub(crate) fn select_file(_: &tauri::WebviewWindow) -> Result<Option<PathBuf>, String> {
+        Err("The native video picker is available on Windows.".into())
+    }
+    pub(crate) fn shell_open(_: &Path) -> Result<(), String> {
+        Err("Opening results is available on Windows.".into())
+    }
+    pub(crate) fn reveal(_: &Path) -> Result<(), String> {
+        Err("Showing results in Explorer is available on Windows.".into())
+    }
+}
+#[cfg(not(windows))]
+pub(crate) use fallback::{pick, reveal, select_file, shell_open};

@@ -95,9 +95,30 @@
     const paint=host.closest('[data-lv-paint]') || host;
     let opts={enabled:false,expanded:false,quiet:false,active:true,path:null};
     let v=null, source=null, pending=false, token=0, signature='', timer=0, movie=null, dead=false, registered=false;
-    let sampleAt=-Infinity, sampleDenied=false, heldStill=false, failed=false, lastPublished=null;
+    let sampleAt=-Infinity, stillAttempted=false, heldStill=false, failed=false, lastPublished=null;
     function state(value){ paint.dataset.lvState=value; host.dataset.lvState=value; }
-    function tint(p){ paint.style.setProperty('--lv-rgb',p.rgb); paint.style.setProperty('--lv-edge-rgb',p.edge); }
+    const ms=()=>opts.active&&!opts.quiet&&!motion.matches&&!document.hidden
+      ? (parseInt(getComputedStyle(paint).getPropertyValue('--surface-fade'),10)||0) : 0;
+    let residue=null;
+    function clearResidue(){residue?.remove();residue=null;}
+    function tint(p){
+      const last=paint.style.getPropertyValue('--lv-rgb'),edge=paint.style.getPropertyValue('--lv-edge-rgb');
+      paint.style.setProperty('--lv-rgb',p.rgb);paint.style.setProperty('--lv-edge-rgb',p.edge);
+      if(last===p.rgb&&edge===p.edge)return;
+      if(validRgb(last)&&validRgb(edge)&&ms()&&window.DesktopEffects&& !opts.expanded)
+        window.DesktopEffects.wash(host.parentElement,'radial-gradient(100% 90% at 21% 18%,rgb('+last+' / .40),transparent),radial-gradient(100% 80% at 90% 90%,rgb('+edge+' / .45),transparent)',ms());
+    }
+    function foldFrame(){
+      const len=ms(),m=v;
+      if(!len||!m||!m.isConnected||m.readyState<2||!m.videoWidth)return;
+      clearResidue();
+      const c=document.createElement('canvas');c.width=160;c.height=Math.max(1,Math.round(160*m.videoHeight/m.videoWidth));
+      // At most one tiny still for a transition; no playing decoder remains after folding.
+      c.height=Math.min(160,c.height);
+      try{c.getContext('2d')?.drawImage(m,0,0,c.width,c.height);}catch{return}
+      c.className='lv-exit-frame';c.setAttribute('aria-hidden','true');host.parentElement.append(c);residue=c;
+      c.animate([{opacity:1},{opacity:0}],{duration:len,easing:'ease-in-out'}).finished.then(()=>c.remove(),()=>c.remove());
+    }
     function cancelMovie() {
       clearTimeout(timer); timer=0; heldStill=false; movie=null;
       if (!v) return;
@@ -105,7 +126,7 @@
       v.pause();v.removeAttribute('src');v.load();v.remove();v=null;
     }
     function reset(){
-      ++token; pending=false;cancelMovie();source=null;failed=false;sampleAt=-Infinity;sampleDenied=false;lastPublished=null;signature='';
+      ++token; pending=false;clearResidue();cancelMovie();source=null;failed=false;sampleAt=-Infinity;stillAttempted=false;lastPublished=null;signature='';
     }
     function pressPlay(m) {
       const p=m.play();
@@ -137,7 +158,7 @@
       }
       if (signature!==opts.path) {reset();signature=opts.path;tint(fallback);}
       paint.dataset.lvActive='true';
-      if (!opts.active || document.hidden) {cancelMovie();delete host.dataset.lvVideo;state('parked');return;}
+      if (!opts.active || document.hidden) {clearResidue();cancelMovie();delete host.dataset.lvVideo;state('parked');return;}
       if (!source) {
         if (pending||failed) return;
         pending=true;state('loading');const own=token;
@@ -151,8 +172,10 @@
       if (failed) {state('fallback');return;}
       const expanded=!!opts.expanded,quiet=opts.quiet || motion.matches;
       const mode=expanded?(quiet?'still':'play'):'sample';
+      if(!expanded&&movie&&movie!=='sample')foldFrame();
+      else if(expanded)clearResidue();
       host.dataset.lvVideo=String(expanded);
-      if (!expanded && (colors.has(source.key)||sampleDenied)) {
+      if (!expanded && (colors.has(source.key)||stillAttempted)) {
         if (colors.has(source.key))tint(colors.get(source.key));
         cancelMovie();state(colors.has(source.key)?'palette':'fallback');return;
       }
@@ -168,9 +191,10 @@
       m.controls=false;m.disablePictureInPicture=true;m.preload='auto';m.crossOrigin='anonymous';
       m.setAttribute('aria-hidden','true');m.tabIndex=-1;
       function sample(force) {
-        if (v!==m || !source || (sampleDenied && mode!=='sample')) return;
+        // A black still is not a palette. Keep sampling during playback, throttled below.
+        if (v!==m || !source) return;
         const now=performance.now();
-        if (!force && now-sampleAt<3500)return;
+        if (!force && now-sampleAt<(document.documentElement.dataset.tier==='standard'?7000:3500))return;
         sampleAt=now;
         const p=palette(m);
         if (p) {lastPublished=p;publish(source.key,p);tint(p);}
@@ -178,7 +202,7 @@
       }
       const finishSample=()=>{
         if (v!==m) return;
-        sample(true); sampleDenied=!lastPublished;
+        sample(true); stillAttempted=true; // do not restart a decoder while folded
         cancelMovie();state(lastPublished?'palette':'fallback');
       };
       function stillSeek() {

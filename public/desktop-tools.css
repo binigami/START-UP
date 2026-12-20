@@ -1,0 +1,53 @@
+[data-tools]>.sb9{display:none}
+[data-tools]>svg,[data-media=true]>svg{visibility:hidden}
+.dt[hidden]{display:none!important}
+.dt{position:absolute;inset:0;isolation:isolate;color:#f6f6f7;font:12px/1.2 "Segoe UI",sans-serif;user-select:none;--dt-color:var(--s8-accent,#ffc3a1)}
+.dt-panel{display:grid;grid-template-rows:min(26px,22%) minmax(0,1fr) min(26px,22%);gap:3px;box-sizing:border-box;padding:5px 12px;background:linear-gradient(130deg,#15171cde,#0d1015ee);box-shadow:inset 0 0 0 1px #ffffff1f;border-radius:inherit;container-type:size}
+.dt-header,.dt-item,.dt-actions,.dt-foot,.dt-confirm{display:flex;align-items:center;gap:3px;min-width:0}
+.dt-panel button,.dt-search,.dt .mh-hub button:not(.mh-back){display:flex;align-items:center;justify-content:center;gap:5px;min-width:0;background:transparent;border:0;border-radius:9px;cursor:pointer;color:inherit;font:inherit;white-space:nowrap;padding:3px 6px;max-height:100%}
+.dt-panel button:hover,.dt-panel button:focus-visible,.dt-item:hover,.dt-panel [data-active=true],.dt .mh-hub button:hover{background:#ffffff12}
+.dt-panel button[data-active=true],.dt-foot button:last-child{color:var(--dt-color)}
+.dt-panel svg{width:15px;height:15px;max-height:100%;flex:none}
+.dt-panel button:disabled{opacity:.48;cursor:default}
+.dt-caption{margin-right:auto;margin-left:5px;font-weight:600}
+.dt-items{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;min-height:0}
+.dt-item{border-radius:8px;min-height:32px}
+.dt-item[data-highlight=true]{background:color-mix(in srgb,var(--dt-color) 16%,transparent)}
+.dt-item .dt-name{flex:1;justify-content:flex-start;overflow:hidden;touch-action:none}
+.dt-name span:last-child{overflow:hidden;text-overflow:ellipsis}
+.dt-item small{font-size:9px;opacity:.7}
+.dt-actions{gap:1px}
+.dt-actions button{padding-inline:4px}
+.dt-actions button:not([data-active=true]){opacity:.48}
+.dt-item:is(:hover,:focus-within) .dt-actions button{opacity:1}
+.dt-photo,.dt-thumb{width:25px;height:25px;flex:none;border-radius:5px;object-fit:cover;display:grid;place-items:center}
+.dt-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(48px,1fr));grid-auto-rows:48px;gap:4px}
+.dt-grid .dt-tile{position:relative;padding:0;overflow:hidden;background:#ffffff0a}
+.dt-grid :is(.dt-thumb,.dt-photo){width:100%;height:100%;object-fit:contain;overflow:hidden}
+.dt-number{position:absolute;right:1px;top:1px;border-radius:50%;background:var(--dt-color);color:#181a21;font-size:11px;padding:3px;min-width:13px}
+.dt-foot{font-size:11px;justify-content:space-between}
+.dt-search{width:26%;background:#ffffff0d;cursor:text}
+.dt-confirm{grid-row:2 / -1;flex-wrap:wrap;justify-content:center}
+.dt-confirm button:last-child{color:#ff9288}
+.dt-flash,.dt-notice{position:absolute;left:10%;right:10%;bottom:8px;border-radius:14px;background:#171920;padding:6px;text-align:center;z-index:5;pointer-events:none}
+.dt-notice{inset:0;display:grid;place-items:center;color:#fff;font:600 14px "Segoe UI";animation:dt-notice .8s ease both;border-radius:inherit}
+.dt-empty{display:grid;place-items:center;height:100%;opacity:.6}
+.dt .mh-hub .mh-back{z-index:1}
+.dt .mh-hub button:not(.mh-back){position:relative;z-index:2;background:#ffffff18;font-size:3.5cqi}
+.dt .mh-hub:hover button:not(.mh-back){opacity:1}
+.dt .mh-hub:has(button:not(.mh-back)) .mh-back{bottom:auto;height:30%;opacity:1;font-size:4cqi}
+.dt .mh-hub:has(button:not(.mh-back)){padding-top:9cqi}
+@keyframes dt-notice{0%,70%{opacity:1}100%{opacity:0}}
+@container (width<340px){.dt-foot,.dt-header,.dt-confirm{font-size:10px}.dt-panel button{padding-inline:3px}.dt-panel svg{width:13px}.dt-actions button{padding:2px}}
+@media(prefers-reduced-motion:reduce){.dt-notice{animation:none}}
+
+.dt .mh-hub:has(button:not(.mh-back)){padding:0;justify-content:start}
+.dt .mh-hub:has(button:not(.mh-back)) strong{position:absolute;top:15%}
+.dt .mh-hub:has(button:not(.mh-back)) .mh-back{top:30%;height:32%;opacity:1}
+.dt .mh-hub button:not(.mh-back){position:absolute;top:64%;font-size:3.3cqi;padding:.7cqi 1.8cqi}
+.dt[data-view=merge] .mh-hub button:last-child{top:79%}
+.island[data-shape=island] .clip{overflow:clip}
+
+.clip:has(#bar-menu:is([data-media=true],[data-tools]))>.bar-stats{display:none}
+.clip:has(>.bar-stats:not([hidden])) #bar-menu:is([data-media=true],[data-tools]){bottom:0}
+.sc-foot .sc-back{margin-right:auto}

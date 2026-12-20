@@ -260,7 +260,7 @@ html[data-theme="glass"] .island {
     opacity .12s ease;
 }
 .island[data-s="idle"] { --w:calc(150px * var(--rest-scale,1));--h:calc(32px * var(--rest-scale,1));
-  --e:calc(10px * var(--rest-scale,1));--r:calc(15px * var(--roundness,1) * var(--rest-scale,1)); }
+  --e:calc(10px * var(--rest-scale,1));--r:calc(var(--rest-radius,15px) * var(--rest-scale,1)); }
 .island[data-s="expanded"] { --w:calc(420px * var(--open-scale,1));--h:calc(140px * var(--open-scale,1));
   --e:calc(22px * var(--open-scale,1));--r:calc(32px * var(--roundness,1) * var(--open-scale,1)); }
 .island[data-shape="island"] {--e:0px;border-radius:var(--r);}
@@ -292,6 +292,11 @@ html[data-theme="glass"] .island[data-s="idle"][data-strip="true"] {background:l
 [data-shown="false"] .island {opacity:0;pointer-events:none}
 [data-profile="balanced"] .bigclock i {animation-duration:4s}
 [data-quiet="true"] .island,[data-quiet="true"] .island * {transition-duration:0s!important;animation:none!important}
+/* Low-cost mode snaps the expensive mask and size, then reveals the two content
+   layers with compositor-only feedback. Explicit Reduced Motion stays immediate. */
+[data-quiet=true][data-core-reduced=false] .island:not([data-bar-speed=instant]) .ly{
+  transition:opacity 110ms ease-out,transform 130ms cubic-bezier(.22,1,.36,1)!important;
+}
 
 /* Step 8 leaves the original material untouched for the original three finishes.
    The painted layer has no hit box of its own, and preserves both ear masks. */
@@ -313,3 +318,25 @@ html[data-theme="glass"] .island[data-s="idle"][data-trigger-hover="true"]:is([d
 }
 [data-shown="false"] .bar-material {animation-play-state:paused!important}
 .island[data-s="idle"]:is([data-slim="true"],[data-strip="true"]) .bar-material {animation-play-state:paused!important}
+
+/* Expanded workspace: keep the existing material, ear masks, spring and resting
+   states. The clock and date move to the menu header instead of being replaced. */
+.island[data-s="expanded"]{
+  --w:min(calc(var(--bar-panel-width,420px) * var(--open-scale,1)),calc(100vw - 2 * var(--e)));
+  --h:min(calc(var(--bar-panel-height,156px) * var(--open-scale,1)),100vh);
+  --r:calc(var(--bar-panel-radius,22px) * var(--open-scale,1))
+}
+.island[data-bar-speed="instant"] .ly{transition:none}
+.island .sb9 .bar-time-block{display:grid;justify-items:end;min-width:0;gap:2px}
+.island .sb9 .bigclock{font-size:clamp(15px,5.2cqi,25px);letter-spacing:-.045em;font-weight:410;color:#f5f5f7}
+.island .sb9 .bigclock i{margin-inline:.02em}
+.island .sb9 .bigclock small{font-size:8px;margin-left:2px;font-weight:550}
+.island .sb9 .bdate{font-size:8px;line-height:1.12;font-weight:550;letter-spacing:.03em}
+.island .sb9[data-layout="split_panel"] .bar-time-block{justify-items:start}
+.island .l-idle:focus-visible{outline:1px solid var(--s8-accent,#b8c8de);outline-offset:-3px}
+
+html[data-theme=glass] .island[data-shape=island]{outline-color:rgb(255 255 255 / var(--s10-edge,.08))}
+#bar-conversion{position:absolute;inset:0;z-index:6;pointer-events:auto;border-radius:inherit;container-type:size}
+.island[data-converting=true] #bar-menu{visibility:hidden;pointer-events:none}
+.island[data-s=expanded][data-converting=true]{--w:min(calc(max(var(--bar-panel-width,420px),360px) * var(--open-scale,1)),calc(100vw - 2 * var(--e)));--h:min(calc(max(var(--bar-panel-height,156px),144px) * var(--open-scale,1)),100vh)}
+.island .bar-material.s8-surface{box-shadow:inset 0 1px 0 rgb(255 255 255 / var(--s10-edge,.08)),inset 0 -1px 0 rgb(255 255 255 / var(--s10-edge,.08))}

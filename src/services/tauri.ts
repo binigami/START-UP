@@ -2,25 +2,34 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   defaults,
+  normalizePreviewMenus, legacyWheelSlots,
   type Settings,
   type Action,
   type Display,
 } from "../features/settings/types";
 export const browserPreview = !isTauri();
+export let supportsLauncherSlots=browserPreview;
+// An older native host must not be sent launcher slot kinds it cannot deserialize.
+function hydrate(v:Settings):Settings {
+  supportsLauncherSlots=Object.prototype.hasOwnProperty.call(v,"wheel_safe_padding_px");
+  return {...defaults,...(supportsLauncherSlots?{}:{wheel_slots:legacyWheelSlots(v.wheel_sector_count||6)}),...v};
+}
 let preview: Settings = { ...defaults };
 export const settingsApi = {
   load: () =>
     browserPreview
       ? Promise.resolve({ ...preview })
-      : invoke<Settings>("settings_get"),
+      : invoke<Settings>("settings_get").then(hydrate),
+  recovery: () => browserPreview ? Promise.resolve(null) : invoke<string | null>("settings_recovery"),
+  clipAvailable: () => browserPreview ? Promise.resolve(false) : invoke<boolean>("live_video_available"),
   patch: (patch: Partial<Settings>) =>
     browserPreview
-      ? Promise.resolve((preview = { ...preview, ...patch }))
-      : invoke<Settings>("settings_patch", { patch }),
+      ? Promise.resolve().then(() => (preview = normalizePreviewMenus({ ...preview, ...patch })))
+      : invoke<Settings>("settings_patch", { patch }).then(hydrate),
   subscribe: (cb: (s: Settings) => void) =>
     browserPreview
       ? Promise.resolve(() => {})
-      : listen<Settings>("settings:updated", (e) => cb(e.payload)),
+      : listen<Settings>("settings:updated", (e) => cb(hydrate(e.payload))),
   monitors: () =>
     browserPreview
       ? Promise.resolve<Display[]>([])
@@ -30,7 +39,10 @@ export const settingsApi = {
       ? Promise.resolve("Browser preview · in memory only")
       : invoke<string>("settings_path"),
   action: async (a: Action): Promise<Settings | undefined | null> => {
-    if (!browserPreview) return invoke<Settings | undefined | null>(a);
+    if (!browserPreview) {
+      const result = await invoke<Settings | undefined | null>(a);
+      return result ? { ...defaults, ...result } : result;
+    }
     if (a === "pick_live_video" || a === "clear_live_video")
       throw new Error(
         "Use the desktop Settings window to select a local video.",

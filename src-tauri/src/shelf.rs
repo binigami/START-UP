@@ -1,0 +1,422 @@
+use crate::{
+    converter::paths::{self, Commit, Resolution},
+    settings::{Settings, Store},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use tauri::{AppHandle, Emitter, Manager};
+pub(crate) fn config(app: &AppHandle) -> Settings {
+    app.state::<Store>()
+        .current
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+pub(crate) fn error(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+pub(crate) fn save<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let dir = path.parent().ok_or("Storage unavailable")?;
+    fs::create_dir_all(dir).map_err(error)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(error)?;
+    serde_json::to_writer(&mut temp, value).map_err(error)?;
+    temp.as_file().sync_all().map_err(error)?;
+    temp.persist(path).map_err(error)?;
+    Ok(())
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Item {
+    id: String,
+    path: PathBuf,
+    name: String,
+    bytes: u64,
+    origin: String,
+    pinned: bool,
+    bookmark: bool,
+    image: bool,
+    #[serde(default, skip_deserializing)]
+    missing: bool,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    thumb: Option<String>,
+}
+pub struct Shelf {
+    path: PathBuf,
+    rows: Mutex<Vec<Item>>,
+}
+fn valid(p: &Path) -> bool {
+    crate::conversion::pickers::local_path(p).is_ok()
+        && p.symlink_metadata()
+            .is_ok_and(|m| m.is_file() && !crate::platform::storage::linked(&m))
+}
+pub fn finished(p: &Path) -> bool {
+    let name = p
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    !name.starts_with('.')
+        && !name.starts_with("~$")
+        && ![
+            ".crdownload",
+            ".part",
+            ".tmp",
+            ".opdownload",
+            ".download",
+            ".partial",
+        ]
+        .iter()
+        .any(|x| name.ends_with(x))
+}
+fn trim(rows: &mut Vec<Item>, limit: usize) {
+    rows.sort_by_key(|r| !r.pinned);
+    while rows.len() > limit && rows.last().is_some_and(|r| !r.pinned) {
+        rows.pop();
+    }
+}
+impl Shelf {
+    pub fn load(dir: &Path) -> Self {
+        let path = dir.join("shelf.json");
+        let rows = fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        Self {
+            path,
+            rows: Mutex::new(rows),
+        }
+    }
+    fn change(
+        &self,
+        limit: usize,
+        update: impl FnOnce(&mut Vec<Item>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut lock = self.rows.lock().map_err(error)?;
+        let mut next = lock.clone();
+        update(&mut next)?;
+        trim(&mut next, limit);
+        save(&self.path, &next)?;
+        *lock = next;
+        Ok(())
+    }
+    fn insert(&self, files: &[PathBuf], origin: &str, limit: usize) -> Result<String, String> {
+        let mut highlight = String::new();
+        self.change(limit, |rows| {
+            for path in files {
+                if !valid(path) {
+                    return Err("Only regular local files can be staged.".into());
+                }
+                let id = crate::clipboard::hash(path.to_string_lossy().as_bytes());
+                let old = rows.iter().position(|x| x.id == id).map(|i| rows.remove(i));
+                if old.is_none() && rows.iter().filter(|v| v.pinned).count() >= limit {
+                    return Err("Unpin a Shelf item to make room.".into());
+                }
+                if origin == "download" && old.is_some() {
+                    if let Some(previous) = old {
+                        rows.insert(0, previous)
+                    }
+                    continue;
+                }
+                let name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                rows.insert(
+                    0,
+                    Item {
+                        id: id.clone(),
+                        path: path.clone(),
+                        name,
+                        bytes: path.metadata().map_err(error)?.len(),
+                        origin: origin.into(),
+                        pinned: old.as_ref().is_some_and(|x| x.pinned),
+                        bookmark: old.is_some_and(|x| x.bookmark),
+                        image: image::ImageFormat::from_path(path)
+                            .is_ok_and(|f| f.reading_enabled()),
+                        missing: false,
+                        thumb: None,
+                    },
+                );
+                highlight = id;
+            }
+            Ok(())
+        })?;
+        Ok(highlight)
+    }
+    fn modify(&self, action: &str, id: &str, limit: usize) -> Result<(), String> {
+        self.change(limit, |rows| {
+            match action {
+                "clear" => rows.retain(|x| x.pinned || x.bookmark),
+                "clear_all" => rows.clear(),
+                _ => {
+                    let i = rows
+                        .iter()
+                        .position(|r| r.id == id)
+                        .ok_or("Item no longer available")?;
+                    match action {
+                        "pin" => rows[i].pinned = !rows[i].pinned,
+                        "bookmark" => rows[i].bookmark = !rows[i].bookmark,
+                        "remove" => {
+                            rows.remove(i);
+                        }
+                        _ => return Err("Unknown Shelf action".into()),
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+    fn paths(&self, ids: &[String]) -> Result<Vec<PathBuf>, String> {
+        let rows = self.rows.lock().map_err(error)?;
+        ids.iter()
+            .map(|id| {
+                rows.iter()
+                    .find(|x| x.id == *id && valid(&x.path))
+                    .map(|x| x.path.clone())
+                    .ok_or_else(|| "File is missing".into())
+            })
+            .collect()
+    }
+}
+fn accepts(s: &Settings, paths: &[PathBuf], origin: &str) -> bool {
+    s.shelf_enabled
+        && (origin != "download" || s.shelf_watch_downloads && paths.iter().all(|p| finished(p)))
+}
+pub fn land(app: &AppHandle, paths: &[PathBuf], origin: &str, before: u64) -> Result<(), String> {
+    stage(app, paths, origin, before, false)
+}
+pub fn stage(
+    app: &AppHandle,
+    paths: &[PathBuf],
+    origin: &str,
+    before: u64,
+    picker: bool,
+) -> Result<(), String> {
+    let s = config(app);
+    if !accepts(&s, paths, origin) {
+        return Ok(());
+    }
+    let id = app
+        .state::<Shelf>()
+        .insert(paths, origin, s.shelf_max_items.into())?;
+    let bytes = paths
+        .last()
+        .and_then(|p| p.metadata().ok())
+        .map_or(0, |m| m.len());
+    let _ = app.emit(
+        "shelf:changed",
+        serde_json::json!({"id":id,"origin":origin,"before":before,"bytes":bytes,"picker":picker}),
+    );
+    Ok(())
+}
+pub fn image_file(p: &Path) -> Result<image::DynamicImage, String> {
+    use image::ImageDecoder;
+    if !valid(p) || p.metadata().map_err(error)?.len() > 64 << 20 {
+        return Err("Missing or oversized image".into());
+    }
+    let mut reader = image::ImageReader::open(p)
+        .map_err(error)?
+        .with_guessed_format()
+        .map_err(error)?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(160 << 20);
+    limits.max_image_width = Some(16000);
+    limits.max_image_height = Some(16000);
+    reader.limits(limits);
+    let mut d = reader.into_decoder().map_err(error)?;
+    if d.total_bytes() > 112 << 20 {
+        return Err("Image exceeds memory limit".into());
+    }
+    let o = d.orientation().map_err(error)?;
+    let mut image = image::DynamicImage::from_decoder(d).map_err(error)?;
+    image.apply_orientation(o);
+    Ok(image)
+}
+fn merge(files: &[PathBuf], out: &Path) -> Result<(), String> {
+    use lopdf::{dictionary, Document, Object, Stream};
+    if files.is_empty() || files.len() > 250 {
+        return Err("Select 1 to 250 images.".into());
+    }
+    let mut doc = Document::with_version("1.5");
+    let pages = doc.new_object_id();
+    let mut kids = vec![];
+    let mut total = 0;
+    for p in files {
+        let image = image_file(p)?;
+        let (w, h) = (image.width(), image.height());
+        let mut rgb = image.to_rgb8();
+        if image.color().has_alpha() {
+            for (px, rgba) in rgb.pixels_mut().zip(image.to_rgba8().pixels()) {
+                let a = rgba[3] as u32;
+                for v in &mut px.0 {
+                    *v = ((*v as u32 * a + 255 * (255 - a)) / 255) as u8
+                }
+            }
+        }
+        let mut data = vec![];
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 90)
+            .encode_image(&rgb)
+            .map_err(error)?;
+        total += data.len();
+        if total > 128 << 20 {
+            return Err("Selected images exceed the PDF size limit".into());
+        }
+        let img=doc.add_object(Stream::new(dictionary!{"Type"=>"XObject","Subtype"=>"Image","Width"=>w,"Height"=>h,"ColorSpace"=>"DeviceRGB","BitsPerComponent"=>8,"Filter"=>"DCTDecode"},data));
+        let scale = (842.0 / w.max(h) as f32).min(1.);
+        let (x, y) = (w as f32 * scale, h as f32 * scale);
+        let content = doc.add_object(Stream::new(
+            dictionary! {},
+            format!("q {x:.5} 0 0 {y:.5} 0 0 cm /Photo Do Q").into_bytes(),
+        ));
+        kids.push(Object::Reference(doc.add_object(dictionary!{"Type"=>"Page","Parent"=>pages,"MediaBox"=>vec![0.into(),0.into(),x.into(),y.into()],"Resources"=>dictionary!{"XObject"=>dictionary!{"Photo"=>img}},"Contents"=>content})));
+    }
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(dictionary! {"Type"=>"Pages","Count"=>kids.len() as i64,"Kids"=>kids}),
+    );
+    let root = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
+    doc.trailer.set("Root", root);
+    doc.save(out).map_err(error)?;
+    drop(doc);
+    if Document::load(out).map_err(error)?.get_pages().len() != files.len() {
+        return Err("PDF page verification failed".into());
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn shelf_action(
+    app: AppHandle,
+    action: String,
+    ids: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let shelf = app.state::<Shelf>();
+        let cfg = config(&app);
+        if !cfg.shelf_enabled {
+            return Err("Shelf disabled".into());
+        }
+        let id = ids.first().map_or("", String::as_str);
+        match action.as_str() {
+            "list" => {
+                let mut items = shelf.rows.lock().map_err(error)?.clone();
+                for row in &mut items {
+                    row.missing = !valid(&row.path);
+                }
+                return serde_json::to_value(items).map_err(error);
+            }
+            "thumb" if cfg.shelf_show_thumbnails && ids.len() == 1 => {
+                let img = image_file(&shelf.paths(&ids)?[0])?;
+                return Ok(crate::clipboard::thumbnail(&img).into());
+            }
+            "merge" => {
+                let files = shelf.paths(&ids)?;
+                let dir = crate::conversion::output(&app, &cfg)?;
+                let Resolution::Reserved(res) = paths::resolve_output_path(
+                    &dir,
+                    "Merged images",
+                    "pdf",
+                    cfg.conversion_save_duplicates,
+                )?
+                else {
+                    return Err("Merged images.pdf already exists".into());
+                };
+                let Commit::Saved(path, _) = res.write(|out| merge(&files, out))? else {
+                    return Err("PDF already exists".into());
+                };
+                land(&app, &[path], "merged", 0)?;
+            }
+            "copy" | "drag" | "reveal" if ids.len() == 1 => {
+                crate::clipboard::file_action(&action, &shelf.paths(&ids)?)?
+            }
+            _ => {
+                shelf.modify(&action, id, cfg.shelf_max_items.into())?;
+                let _ = app.emit("shelf:changed", ());
+            }
+        }
+        Ok(serde_json::Value::Null)
+    })
+    .await
+    .map_err(error)?
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ordering() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Shelf::load(d.path());
+        let a = d.path().join("a.png");
+        let b = d.path().join("b.png");
+        fs::write(&a, "1").unwrap();
+        fs::write(&b, "2").unwrap();
+        let id = s.insert(std::slice::from_ref(&a), "dropped", 20).unwrap();
+        s.insert(&[b], "converted", 20).unwrap();
+        s.modify("pin", &id, 20).unwrap();
+        s.modify("bookmark", &id, 20).unwrap();
+        let loaded = Shelf::load(d.path());
+        assert_eq!(loaded.rows.lock().unwrap()[0].id, id);
+        s.modify("clear", "", 20).unwrap();
+        assert_eq!(s.rows.lock().unwrap().len(), 1);
+        s.modify("remove", &id, 20).unwrap();
+        assert!(a.exists());
+        s.modify("clear_all", "", 20).unwrap();
+    }
+    #[test]
+    fn downloads() {
+        for p in ["x.tmp", "x.PART", "a.crdownload", "a.opdownload"] {
+            assert!(!finished(Path::new(p)))
+        }
+        assert!(finished(Path::new("x.pdf")));
+        let s = Settings::default();
+        assert!(s.shelf_watch_downloads && s.shelf_enabled)
+    }
+    #[test]
+    fn pages() {
+        let d = tempfile::tempdir().unwrap();
+        let pdf = d.path().join("out.pdf");
+        let files = [d.path().join("z.png"), d.path().join("a.png")];
+        assert!(merge(&[], &pdf).is_err());
+        assert!(merge(&files, &pdf).is_err());
+        for (f, (x, y)) in files.iter().zip([(40, 20), (10, 30)]) {
+            image::RgbImage::new(x, y).save(f).unwrap()
+        }
+        merge(&files, &pdf).unwrap();
+        let doc = lopdf::Document::load(pdf).unwrap();
+        let pages = doc.get_pages();
+        assert_eq!(pages.len(), 2);
+        for (page, w, h) in [(1, 40., 20.), (2, 10., 30.)] {
+            let a = doc
+                .get_dictionary(pages[&page])
+                .unwrap()
+                .get(b"MediaBox")
+                .unwrap()
+                .as_array()
+                .unwrap();
+            assert_eq!(a[2].as_float().unwrap(), w);
+            assert_eq!(a[3].as_float().unwrap(), h)
+        }
+    }
+}
+
+#[test]
+fn disabled_feed_and_missing_files() {
+    let cfg = Settings {
+        shelf_watch_downloads: false,
+        ..Default::default()
+    };
+    assert!(!accepts(&cfg, &[PathBuf::from("valid.pdf")], "download"));
+    assert!(accepts(&cfg, &[PathBuf::from("valid.pdf")], "dropped"));
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("temporary");
+    fs::write(&file, "ok").unwrap();
+    let shelf = Shelf::load(d.path());
+    let id = shelf
+        .insert(std::slice::from_ref(&file), "dropped", 20)
+        .unwrap();
+    fs::remove_file(&file).unwrap();
+    assert!(shelf.paths(&[id]).is_err());
+}

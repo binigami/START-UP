@@ -1,0 +1,65 @@
+/* Only the attached, visible editor receives input; the rest of the native host stays transparent. */
+.sc-panel{position:fixed;z-index:45;pointer-events:auto;box-sizing:border-box;width:min(364px,calc(100vw - 6px));max-height:calc(100vh - 6px);padding:12px 15px;background:linear-gradient(142deg,#23232b,#101015 66%);border:1px solid #ffffff27;border-radius:17px;color:#f3f4f6;color-scheme:dark;box-shadow:0 3px 8px #0004;font:500 11px/1.28 'Segoe UI',system-ui,sans-serif;text-align:left;display:flex;flex-direction:column;gap:6px;isolation:isolate;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;user-select:text}
+.sc-panel *{box-sizing:border-box}.sc-panel [hidden]{display:none!important}
+[data-compression-panel=true] :is(#dock-conversion,#bar-conversion){visibility:hidden}
+.sc-heading{display:grid;grid-template-columns:1fr minmax(0,44%);column-gap:10px;align-items:end}
+.sc-eyebrow{grid-column:1/-1;font:600 8px/1.4 Consolas,monospace;letter-spacing:.14em;color:#bec9df}
+.sc-heading h2{font-size:17px;line-height:1.2;letter-spacing:-.035em;margin:1px 0 0}
+.sc-filename{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:right;font-size:10px;color:#b7b9c4}
+.sc-fields{display:grid;gap:5px;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:0 2px 1px}
+.sc-readout{font-variant-numeric:tabular-nums;color:#e5edff;font-weight:650}
+.sc-range{width:100%;accent-color:#b1c4f8;height:15px;margin:0;cursor:pointer}
+.sc-zones,.sc-edits,.sc-chips,.sc-foot{display:flex;align-items:center;gap:6px}
+.sc-zones{justify-content:space-between;margin-top:-2px}
+.sc-panel button,.sc-panel input,.sc-panel select{font:inherit;color:inherit;min-width:0}
+.sc-panel button{cursor:pointer;background:#36363e;border:1px solid #ffffff1c;border-radius:6px;padding:4px 9px}
+.sc-panel .sc-zones button{background:transparent;border:0;color:#c3c7d2;padding:1px;font-size:9px}
+.sc-panel button:hover{background:#474752}.sc-panel :is(input,select,button):focus-visible{outline:2px solid #bacdfc;outline-offset:-1px}
+.sc-label{display:grid;gap:2px;flex:1;min-width:0;font-size:9px;color:#bdc0cc}.sc-label:last-child{flex:0 0 51px}
+.sc-label input,.sc-label select{border:1px solid #ffffff25;border-radius:5px;background:#16161c;padding:3px 4px;color:#f8f9fc;font-size:11px;width:100%;user-select:text}
+.sc-chips:empty{display:none}.sc-chips button{font-size:9px;padding:2px 6px}
+.sc-hint,.sc-policy{margin:0;font-size:10px;color:#abb0be}.sc-hint[data-invalid=true]{color:#f3c39d}
+
+.sc-foot{justify-content:flex-end;padding-top:4px;border-top:1px solid #ffffff13;flex-shrink:0}
+.sc-foot .sc-primary{background:#d9e4ff;color:#151a24;font-weight:650}
+.sc-panel button:disabled{opacity:.47;cursor:default}
+@media(max-height:205px){.sc-panel{padding:6px 10px;gap:3px}.sc-eyebrow{display:none}.sc-heading h2{font-size:14px}.sc-fields{gap:3px}}
+
+[data-compression-panel=true] #island{visibility:hidden}
+.sc-meter{position:relative;height:2px;border-radius:2px;margin:-6px 5px -1px;pointer-events:none;background:linear-gradient(to right,#887d78 0 var(--safe-mark),#606574 var(--safe-mark) var(--rec-mark),#859cd1 var(--rec-mark) var(--exact-mark),#798376 var(--exact-mark) 100%)}
+.sc-meter::before,.sc-meter::after{content:'';position:absolute;top:-1px;width:1px;height:4px;background:#e8eaf3aa}.sc-meter::before{left:var(--rec-mark)}.sc-meter::after{left:var(--exact-mark)}
+
+/* Jobs and notices occupy the existing shell. The attached editor is gone before a job starts. */
+[data-compression-inline=true] > :is(.cv-sheet,.cv-radial,.cv-feedback){display:none}
+html[data-compression-inline=true] #island[data-converting=true][data-s=expanded]{
+  --w:min(362px,calc(100vw - 2 * var(--e)));--h:66px;--r:19px;--e:10px;
+}
+#bar-conversion[data-compression-inline=true]{display:grid;place-items:center}
+#dock-conversion[data-compression-inline=true]{
+  --pill-w:min(318px,calc(100vw - 12px));width:var(--pill-w);height:68px;display:grid;place-items:center;
+  left:clamp(calc(var(--pill-w) / 2 + 3px),var(--anchor-x,50vw),calc(100vw - var(--pill-w) / 2 - 3px));
+  top:clamp(36px,var(--anchor-y,50vh),calc(100vh - 36px));pointer-events:none;
+}
+.sc-inline{position:relative;display:grid;align-content:center;justify-items:stretch;gap:2px;box-sizing:border-box;
+  width:100%;height:100%;min-width:0;padding:5px 16px;color:#f5f6fa;font:500 11px/1.26 'Segoe UI',system-ui,sans-serif;
+  text-align:left;overflow:hidden;pointer-events:auto;font-variant-numeric:tabular-nums;}
+#bar-conversion .sc-inline{border-radius:inherit;padding-inline:22px}
+#dock-conversion .sc-inline{border-radius:27px;isolation:isolate;border:1px solid #ffffff27;
+  transition-property:width,height,border-radius,translate,border-color;transition-duration:var(--sc-close-ms,300ms);transition-timing-function:var(--wheel-leave,ease);}
+#dock-conversion .sc-inline::before{content:'';position:absolute;inset:0;z-index:-1;background:linear-gradient(145deg,#282932,#101116 78%);border-radius:inherit;
+  transition:opacity var(--sc-close-ms,300ms) var(--wheel-leave,ease);pointer-events:none}
+#dock-conversion .sc-inline > *{transition:opacity min(140ms,var(--sc-close-ms,300ms)) ease}
+#dock-conversion .sc-inline[data-closing=true]::before,#dock-conversion .sc-inline[data-closing=true] > *{opacity:0}
+#dock-conversion .sc-inline[data-closing=true]{border-color:transparent;width:var(--orb-size,54px);height:var(--orb-size,54px);border-radius:50%;translate:var(--sc-end-x,0) var(--sc-end-y,0);pointer-events:none}
+[data-core-reduced=true] #dock-conversion .sc-inline{transition-duration:0ms}
+.sc-line{display:flex;align-items:baseline;gap:5px;min-width:0}
+.sc-summary{font-weight:620;font-size:12px;line-height:1.18;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;letter-spacing:-.02em}
+.sc-elapsed{margin-left:auto;color:#bac2d0;font-size:10px;white-space:nowrap}
+.sc-detail{font-size:10px;color:#c0c5d0;line-height:1.2}.sc-detail:empty{display:none}
+.sc-actions{min-height:0;display:flex;align-items:center;gap:10px;justify-content:flex-end}
+.sc-actions button{pointer-events:auto;appearance:none;background:transparent;border:0;color:#d4deed;font:600 10px/1.2 'Segoe UI',system-ui,sans-serif;padding:1px 2px;cursor:pointer}
+.sc-actions button:hover,.sc-actions button:focus-visible{color:white;text-decoration:underline}
+.sc-actions button:focus-visible{outline:1px solid currentColor;outline-offset:1px}
+.sc-inline:not([data-outcome=working]):not(:hover):not(:focus-within) .sc-actions{opacity:0}
+.sc-inline .sc-progress{height:3px;margin:0;width:100%;accent-color:var(--s8-accent,#b7c9fe)}
+.sc-inline [hidden]{display:none!important}

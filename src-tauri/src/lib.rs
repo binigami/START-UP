@@ -1,9 +1,16 @@
+mod compression;
+mod conversion;
+mod converter;
 mod features;
 mod media;
+mod media_hud;
+mod clipboard;
+mod shelf;
 mod platform;
 mod preferences;
 mod settings;
 mod shells;
+mod studio;
 #[cfg(windows)]
 mod tray;
 
@@ -16,28 +23,83 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
         .app_config_dir()
         .map_err(|e| format!("app config directory: {e}"))?
         .join("settings.json");
-    let saved = settings::load(&path).map_err(|e| format!("load settings: {e}"))?;
+    let loaded = settings::load(&path).map_err(|e| format!("load settings: {e}"))?;
+    let saved = loaded.settings;
     app.manage(settings::Store {
+        recovery: std::sync::Mutex::new(loaded.recovery),
         path,
         current: std::sync::Mutex::new(saved.clone()),
     });
-    media::on_start(app, &saved);
+    app.manage(shelf::Shelf::load(&app.path().app_config_dir().map_err(shelf::error)?));
+    app.manage(clipboard::Vault::default());
+    #[cfg(windows)]{
+        app.manage(platform::windows::watchers::Watchers::default());
+        platform::windows::watchers::configure(app,&saved);
+    }
+    app.manage(conversion::Runtime::default());
+    app.manage(conversion::engines::EngineManager::default());
+    app.manage(platform::power_tier::Meter::default());
+    app.manage(studio::Studio::default());
+    app.manage(media_hud::start(app,&saved));
+    media::on_start(app, &saved, loaded.allow_cache_sweep);
     let desktop = shells::Desktop::start(app, &saved)?;
     app.manage(desktop);
     #[cfg(windows)]
     tray::install(app)?;
-    app.state::<shells::Desktop>().refresh(app, &saved, None)
+    if let Err(e) = app.state::<shells::Desktop>().prepare(app, &saved) {
+        eprintln!("[notch] initial placement deferred until shell ready: {e}");
+    }
+    studio::watch_power(app);
+    Ok(())
 }
 
 pub fn run() {
     tauri::Builder::default()
+        .on_window_event(|win, event| {
+            studio::window_event(win, event);
+            if let tauri::WindowEvent::DragDrop(evt) = event {
+                if let Ok(k) = features::notch::positioning::Shell::from_label(win.label()) {
+                    conversion::native_event(win, k, evt);
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
+            platform::power_tier::performance_snapshot,
+            platform::power_tier::performance_pause,
+            platform::power_tier::performance_tier,
+            studio::studio_take_route,
+            conversion::engines::engine_status,
+            conversion::engines::engine_action,
+            conversion::engines::engine_pick_directory,
+            conversion::conversion_pending,
+            conversion::conversion_pending_action,
+            conversion::sample::conversion_sample,
+            controller::wheel_prepare,
+            controller::wheel_launch,
+            controller::wheel_pick_custom,
+            conversion::conversion_engines,
+            conversion::conversion_preview,
+            conversion::conversion_drop,
+            conversion::conversion_cancel,
+            conversion::compression_bridge::compression_start,
+            conversion::history::conversion_history,
+            conversion::history::conversion_history_action,
+            conversion::history::conversion_open_result,
+            conversion::pickers::conversion_pick,
+            conversion::pickers::conversion_open_folder,
+            shelf::shelf_action,
+            clipboard::clipboard_action,
+            media_hud::media_finish,
+            media_hud::media_action,
             media::pick_live_video,
             media::clear_live_video,
             media::live_video_source,
+            media::live_video_available,
+            preferences::settings_recovery,
             controller::shell_layout,
             controller::shell_ready,
             controller::shell_geometry,
+            controller::shell_menu_state,
             controller::shell_drag,
             controller::shell_action,
             preferences::settings_patch,
@@ -58,9 +120,17 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("failed to build Start Up Notch")
-        .run(|_app, _event| {
-            if matches!(_event, tauri::RunEvent::Exit) {
-                if let Some(monitor) = _app.try_state::<shells::Desktop>() {
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
+                if studio::keep_alive(app, *code) {
+                    api.prevent_exit();
+                }
+            }
+            if matches!(event, tauri::RunEvent::Exit) {
+                #[cfg(windows)] platform::windows::watchers::stop(app);
+                clipboard::clear_session(app);
+                media_hud::stop(app);
+                if let Some(monitor) = app.try_state::<shells::Desktop>() {
                     monitor.stop();
                 }
             }

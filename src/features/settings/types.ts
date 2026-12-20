@@ -1,3 +1,8 @@
+import {shelfDefaults,type ShelfSettings} from "../../services/shelf";
+import {clipboardDefaults,type ClipboardSettings} from "../../services/clipboard";
+import {mediaDefaults,type MediaSettings} from "../../services/media";
+import { menuDefaults, type MenuSettings } from "./menuSettings";
+export * from "./menuSettings";
 // Mirrors the serialized Rust schema. Coordinates are fractions of available monitor travel.
 export type Mode = "interactive" | "passthrough_hover" | "passthrough_locked";
 export const surfaces = {
@@ -56,8 +61,44 @@ export const accentNames = {
   white: "White",
 } as const;
 export type Accent = keyof typeof accentNames;
-export type Tab = "bar" | "dock" | "about" | "shortcuts";
-export interface Settings {
+export type Tab = "bar" | "bar_menu" | "dock" | "wheel" | "system" | "about" | "shortcuts" | "features";
+export type ShellPreset = "clr"|"pil"|"spl"|"shf"|"prm";
+export interface Settings extends MenuSettings,ShelfSettings,ClipboardSettings,MediaSettings {
+  bar_shell_preset:ShellPreset|null;
+  dock_shell_preset:ShellPreset|null;
+  surface_crossfade_ms:number;
+  telemetry_enabled:boolean;
+  telemetry_cpu:boolean;
+  telemetry_ram:boolean;
+  telemetry_gpu:boolean;
+  telemetry_net:boolean;
+  telemetry_detail:"compact"|"detailed";
+  performance_tier:"auto"|"modern"|"standard"|"legacy";
+  destroy_settings_on_close:boolean;
+  conversion_engine_autopopup:boolean;
+  conversion_auto_resume:boolean;
+  conversion_ready_only:boolean;
+  engines_dir:string;
+  wheel_safe_padding_px:number;
+  compression_output_dir:string; compression_save_duplicates:boolean;
+  compression_mode:"safe_recommended"|"lossless_first"|"custom_target";
+  compression_allow_aggressive:boolean; compression_custom_target_bytes:number; compression_notify_optimized:boolean;
+  conversion_enabled: boolean;
+  conversion_allow_on_bar: boolean;
+  conversion_allow_on_dock: boolean;
+  conversion_output_dir: string;
+  conversion_save_duplicates: boolean;
+  conversion_quality_preset: "compact" | "balanced" | "high";
+  conversion_open_folder_after: boolean;
+  conversion_show_size_delta: boolean;
+  conversion_ffmpeg_path: string;
+  conversion_soffice_path: string;
+  conversion_jpg_matte: string;
+  conversion_show_placeholders: boolean;
+  wheel_close_animation: "smooth_reverse" | "quick_fade";
+  wheel_edge_behavior: "glide" | "instant";
+  chrome_intensity: "minimal" | "crisp" | "off";
+
   bar_enabled: boolean;
   bar_shape: "notch" | "island";
   bar_monitor: string;
@@ -74,6 +115,7 @@ export interface Settings {
   corner_roundness: "soft" | "balanced" | "pill";
   glass_theme: Theme;
   live_video_path: string | null;
+  live_video_cache_key?: string | null;
   accent_color: Accent;
   rim_intensity_pct: number;
   collapsed_click_through: Mode;
@@ -110,6 +152,30 @@ export interface Display {
   scale: number;
 }
 export const defaults: Settings = {
+  ...mediaDefaults,...shelfDefaults,...clipboardDefaults,
+  ...menuDefaults,
+  bar_shell_preset:null,dock_shell_preset:null,surface_crossfade_ms:300,
+  telemetry_enabled:false,telemetry_cpu:true,telemetry_ram:true,telemetry_gpu:true,telemetry_net:true,telemetry_detail:"compact",
+  performance_tier:"auto",destroy_settings_on_close:true,conversion_engine_autopopup:true,
+  conversion_auto_resume:true,conversion_ready_only:false,engines_dir:"",wheel_safe_padding_px:8,
+  compression_output_dir:"",compression_save_duplicates:false,compression_mode:"safe_recommended",
+  compression_allow_aggressive:false,compression_custom_target_bytes:1_000_000,compression_notify_optimized:true,
+  conversion_enabled: true,
+  conversion_allow_on_bar: true,
+  conversion_allow_on_dock: true,
+  conversion_output_dir: "",
+  conversion_save_duplicates: false,
+  conversion_quality_preset: "balanced",
+  conversion_open_folder_after: false,
+  conversion_show_size_delta: true,
+  conversion_ffmpeg_path: "",
+  conversion_soffice_path: "",
+  conversion_jpg_matte: "white",
+  conversion_show_placeholders: true,
+  wheel_close_animation: "smooth_reverse",
+  wheel_edge_behavior: "glide",
+  chrome_intensity: "minimal",
+
   bar_enabled: true,
   bar_shape: "notch",
   bar_monitor: "primary",
@@ -126,6 +192,7 @@ export const defaults: Settings = {
   corner_roundness: "balanced",
   glass_theme: "obsidian",
   live_video_path: null,
+  live_video_cache_key: null,
   accent_color: "ice_blue",
   rim_intensity_pct: 100,
   collapsed_click_through: "interactive",

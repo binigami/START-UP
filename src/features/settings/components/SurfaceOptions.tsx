@@ -1,4 +1,5 @@
-import { browserPreview } from "../../../services/tauri";
+import { useEffect, useState } from "react";
+import { browserPreview, settingsApi } from "../../../services/tauri";
 import type { Action, Settings } from "../types";
 import { GlassButton } from "./Glass";
 import { Icon } from "./Icon";
@@ -7,6 +8,22 @@ type Props = { s: Settings; dock: boolean; action: (a: Action) => void };
 
 export function SurfaceOptions({ s, dock, action }: Props) {
   const surface = dock ? s.dock_glass_theme : s.glass_theme;
+  const [availability, setAvailability] = useState<{ revision: string; ok: boolean } | null>(null);
+  const revision = JSON.stringify([s.live_video_path, s.live_video_cache_key]);
+  useEffect(() => {
+    if (surface !== "live_video" || !s.live_video_path || browserPreview) return;
+    let active = true, sequence = 0;
+    const check = () => {
+      const seq = ++sequence;
+      void settingsApi.clipAvailable().then(
+        ok => { if (active && seq === sequence) setAvailability({ revision, ok }); },
+        () => { if (active && seq === sequence) setAvailability({ revision, ok: false }); },
+      );
+    };
+    check();
+    window.addEventListener("focus", check);
+    return () => { active = false; window.removeEventListener("focus", check); };
+  }, [surface, s.live_video_path, revision]);
   if (surface === "custom_skin") {
     return (
       <section
@@ -74,7 +91,9 @@ export function SurfaceOptions({ s, dock, action }: Props) {
       </p>
       <div className="s81-file">
         <div className="s81-file-name">
-          <span>Selected clip</span>
+          <span role="status">{!name || browserPreview ? "Selected clip"
+            : availability?.revision !== revision ? "Checking clip…"
+            : availability.ok ? "Selected clip" : "Clip unavailable — please select again"}</span>
           <strong title={name || undefined}>
             {name || "No video selected"}
           </strong>

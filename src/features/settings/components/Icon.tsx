@@ -1,6 +1,11 @@
 const paths = {
+  convert: "M4 7h14l-4-4m6 14H6l4 4M3 11V7m18 6v4",
+  shelf: "M4 5h16v13H4zM4 13h4l2 2h4l2-2h4",
+  copy: "M8 8h12v13H8zM16 8V3H3v13h5",
+
   bar: "M2 5h4q1 0 1 2v2q0 3 3 3h4q3 0 3-3V7q0-2 1-2h4M5 18h14",
   orbit: "M17 15a7 7 0 1 1-9-9m7 1a5 5 0 1 1-7 7M17 2v5m-2-2h5",
+  wheel: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-6 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM12 3v6m8 7-5-3m-11 3 5-3",
   power: "M12 2v10M7 5a8 8 0 1 0 10 0",
   ping: "M3 12h4l2-6 5 12 2-6h5",
   close: "M6 6l12 12M18 6 6 18",

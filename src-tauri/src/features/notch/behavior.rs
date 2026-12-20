@@ -1,9 +1,21 @@
 //! The transparent HWND stays rectangular; only the painted silhouettes take input.
 //! Coordinates here are CSS units local to the WebView (converted from signed physical pixels).
 use serde::Deserialize;
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Outline {
+    #[default]
+    Rounded,
+    Circle,
+    Squircle,
+}
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Region {
+    #[serde(default)]
+    pub shape: Outline,
+    #[serde(default)]
+    pub angle: f64,
     pub x: f64,
     pub y: f64,
     pub w: f64,
@@ -24,6 +36,7 @@ impl Region {
             self.r,
             self.top_radius,
             self.ears,
+            self.angle,
         ]
         .iter()
         .all(|v| v.is_finite() && v.abs() <= 2048.)
@@ -35,10 +48,22 @@ impl Region {
     }
     pub fn hit(self, x: f64, y: f64) -> bool {
         let dy = y - self.y;
+        let half = self.w / 2.;
+        if matches!(self.shape, Outline::Circle | Outline::Squircle) {
+            let dx = x - self.x - half;
+            let dy = dy - self.h * 0.5;
+            let (sin, cos) = self.angle.sin_cos();
+            let u = (cos * dx + sin * dy) / half;
+            let v = (-sin * dx + cos * dy) / (self.h * 0.5);
+            return if self.shape == Outline::Squircle {
+                u.powi(4) + v.powi(4) <= 1.
+            } else {
+                u * u + v * v <= 1.
+            };
+        }
         if dy < 0. || dy >= self.h {
             return false;
         }
-        let half = self.w / 2.;
         let dx = (x - self.x - half).abs();
         if dx > half {
             let e = self.ears;
@@ -68,6 +93,40 @@ impl Region {
         u * u + v * v <= rad * rad
     }
 }
+/// A held but stationary click in passthrough mode is not an Explorer drag.
+/// Wait for actual travel (in logical pixels) or a native OLE drag event.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub struct DragIntent {
+    origin: Option<[i32; 2]>,
+    moved: bool,
+}
+#[cfg(any(windows, test))]
+impl DragIntent {
+    pub fn sample(&mut self, down: bool, cursor: Option<[i32; 2]>, scale: f64) -> bool {
+        if !down {
+            *self = Self::default();
+            return false;
+        }
+        if let Some(p) = cursor {
+            let from = self.origin.get_or_insert(p);
+            let dx = f64::from(p[0]) - f64::from(from[0]);
+            let dy = f64::from(p[1]) - f64::from(from[1]);
+            self.moved |= dx.abs().max(dy.abs()) >= 4.0 * scale;
+        }
+        self.moved
+    }
+}
+
+/// Wry reports a physical client point; its caller converts to these CSS
+/// units once. Blank stage corners must not create real file-drop tickets.
+pub fn drop_hit([x, y]: [f64; 2], size: [f64; 2], regions: &[Region]) -> bool {
+    (0.0..size[0]).contains(&x)
+        && (0.0..size[1]).contains(&y)
+        && regions.iter().any(|r| r.hit(x, y))
+}
+
+#[cfg(any(windows, test))]
 pub fn local(cursor: [i32; 2], origin: [i32; 2], scale: f64) -> [f64; 2] {
     [
         (f64::from(cursor[0]) - f64::from(origin[0]) + 0.5) / scale,
@@ -76,14 +135,18 @@ pub fn local(cursor: [i32; 2], origin: [i32; 2], scale: f64) -> [f64; 2] {
 }
 /// Hover is sensed globally; click capture is restricted to painted HWND pixels.
 /// The trigger can sit outside the native rectangle of a detached Custom Island.
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Hits {
     pub painted: bool,     // first region: live bar or dock
     pub any_painted: bool, // includes the currently visible context menu
     pub band: bool,        // never grants the HWND permission to take a click
 }
+#[cfg(any(windows, test))]
 pub const TRIGGER_HEIGHT: f64 = 18.0;
+#[cfg(any(windows, test))]
 pub const TRIGGER_SIDE: f64 = 24.0;
+#[cfg(any(windows, test))]
 pub fn classify(
     cursor: [i32; 2],
     hwnd: [i32; 4],
@@ -137,8 +200,78 @@ mod tests {
             r: 1.,
             top_radius: 1.,
             ears: 0.,
+            shape: Outline::Rounded,
+            angle: 0.,
         }
     }
+    #[test]
+    fn stationary_passthrough_click_is_not_a_file_drag_at_any_supported_dpi() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let mut intent = DragIntent::default();
+            let at = [-800, -70];
+            assert!(!intent.sample(true, Some(at), scale));
+            assert!(!intent.sample(true, None, scale));
+            assert!(!intent.sample(true, Some([at[0] + 1, at[1]]), scale));
+            assert!(intent.sample(true, Some([at[0] - (4.0 * scale) as i32, at[1]]), scale));
+            assert!(intent.sample(true, Some(at), scale));
+            assert!(!intent.sample(false, Some(at), scale));
+            assert!(!intent.sample(true, Some(at), scale));
+        }
+    }
+
+    #[test]
+    fn drag_and_click_follow_only_the_current_orb_and_rotating_wheel() {
+        let orb = Region {
+            x: 210.,
+            y: 120.,
+            w: 40.,
+            h: 40.,
+            shape: Outline::Circle,
+            ..strip()
+        };
+        let wheel = Region {
+            x: 40.,
+            y: 40.,
+            w: 100.,
+            h: 100.,
+            shape: Outline::Squircle,
+            ..strip()
+        };
+        let size = [320., 300.];
+        assert!(drop_hit([230., 140.], size, &[orb, wheel]));
+        assert!(drop_hit([130., 130.], size, &[orb, wheel]));
+        assert!(!drop_hit(
+            [130., 130.],
+            size,
+            &[
+                orb,
+                Region {
+                    angle: std::f64::consts::FRAC_PI_4,
+                    ..wheel
+                }
+            ]
+        ));
+        assert!(drop_hit(
+            [90., 35.],
+            size,
+            &[Region {
+                angle: std::f64::consts::FRAC_PI_4,
+                ..wheel
+            }]
+        ));
+        for point in [
+            [170., 120.],
+            [1., 1.],
+            [211., 121.],
+            [-1., 0.],
+            [320., 299.],
+            [f64::NAN, 4.],
+        ] {
+            assert!(!drop_hit(point, size, &[orb, wheel]));
+        }
+        assert!(!drop_hit([90., 90.], size, &[orb])); // no speculative wheel after Close
+    }
+
     #[test]
     fn strip_is_2px_but_its_top_edge_hover_band_is_18px_with_24px_sides() {
         use super::super::positioning::Screen;
@@ -198,10 +331,7 @@ mod tests {
         assert!(sprite.painted && !sprite.band);
         assert!(!probe([-1100, -873 + 1]).band); // past 18 DIP at 150%
         assert!(!probe([-1100, -901]).band);
-        let edge = Region {
-            x: -200.,
-            ..strip
-        };
+        let edge = Region { x: -200., ..strip };
         assert!(!classify([-1605, -900], rect, 640., screen, &[edge], Some(edge)).band);
     }
     #[test]
@@ -246,6 +376,8 @@ mod tests {
             r: 15.,
             top_radius: 0.,
             ears: 0.,
+            shape: Outline::Rounded,
+            angle: 0.,
         };
         let on_panel = classify(raw, rect, 640., screen, &[panel], None);
         assert_eq!(
@@ -274,6 +406,8 @@ mod tests {
             r: 32.,
             top_radius: 0.,
             ears: 0.,
+            shape: Outline::Rounded,
+            angle: 0.,
         };
         assert!(!p.hit(1., 15.));
         assert!(p.hit(20., 15.));
@@ -290,6 +424,8 @@ mod tests {
                 r: 15.,
                 top_radius: 0.,
                 ears: 10.,
+                shape: Outline::Rounded,
+                angle: 0.,
             };
             let check = |x: f64, y: f64| {
                 let [x, y] = local(
@@ -307,6 +443,8 @@ mod tests {
             let island = Region {
                 top_radius: 15.,
                 ears: 0.,
+                shape: Outline::Rounded,
+                angle: 0.,
                 ..reg
             };
             assert!(!island.hit(100., 0.));
@@ -318,6 +456,8 @@ mod tests {
                 r: 27.,
                 top_radius: 27.,
                 ears: 0.,
+                shape: Outline::Rounded,
+                angle: 0.,
             };
             assert!(orb.hit(37., 37.));
             assert!(!orb.hit(10., 10.));

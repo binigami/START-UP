@@ -1,7 +1,7 @@
 //! Durable settings + targeted native updates. Renderer mutations have explicit caller checks.
 use crate::{
     features::notch::positioning::Shell,
-    settings::{self, Placement, Settings, Store},
+    settings::{Placement, Settings, Store},
     shells::{self, Desktop, MonitorInfo},
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
@@ -50,12 +50,15 @@ pub(crate) fn change_on_main(
         let next = update(&old)?.normalize();
         let previous = old.live_video_cache_key.clone();
         if next != *old {
-            settings::persist(&store.path, next.clone())
+            store
+                .save(next.clone())
                 .map_err(|e| format!("write settings: {e}"))?;
             *old = next.clone();
         }
         (next, previous)
     };
+    #[cfg(windows)] crate::platform::windows::watchers::configure(app,&value);
+    crate::media_hud::configure(app,&value);
     crate::media::after_commit(app, previous.as_deref(), &value);
     // Do not hold the JSON store lock across desktop/WebView calls.
     let result = app.state::<Desktop>().refresh(app, &value, glide);
@@ -78,12 +81,46 @@ pub fn settings_get(
         .map_err(|_| "settings lock unavailable")?
         .clone())
 }
+#[tauri::command]
+pub fn settings_recovery(
+    window: WebviewWindow,
+    store: tauri::State<'_, Store>,
+) -> Result<Option<String>, String> {
+    settings_only(&window)?;
+    Ok(store
+        .recovery
+        .lock()
+        .map_err(|_| "settings recovery lock unavailable")?
+        .as_ref()
+        .map(|r| r.notice()))
+}
 fn check_monitor(app: &AppHandle, id: &str) -> Result<(), String> {
     if id == "primary" || shells::monitors(app)?.iter().any(|m| m.id == id) {
         Ok(())
     } else {
         Err("Display is no longer available. Select an attached monitor or Primary.".into())
     }
+}
+// Native file pickers, not renderer snapshots, own executable and destination paths.
+fn keep_native_selections(mut incoming: Settings, old: &Settings) -> Settings {
+    incoming.engines_dir.clone_from(&old.engines_dir);
+    incoming
+        .compression_output_dir
+        .clone_from(&old.compression_output_dir);
+    incoming.live_video_path.clone_from(&old.live_video_path);
+    incoming
+        .live_video_cache_key
+        .clone_from(&old.live_video_cache_key);
+    incoming
+        .conversion_ffmpeg_path
+        .clone_from(&old.conversion_ffmpeg_path);
+    incoming
+        .conversion_soffice_path
+        .clone_from(&old.conversion_soffice_path);
+    incoming
+        .conversion_output_dir
+        .clone_from(&old.conversion_output_dir);
+    incoming
 }
 #[tauri::command]
 pub fn settings_save(
@@ -95,12 +132,7 @@ pub fn settings_save(
     check_monitor(&app, &settings.bar_monitor)?;
     change(
         &app,
-        move |old| {
-            let mut s = settings;
-            s.live_video_path = old.live_video_path.clone();
-            s.live_video_cache_key = old.live_video_cache_key.clone();
-            Ok(s)
-        },
+        move |old| Ok(keep_native_selections(settings, old)),
         None,
     )
 }
@@ -119,7 +151,18 @@ pub fn settings_patch(
 #[tauri::command]
 pub fn settings_reset(app: AppHandle, window: WebviewWindow) -> Result<Settings, String> {
     settings_only(&window)?;
-    change(&app, |_| Ok(Settings::default()), None)
+    change(
+        &app,
+        |old| {
+            Ok(Settings {
+                engines_dir: old.engines_dir.clone(),
+                conversion_ffmpeg_path: old.conversion_ffmpeg_path.clone(),
+                conversion_soffice_path: old.conversion_soffice_path.clone(),
+                ..Settings::default()
+            })
+        },
+        None,
+    )
 }
 #[tauri::command]
 pub fn settings_path(
@@ -185,55 +228,35 @@ pub fn pulse_dock_preview(app: AppHandle, window: WebviewWindow) -> Result<(), S
         .map_err(|e| e.to_string())
 }
 pub fn open(app: &AppHandle) -> Result<(), String> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static OPENING: AtomicBool = AtomicBool::new(false);
-    if OPENING.swap(true, Ordering::AcqRel) {
-        return Ok(());
-    }
-    // WebView2 creation must not block a synchronous Windows tray/event handler.
-    let app = app.clone();
-    let run = std::thread::Builder::new()
-        .name("notch-settings-open".into())
-        .spawn(move || {
-            struct Clear;
-            impl Drop for Clear {
-                fn drop(&mut self) {
-                    OPENING.store(false, Ordering::Release);
-                }
-            }
-            let _clear = Clear;
-            if let Err(e) = open_or_focus(&app) {
-                eprintln!("[notch] {e}");
-            }
-        });
-    if let Err(e) = run {
-        OPENING.store(false, Ordering::Release);
-        return Err(format!("start settings window: {e}"));
-    }
-    Ok(())
+    crate::studio::open(app)
 }
-fn open_or_focus(app: &AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("settings") {
-        win.unminimize()
-            .and_then(|_| win.show())
-            .and_then(|_| win.set_focus())
-            .map_err(|e| format!("focus settings: {e}"))?;
-        return Ok(());
+
+#[cfg(test)]
+mod conversion_save_tests {
+    use super::*;
+
+    #[test]
+    fn full_settings_save_cannot_set_native_picker_fields() {
+        let old = Settings {
+            engines_dir: "/chosen/engines".into(),
+            conversion_output_dir: "/chosen/output".into(),
+            conversion_ffmpeg_path: "/chosen/ffmpeg".into(),
+            conversion_soffice_path: "/chosen/soffice".into(),
+            live_video_path: Some("/chosen/clip.webm".into()),
+            live_video_cache_key: Some("clip-cached".into()),
+            ..Default::default()
+        };
+        let incoming = Settings {
+            conversion_save_duplicates: true,
+            ..Default::default()
+        };
+        let result = keep_native_selections(incoming, &old);
+        assert_eq!(
+            result,
+            Settings {
+                conversion_save_duplicates: true,
+                ..old
+            }
+        );
     }
-    tauri::WebviewWindowBuilder::new(
-        app,
-        "settings",
-        tauri::WebviewUrl::App("settings.html".into()),
-    )
-    .title("Notch Settings")
-    .inner_size(960., 650.)
-    .min_inner_size(820., 540.)
-    .theme(Some(tauri::Theme::Dark))
-    .background_color(tauri::window::Color(6, 7, 11, 255))
-    .focusable(true)
-    .center()
-    .focused(true)
-    .build()
-    .map(|_| ())
-    .map_err(|e| format!("open settings: {e}"))
 }

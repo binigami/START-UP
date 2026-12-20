@@ -7,7 +7,9 @@ use crate::{
 use crate::{
     features::notch::{
         behavior::Region,
-        positioning::{frame, Frame, Layout, Screen, Shell},
+        positioning::{
+            resting_stage, wheel_in_stage, wheel_plan, Frame, Layout, Screen, Shell, WheelPlan,
+        },
     },
     settings::{Placement, Profile, Reduce, Settings, Shape},
 };
@@ -19,7 +21,9 @@ use std::{
     thread::{self, JoinHandle},
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+#[cfg(not(windows))]
+use tauri::{PhysicalPosition, PhysicalSize};
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -101,16 +105,13 @@ pub fn monitors(app: &AppHandle) -> Result<Vec<MonitorInfo>, String> {
     Ok(screens(app)?.into_iter().map(|m| m.info).collect())
 }
 fn quiet(s: &Settings) -> bool {
-    if s.motion_profile == Profile::Battery || s.reduce_motion_mode == Reduce::On {
-        return true;
-    }
+    let quiet = s.motion_profile == Profile::Battery || s.reduce_motion_mode == Reduce::On;
     #[cfg(windows)]
     {
-        if s.reduce_motion_mode == Reduce::System {
-            return !native::animation_enabled();
-        }
+        quiet || !native::animation_enabled()
     }
-    false
+    #[cfg(not(windows))]
+    quiet
 }
 pub fn enabled(s: &Settings, k: Shell) -> bool {
     match k {
@@ -124,19 +125,78 @@ struct Drag {
     cursor: [i32; 2],
     frame: Frame,
 }
+/// A Win32 call/renderer notification can fail *after* partially doing its work.
+/// Keep the last confirmed state separate from the newest request. A delayed
+/// Hide may commit only its own ticket, never a subsequent Show's.
+#[derive(Debug, Default)]
+struct Visibility {
+    shown: bool,
+    wanted: bool,
+    in_flight: bool,
+    retry: bool,
+    serial: u64,
+}
+impl Visibility {
+    fn request(&mut self, target: bool, repair: bool) -> Option<u64> {
+        if self.wanted == target
+            && (self.in_flight || (!self.retry && self.shown == target && !repair))
+        {
+            return None;
+        }
+        self.wanted = target;
+        self.serial = self.serial.wrapping_add(1);
+        self.in_flight = true;
+        self.retry = false;
+        Some(self.serial)
+    }
+    fn finish(&mut self, ticket: u64, success: bool) {
+        if self.serial == ticket {
+            self.in_flight = false;
+            self.retry = !success;
+            if success {
+                self.shown = self.wanted;
+            }
+        }
+    }
+    fn active(&self) -> bool {
+        self.shown && self.wanted
+    }
+}
+#[derive(Clone, Copy)]
+enum Refresh {
+    /// Initial layout happens while hidden. Ordinary user requests never wait
+    /// indefinitely for a renderer that missed its first readiness handshake.
+    Prepare,
+    User,
+    Ready,
+    #[cfg(windows)]
+    Display,
+}
+impl Refresh {
+    fn show_enabled(self, enabled: bool, ready: bool) -> bool {
+        enabled && (!matches!(self, Self::Prepare) || ready)
+    }
+}
 struct Input {
     settings: Settings,
     ready: bool,
-    visible: bool,
+    visibility: Visibility,
     stopping: bool,
     regions: Vec<Region>,
     trigger: Option<Region>,
     expanded: bool,
-    menu: bool,
+    menu: bool,       // renderer-reported context menu (8.2)
+    panel_open: bool, // primary bar menu or wheel
+    context_host: bool,
+    compression_editor: bool,
+    compact: Option<Frame>, // authoritative return frame, never inferred from open wheel bounds
+    keyboard: bool,
+    #[cfg(windows)]
+    previous_focus: Option<native::FocusTarget>,
     drag: Option<Drag>,
     frame: Option<Frame>,
-    hide_seq: u64,
-    move_seq: u64,
+    #[cfg(windows)]
+    display_epoch: u64,
     hover_epoch: u64,
 }
 struct Lane {
@@ -152,7 +212,10 @@ pub struct Desktop {
 impl Desktop {
     pub fn start(app: &AppHandle, s: &Settings) -> Result<Self, String> {
         let mut all = Vec::new();
+        #[cfg(windows)]
         let mut threads = Vec::new();
+        #[cfg(not(windows))]
+        let threads = Vec::new();
         for k in [Shell::Bar, Shell::Dock] {
             let win = app
                 .get_webview_window(k.label())
@@ -165,22 +228,56 @@ impl Desktop {
                 inner: Mutex::new(Input {
                     settings: s.clone(),
                     ready: false,
-                    visible: false,
+                    visibility: Visibility::default(),
                     stopping: false,
                     regions: vec![],
                     trigger: None,
                     expanded: false,
                     menu: false,
+                    panel_open: false,
+                    context_host: false,
+                    compression_editor: false,
+                    compact: None,
+                    keyboard: false,
+                    #[cfg(windows)]
+                    previous_focus: None,
                     drag: None,
                     frame: None,
-                    hide_seq: 0,
-                    move_seq: 0,
+                    #[cfg(windows)]
+                    display_epoch: 0,
                     hover_epoch: 0,
                 }),
                 wake: Condvar::new(),
             });
             #[cfg(windows)]
             {
+                // Sampling alone can miss a very short outside click. If this
+                // shell deliberately took keyboard focus, real OS deactivation
+                // is also authoritative; do not hook or intercept other apps.
+                let weak = Arc::downgrade(&lane);
+                lane.win.on_window_event(move |event| {
+                    if !matches!(event, tauri::WindowEvent::Focused(false)) {
+                        return;
+                    }
+                    if let Some(l) = weak.upgrade() {
+                        let open = {
+                            let i = lock(&l.inner);
+                            i.keyboard
+                                && i.visibility.active()
+                                && !i.stopping
+                                && (i.panel_open || i.context_host || i.menu)
+                        };
+                        if open {
+                            if let Err(e) = l.win.emit_to(
+                                l.kind.label(),
+                                "shell:menu-close",
+                                serde_json::json!({"reason": "outside"}),
+                            ) {
+                                eprintln!("[{}] native menu deactivation: {e}", l.kind.label());
+                            }
+                        }
+                    }
+                });
                 let l = lane.clone();
                 let (ready, rx) = std::sync::mpsc::sync_channel(1);
                 threads.push(
@@ -229,6 +326,23 @@ impl Desktop {
             .map(|f| f.layout)
             .ok_or("shell placement not ready".into())
     }
+    /// Recheck a real OLE Enter/Drop in the same CSS coordinate space as
+    /// shell_geometry. Cursor monitoring is sampled; a fast drag can cross
+    /// an outline between two samples. Never mint a ticket on an empty pixel.
+    pub fn accepts_drop(&self, k: Shell, xy: [f64; 2]) -> bool {
+        let i = lock(&self.lane(k).inner);
+        i.visibility.active()
+            && !i.stopping
+            && !i.compression_editor
+            && !i.menu
+            && i.frame.is_some_and(|f| {
+                crate::features::notch::behavior::drop_hit(
+                    xy,
+                    [f.layout.width, f.layout.height],
+                    &i.regions,
+                )
+            })
+    }
     pub fn geometry(
         &self,
         k: Shell,
@@ -236,6 +350,7 @@ impl Desktop {
         expanded: bool,
         menu: bool,
         trigger: Option<Region>,
+        compression_editor: bool,
     ) -> Result<(), String> {
         if regions.len() > 16
             || regions.iter().any(|r| !r.valid())
@@ -245,7 +360,12 @@ impl Desktop {
         }
         let l = self.lane(k);
         let mut i = lock(&l.inner);
-        let changed = i.expanded != expanded || i.menu != menu || i.trigger != trigger;
+        let changed = i.expanded != expanded
+            || i.menu != menu
+            || i.trigger != trigger
+            || i.compression_editor != compression_editor
+            || i.regions != regions;
+        i.compression_editor = compression_editor;
         i.trigger = trigger;
         i.regions = regions;
         i.expanded = expanded;
@@ -255,39 +375,203 @@ impl Desktop {
         }
         Ok(())
     }
-    pub fn ready(&self, app: &AppHandle, k: Shell) -> Result<Layout, String> {
+    /// This runs on Tauri's UI dispatcher. Only an explicitly activated menu
+    /// is focusable. Opening because of dwell, pin or launch cannot steal focus.
+    pub fn menu_state(
+        &self,
+        app: &AppHandle,
+        k: Shell,
+        open: bool,
+        context: bool,
+        focus: bool,
+    ) -> Result<Layout, String> {
         let l = self.lane(k);
-        let s = {
-            let mut i = lock(&l.inner);
-            i.ready = true;
-            i.hover_epoch += 1;
-            i.settings.clone()
+        let (was, desired, snapshot, s, old_context, old_panel) = {
+            let i = lock(&l.inner);
+            if open && (!enabled(&i.settings, k) || i.stopping) {
+                return Err("shell is hidden".into());
+            }
+            (
+                i.keyboard,
+                i.visibility.wanted,
+                i.compact.or(i.frame),
+                i.settings.clone(),
+                i.context_host,
+                i.panel_open,
+            )
         };
-        self.refresh(app, &s, None)?;
+        let (wheel, ctx) = if context {
+            (old_panel, open)
+        } else {
+            (open, old_context)
+        };
+        let current = snapshot.ok_or("shell placement not ready")?;
+        // Re-query work area + DPI for each open/close, not every cursor tick.
+        // The old compact anchor identifies the originating monitor even if the
+        // expanded HWND had to shift inward at a screen edge.
+        let compact = if k == Shell::Dock {
+            let ms = screens(app)?;
+            let d = display_at(&ms, current.anchor())
+                .or_else(|| ms.iter().find(|m| m.info.primary))
+                .or_else(|| ms.first())
+                .ok_or("no display available")?;
+            if d.work == current.screen {
+                if !old_context && !old_panel {
+                    let p = l.win.inner_position().map_err(err)?;
+                    Frame {
+                        x: p.x,
+                        y: p.y,
+                        ..current
+                    }
+                } else {
+                    current
+                }
+            } else {
+                resting_stage(k, &s, d.work)
+            }
+        } else {
+            current
+        };
+        let target = if k == Shell::Dock && wheel {
+            wheel_in_stage(compact, s.effective_wheel_radius(), s.wheel_safe_padding_px)
+        } else {
+            compact
+        };
+        // All normal phases have identical native bounds. Actual bounds are
+        // read only to repair an external move or display change.
+        place_checked(l, target, true)?;
+        {
+            let mut i = lock(&l.inner);
+            i.panel_open = wheel;
+            i.context_host = ctx;
+            i.compact = (wheel || ctx).then_some(compact);
+            if k == Shell::Dock && (old_context != ctx || old_panel != wheel) {
+                i.hover_epoch += 1;
+            }
+        }
+        l.wake.notify_one();
+        if open && focus && desired {
+            if !was {
+                #[cfg(windows)]
+                {
+                    lock(&l.inner).previous_focus = native::capture_focus(&l.win)?;
+                }
+                l.win.set_focusable(true).map_err(err)?;
+                lock(&l.inner).keyboard = true;
+            }
+            #[cfg(windows)]
+            native::ensure_shell_style(&l.win)?;
+            l.win.set_focus().map_err(err)?;
+        } else if was && !wheel && !ctx {
+            release_keyboard(l)?;
+        }
+        Ok(target.layout)
+    }
+    pub fn prepare_wheel(&self) -> Result<WheelPlan, String> {
+        let l = self.lane(Shell::Dock);
+        let (mut c, radius, pad, compact) = {
+            let i = lock(&l.inner);
+            if !i.visibility.wanted || i.stopping || i.drag.is_some() {
+                return Err("Dock unavailable or being moved.".into());
+            }
+            (
+                i.compact
+                    .or(i.frame)
+                    .ok_or("Dock has not been positioned")?,
+                i.settings.effective_wheel_radius(),
+                i.settings.wheel_safe_padding_px,
+                !i.panel_open && !i.context_host,
+            )
+        };
+        if compact {
+            let p = l.win.inner_position().map_err(err)?;
+            c.x = p.x;
+            c.y = p.y;
+        }
+        let h = wheel_in_stage(c, radius, pad);
+        Ok(wheel_plan(c, h))
+    }
+    pub fn menu_origin(&self, k: Shell) -> [f64; 2] {
+        let i = lock(&self.lane(k).inner);
+        if let (Some(old), Some(new)) = (i.compact, i.frame) {
+            let a = old.anchor();
+            let b = new.anchor();
+            [
+                (a[0] - b[0]) / new.screen.scale,
+                (a[1] - b[1]) / new.screen.scale,
+            ]
+        } else {
+            [0., 0.]
+        }
+    }
+    pub fn ready(&self, app: &AppHandle, k: Shell) -> Result<Layout, String> {
+        {
+            let mut i = lock(&self.lane(k).inner);
+            if !i.ready {
+                i.hover_epoch += 1;
+            }
+            i.ready = true;
+        }
+        let s = current_settings(app)?;
+        self.reconcile(app, &s, Some(k), Refresh::Ready)?;
         self.layout(k)
+    }
+    pub fn prepare(&self, app: &AppHandle, s: &Settings) -> Result<(), String> {
+        self.reconcile(app, s, None, Refresh::Prepare)
     }
     pub fn refresh(
         &self,
         app: &AppHandle,
         s: &Settings,
-        glide: Option<Shell>,
+        _moved: Option<Shell>,
     ) -> Result<(), String> {
+        self.reconcile(app, s, None, Refresh::User)
+    }
+    fn reconcile(
+        &self,
+        app: &AppHandle,
+        s: &Settings,
+        only: Option<Shell>,
+        reason: Refresh,
+    ) -> Result<(), String> {
+        #[cfg(windows)]
+        let display_epoch = native::display_epoch();
         let ms = screens(app)?;
         let primary = ms
             .iter()
             .find(|m| m.info.primary)
             .or_else(|| ms.first())
             .ok_or("no display available")?;
+        let mut failures = Vec::new();
         for k in [Shell::Bar, Shell::Dock] {
+            if only.is_some_and(|one| one != k) {
+                continue;
+            }
             let l = self.lane(k);
-            let display = if k == Shell::Dock || s.bar_monitor == "primary" {
+            let display = if k == Shell::Dock {
+                let i = lock(&l.inner);
+                i.compact
+                    .or(i.frame)
+                    .and_then(|f| display_at(&ms, f.anchor()))
+                    .unwrap_or(primary)
+            } else if s.bar_monitor == "primary" {
                 primary
             } else {
                 ms.iter()
                     .find(|m| m.info.id == s.bar_monitor)
                     .unwrap_or(primary)
             };
-            let target = frame(
+            if !enabled(s, k)
+                || !s.shelf_enabled && (!s.conversion_enabled
+                || !(if k == Shell::Bar {
+                    s.conversion_allow_on_bar
+                } else {
+                    s.conversion_allow_on_dock
+                }))
+            {
+                crate::conversion::invalidate(app, k)
+            }
+            let target = resting_stage(
                 k,
                 s,
                 if k == Shell::Bar {
@@ -296,94 +580,29 @@ impl Desktop {
                     display.work
                 },
             );
-            let (old, desired, was, seq, changed) = {
-                let mut i = lock(&l.inner);
-                if i.settings.collapsed_click_through != s.collapsed_click_through
-                    || i.settings.hover_expand_delay_ms != s.hover_expand_delay_ms
-                    || i.settings.hidden_until_hover != s.hidden_until_hover
-                    || i.settings.slim_on_maximized != s.slim_on_maximized
-                    || i.settings.resting_content != s.resting_content
-                    || i.settings.bar_monitor != s.bar_monitor
-                    || i.settings.bar_shape != s.bar_shape
-                {
-                    i.hover_epoch += 1;
-                }
-                if (!s.bar_enabled
-                    || s.bar_position != Placement::Custom
-                    || s.bar_shape != Shape::Island)
-                    && k == Shell::Bar
-                    || !s.dock_enabled && k == Shell::Dock
-                {
-                    i.drag = None;
-                }
-                let old = i.frame;
-                let desired = i.ready && enabled(s, k);
-                let was = i.visible;
-                if desired != was {
-                    i.hide_seq += 1;
-                    i.visible = desired;
-                    i.menu = false;
-                    i.expanded = false;
-                    i.hover_epoch += 1;
-                }
-                let changed = old != Some(target) && i.drag.is_none();
-                if changed {
-                    i.move_seq += 1;
-                }
-                i.settings = s.clone();
-                (old, desired, was, i.hide_seq, changed)
+            #[cfg(windows)]
+            let reflow = {
+                let i = lock(&l.inner);
+                i.frame.is_some() && i.display_epoch != display_epoch
             };
-            if changed {
-                if glide == Some(k)
-                    && was
-                    && desired
-                    && !quiet(s)
-                    && old.is_some_and(|f| f.screen == target.screen)
+            #[cfg(not(windows))]
+            let reflow = false;
+            let result = reconcile_lane(l, s, target, reason, reflow);
+            if let Err(e) = result {
+                failures.push(format!("{}: {e}", k.label()));
+            } else {
+                #[cfg(windows)]
                 {
-                    animate(l.clone(), old.unwrap(), target)?
-                } else {
-                    place(l, target)?;
-                }
-            }
-            if desired != was {
-                if desired {
-                    l.win.show().map_err(err)?;
-                    #[cfg(windows)]
-                    native::ensure_shell_style(&l.win)?;
-                    l.win
-                        .emit_to(l.kind.label(), "shell:visibility", true)
-                        .map_err(err)?;
-                } else {
-                    l.win.set_ignore_cursor_events(true).map_err(err)?;
-                    l.win
-                        .emit_to(l.kind.label(), "shell:visibility", false)
-                        .map_err(err)?;
-                    let wait = if quiet(s) { 0 } else { 190 };
-                    if wait == 0 {
-                        l.win.hide().map_err(err)?
-                    } else {
-                        let lane = l.clone();
-                        thread::spawn(move || {
-                            thread::sleep(Duration::from_millis(wait));
-                            let l = lane.clone();
-                            let _ = lane.win.run_on_main_thread(move || {
-                                let should = {
-                                    let i = lock(&l.inner);
-                                    !i.visible && i.hide_seq == seq && !i.stopping
-                                };
-                                if should {
-                                    if let Err(e) = l.win.hide() {
-                                        eprintln!("[shells] hide: {e}")
-                                    }
-                                }
-                            });
-                        });
-                    }
+                    lock(&l.inner).display_epoch = display_epoch;
                 }
             }
             l.wake.notify_one();
         }
-        Ok(())
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("; "))
+        }
     }
     pub fn drag(&self, k: Shell, phase: &str) -> Result<Option<serde_json::Value>, String> {
         let l = self.lane(k);
@@ -405,9 +624,23 @@ impl Desktop {
             let p = l.win.cursor_position().map_err(err)?;
             [p.x as i32, p.y as i32]
         };
+        // An active drag may cross a monitor edge. Only then enumerate displays;
+        // keep the stable stored position as a fraction of the selected work area.
+        let crossing = k == Shell::Dock && phase != "start" && {
+            let i = lock(&l.inner);
+            i.frame
+                .is_some_and(|f| !contains_point(f.screen, [f64::from(cp[0]), f64::from(cp[1])]))
+        };
+        let destination = if crossing {
+            let ms = screens(l.win.app_handle())?;
+            display_at(&ms, [f64::from(cp[0]), f64::from(cp[1])]).map(|d| d.work)
+        } else {
+            None
+        };
         let (f, patch) = {
             let mut i = lock(&l.inner);
-            if !i.visible
+            if !i.visibility.active()
+                || (k == Shell::Dock && (i.panel_open || i.context_host))
                 || (k == Shell::Bar
                     && (i.settings.bar_position != Placement::Custom
                         || i.settings.bar_shape != Shape::Island))
@@ -416,7 +649,6 @@ impl Desktop {
             }
             let f = i.frame.ok_or("shell not positioned")?;
             if phase == "start" {
-                i.move_seq += 1;
                 i.drag = Some(Drag {
                     origin: f.anchor(),
                     cursor: cp,
@@ -433,7 +665,10 @@ impl Desktop {
                 d.origin[0] + (cp[0] as f64 - d.cursor[0] as f64),
                 d.origin[1] + (cp[1] as f64 - d.cursor[1] as f64),
             ];
-            let f = d.frame.set_anchor(p);
+            let f = destination
+                .filter(|_| k == Shell::Dock)
+                .map_or(f, |m| resting_stage(k, &i.settings, m))
+                .set_anchor(p);
             let patch = if phase == "end" {
                 i.drag = None;
                 let a = f.anchor();
@@ -458,69 +693,240 @@ impl Desktop {
         Ok(patch)
     }
 }
-fn place(l: &Lane, f: Frame) -> Result<(), String> {
-    let prev = lock(&l.inner).frame;
-    if prev.map(|v| (v.x, v.y)) != Some((f.x, f.y)) {
-        l.win
-            .set_position(PhysicalPosition::new(f.x, f.y))
-            .map_err(err)?;
+fn contains_point(m: Screen, [x, y]: [f64; 2]) -> bool {
+    x >= f64::from(m.x)
+        && y >= f64::from(m.y)
+        && x < f64::from(m.x) + f64::from(m.w)
+        && y < f64::from(m.y) + f64::from(m.h)
+}
+fn display_at(displays: &[Display], point: [f64; 2]) -> Option<&Display> {
+    displays.iter().find(|m| contains_point(m.full, point))
+}
+fn release_keyboard(l: &Lane) -> Result<(), String> {
+    if !lock(&l.inner).keyboard {
+        return Ok(());
     }
-    if prev.map(|v| (v.w, v.h)) != Some((f.w, f.h)) {
-        l.win.set_size(PhysicalSize::new(f.w, f.h)).map_err(err)?;
+    l.win.set_focusable(false).map_err(err)?;
+    #[cfg(windows)]
+    {
+        native::ensure_shell_style(&l.win)?;
+        let saved = lock(&l.inner).previous_focus.take();
+        native::restore_focus(&l.win, saved)?;
     }
-    lock(&l.inner).frame = Some(f);
-    if prev.map(|v| v.layout) != Some(f.layout) {
-        l.win
-            .emit_to(l.kind.label(), "shell:layout", f.layout)
-            .map_err(err)?;
-    }
+    lock(&l.inner).keyboard = false;
     Ok(())
 }
-fn animate(l: Arc<Lane>, start: Frame, goal: Frame) -> Result<(), String> {
-    let seq = lock(&l.inner).move_seq;
-    let a = start.anchor();
-    let b = goal.anchor();
+fn current_settings(app: &AppHandle) -> Result<Settings, String> {
+    let store = app.state::<crate::settings::Store>();
+    let value = store
+        .current
+        .lock()
+        .map_err(|_| "settings lock unavailable")?
+        .clone();
+    Ok(value)
+}
+fn reconcile_lane(
+    l: &Arc<Lane>,
+    s: &Settings,
+    target: Frame,
+    reason: Refresh,
+    reflow: bool,
+) -> Result<(), String> {
+    let k = l.kind;
+    // A repeated Show can also repair a native window hidden independently of
+    // our cache. Query actual visibility outside the input mutex.
+    let actual = if matches!(reason, Refresh::User | Refresh::Ready) {
+        Some(l.win.is_visible().map_err(err)?)
+    } else {
+        None
+    };
+    let (target, wanted, was, ticket, changed) = {
+        let mut i = lock(&l.inner);
+        if i.settings.collapsed_click_through != s.collapsed_click_through
+            || i.settings.hover_expand_delay_ms != s.hover_expand_delay_ms
+            || i.settings.hidden_until_hover != s.hidden_until_hover
+            || i.settings.slim_on_maximized != s.slim_on_maximized
+            || i.settings.resting_content != s.resting_content
+            || i.settings.bar_monitor != s.bar_monitor
+            || i.settings.bar_shape != s.bar_shape
+            || i.settings.bar_open_trigger != s.bar_open_trigger
+            || i.settings.shelf_enabled!=s.shelf_enabled
+            || i.settings.conversion_enabled != s.conversion_enabled
+            || i.settings.conversion_allow_on_bar != s.conversion_allow_on_bar
+            || i.settings.conversion_allow_on_dock != s.conversion_allow_on_dock
+            || i.settings.wheel_trigger != s.wheel_trigger
+            || reflow
+        {
+            i.hover_epoch += 1;
+        }
+        let old = i.frame;
+        // Crossing DPI boundaries posts WM_DPICHANGED. drag() has already
+        // converted the compact frame into the destination work area; do not
+        // cancel that gesture and jump back to last-saved monitor fractions.
+        // A genuinely removed/resized work area still cancels the stale drag.
+        let drag_frame_valid = k == Shell::Dock && old.is_some_and(|f| f.screen == target.screen);
+        if !enabled(s, k)
+            || (k == Shell::Bar
+                && (s.bar_position != Placement::Custom || s.bar_shape != Shape::Island))
+            || (reflow && !drag_frame_valid)
+        {
+            i.drag = None;
+        }
+        let wanted = reason.show_enabled(enabled(s, k), i.ready);
+        let was = i.visibility.shown;
+        let ticket = i
+            .visibility
+            .request(wanted, actual.is_some_and(|v| v != wanted));
+        if ticket.is_some() {
+            if !wanted {
+                i.panel_open = false;
+                i.context_host = false;
+                i.compact = None;
+            }
+            i.menu = false;
+            i.compression_editor = false;
+            i.expanded = false;
+            i.hover_epoch += 1;
+        }
+        let target = if k == Shell::Bar && (i.panel_open || i.context_host) {
+            i.compact = Some(target);
+            target
+        } else if k == Shell::Dock && (i.panel_open || i.context_host) {
+            let base = i
+                .compact
+                .filter(|f| {
+                    f.screen == target.screen
+                        && (f.w, f.h) == (target.w, target.h)
+                        && !reflow
+                        && i.settings.dock_x == s.dock_x
+                        && i.settings.dock_y == s.dock_y
+                        && i.settings.dock_orb_size_px == s.dock_orb_size_px
+                        && i.settings.dock_hover_scale_pct == s.dock_hover_scale_pct
+                })
+                .unwrap_or(target);
+            i.compact = Some(base);
+            if i.panel_open {
+                wheel_in_stage(base, s.effective_wheel_radius(), s.wheel_safe_padding_px)
+            } else {
+                base
+            }
+        } else {
+            target
+        };
+        let changed = (old != Some(target) || reflow) && i.drag.is_none();
+        i.settings = s.clone();
+        (target, wanted, was, ticket, changed)
+    };
+    // Placement must finish while hidden before the first native Show.
+    let result = (|| {
+        if changed {
+            // User dragging follows the actual pointer; its final snap, monitor
+            // changes and user placement changes each take one bounds update.
+            place_checked(l, target, reflow)?;
+        }
+        if let Some(ticket) = ticket {
+            if wanted {
+                crate::studio::memory_target(&l.win, false);
+                l.win.show().map_err(err)?;
+                #[cfg(windows)]
+                native::ensure_shell_style(&l.win)?;
+                l.win
+                    .emit_to(k.label(), "shell:visibility", true)
+                    .map_err(err)?;
+            } else {
+                release_keyboard(l)?;
+                l.win.set_ignore_cursor_events(true).map_err(err)?;
+                l.win
+                    .emit_to(k.label(), "shell:visibility", false)
+                    .map_err(err)?;
+                if !quiet(s) && was {
+                    defer_hide(l, ticket)?;
+                    return Ok(());
+                }
+                l.win.hide().map_err(err)?;
+                crate::studio::memory_target(&l.win, true);
+            }
+            lock(&l.inner).visibility.finish(ticket, true);
+        } else if matches!(reason, Refresh::Ready | Refresh::User) {
+            // A listener may have reconnected since the previous notification.
+            l.win
+                .emit_to(k.label(), "shell:visibility", wanted)
+                .map_err(err)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        if let Some(ticket) = ticket {
+            lock(&l.inner).visibility.finish(ticket, false);
+        }
+    }
+    result
+}
+fn defer_hide(l: &Arc<Lane>, ticket: u64) -> Result<(), String> {
+    let lane = l.clone();
     thread::Builder::new()
-        .name("dock-edge-glide".into())
+        .name("shell-fade-out".into())
         .spawn(move || {
-            for n in 1..=13 {
-                thread::sleep(Duration::from_millis(15));
-                let lane = l.clone();
-                {
+            thread::sleep(Duration::from_millis(190));
+            let l = lane.clone();
+            if let Err(e) = lane.win.run_on_main_thread(move || {
+                let valid = {
                     let i = lock(&l.inner);
-                    if i.move_seq != seq || !i.visible || i.stopping {
-                        return;
-                    }
-                }
-                let t = n as f64 / 13.;
-                let q = 1. - (1. + 8. * t) * (-8. * t).exp();
-                let f = if n == 13 {
-                    goal
-                } else {
-                    goal.set_anchor([a[0] + (b[0] - a[0]) * q, a[1] + (b[1] - a[1]) * q])
+                    i.visibility.serial == ticket && !i.visibility.wanted && !i.stopping
                 };
-                if l.win
-                    .run_on_main_thread(move || {
-                        let valid = {
-                            let i = lock(&lane.inner);
-                            i.move_seq == seq && i.visible && !i.stopping
-                        };
-                        if valid {
-                            if let Err(e) = place(&lane, f) {
-                                eprintln!("[dock] snap: {e}")
-                            }
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
+                if valid {
+                    let r = l.win.hide();
+                    if r.is_ok() {
+                        crate::studio::memory_target(&l.win, true);
+                    }
+                    lock(&l.inner).visibility.finish(ticket, r.is_ok());
+                    if let Err(e) = r {
+                        eprintln!("[{}] hide: {e}", l.kind.label());
+                    }
+                    l.wake.notify_one();
                 }
+            }) {
+                lock(&lane.inner).visibility.finish(ticket, false);
+                eprintln!("[{}] schedule hide: {e}", lane.kind.label());
             }
         })
         .map(|_| ())
         .map_err(err)
 }
-
+fn place(l: &Lane, f: Frame) -> Result<(), String> {
+    place_checked(l, f, false)
+}
+fn place_checked(l: &Lane, f: Frame, validate_native: bool) -> Result<(), String> {
+    let prev = lock(&l.inner).frame;
+    let (position, size) = if validate_native {
+        let p = l.win.outer_position().map_err(err)?;
+        let z = l.win.outer_size().map_err(err)?;
+        (Some((p.x, p.y)), Some((z.width, z.height)))
+    } else {
+        (prev.map(|v| (v.x, v.y)), prev.map(|v| (v.w, v.h)))
+    };
+    #[cfg(windows)]
+    if position != Some((f.x, f.y)) || size != Some((f.w, f.h)) {
+        native::place_atomic(&l.win, f.x, f.y, f.w, f.h)?;
+    }
+    #[cfg(not(windows))]
+    if position != Some((f.x, f.y)) {
+        l.win
+            .set_position(PhysicalPosition::new(f.x, f.y))
+            .map_err(err)?;
+    }
+    #[cfg(not(windows))]
+    if size != Some((f.w, f.h)) {
+        l.win.set_size(PhysicalSize::new(f.w, f.h)).map_err(err)?;
+    }
+    if validate_native || prev.map(|v| v.layout) != Some(f.layout) {
+        l.win
+            .emit_to(l.kind.label(), "shell:layout", f.layout)
+            .map_err(err)?;
+    }
+    lock(&l.inner).frame = Some(f);
+    Ok(())
+}
 #[cfg(windows)]
 fn poll(l: Arc<Lane>, hwnd: usize) {
     let mut hover = Hover::default();
@@ -536,15 +942,46 @@ fn poll(l: Arc<Lane>, hwnd: usize) {
     let mut last_error = None;
     let mut max = false;
     let mut next_fg = Instant::now();
+    let mut next_display_request = Instant::now();
     let mut keys = (false, false);
+    let mut file_intent = crate::features::notch::behavior::DragIntent::default();
     let mut menu_was = false;
     loop {
         let mut i = lock(&l.inner);
-        while !i.stopping && (!i.visible || !i.ready) {
+        while !i.stopping && !i.visibility.active() {
             i = l.wake.wait(i).unwrap_or_else(|e| e.into_inner())
         }
         if i.stopping {
             return;
+        }
+        // The HWND subclass records DPI/topology changes even while hidden.
+        // Geometry work is event-driven; do not query monitors every 40 ms.
+        if i.display_epoch != native::display_epoch() {
+            let now = Instant::now();
+            if now >= next_display_request {
+                next_display_request = now + Duration::from_millis(500);
+                let lane = l.clone();
+                drop(i);
+                if let Err(e) = l.win.run_on_main_thread(move || {
+                    if lock(&lane.inner).stopping {
+                        return;
+                    }
+                    let app = lane.win.app_handle();
+                    let result = current_settings(app).and_then(|s| {
+                        app.state::<Desktop>()
+                            .reconcile(app, &s, Some(lane.kind), Refresh::Display)
+                    });
+                    if let Err(e) = result {
+                        eprintln!("[{}] display update: {e}", lane.kind.label());
+                    }
+                }) {
+                    eprintln!("[{}] schedule display update: {e}", l.kind.label());
+                }
+            } else {
+                drop(i);
+            }
+            thread::sleep(Duration::from_millis(40));
+            continue;
         }
         let Some(f) = i.frame else {
             drop(i);
@@ -552,10 +989,11 @@ fn poll(l: Arc<Lane>, hwnd: usize) {
             continue;
         };
         let now = Instant::now();
-        if generation != i.hide_seq {
-            generation = i.hide_seq;
+        if generation != i.visibility.serial {
+            generation = i.visibility.serial;
             last_ignore = None;
             keys = (false, false);
+            file_intent = Default::default();
             menu_was = false;
             next_fg = now;
         }
@@ -589,8 +1027,9 @@ fn poll(l: Arc<Lane>, hwnd: usize) {
             .flatten();
         let trigger = reported.or_else(|| i.expanded.then_some(entry_bridge).flatten());
         let hit = raw
+            .as_ref()
             .ok()
-            .map(|(cp, rect)| classify(cp, rect, f.layout.width, f.screen, &i.regions, trigger))
+            .map(|&(cp, rect)| classify(cp, rect, f.layout.width, f.screen, &i.regions, trigger))
             .unwrap_or_default();
         if !hit.band {
             entry_bridge = None;
@@ -600,15 +1039,31 @@ fn poll(l: Arc<Lane>, hwnd: usize) {
         if trigger_event {
             last_trigger_hover = Some(trigger_hot);
         }
-        let main = hit.painted;
+        // A wheel may still be growing, travelling, or closing. Its *painted*
+        // outline plus the visible orb are authoritative, never its future radius.
+        let editor = i.compression_editor;
+        let main = if l.kind == Shell::Dock {
+            hit.any_painted
+        } else {
+            hit.painted
+        };
         let any = hit.any_painted;
         let mut outside = false;
-        if i.menu {
+        let mut dismiss = None;
+        let watch = i.menu || i.panel_open || i.context_host || editor;
+        if watch {
             let down = native::keys();
-            outside = menu_was && ((down.1 && !keys.1) || (down.0 && !keys.0 && !any));
+            let escape = menu_was && down.1 && !keys.1;
+            let click_outside = menu_was && down.0 && !keys.0 && !any;
+            outside = i.menu && (escape || click_outside);
+            if !i.menu
+                && ((!i.context_host && !editor && (escape || click_outside)) || editor && escape)
+            {
+                dismiss = Some(if escape { "escape" } else { "outside" });
+            }
             keys = down;
         }
-        menu_was = i.menu;
+        menu_was = watch;
         let drag = i.drag.is_some();
         let mode = i.settings.collapsed_click_through;
         let (active, mut ignore) = if l.kind == Shell::Bar {
@@ -633,7 +1088,36 @@ fn poll(l: Arc<Lane>, hwnd: usize) {
         {
             ignore = false;
         }
-        let want_hover = active || drag || i.menu;
+        // A real drop explicitly opened this editor. Even a locked resting pill
+        // must permit editing here; the transparent surroundings stay pass-through.
+        if editor {
+            ignore = !hit.painted;
+        }
+        // A large transparent client must never become an OLE landing pad.
+        // Observe the physical cursor even during Explorer's nested drag loop;
+        // grant input only on visible artwork. Dwell bands remain hover-only.
+        let conversion = i.settings.shelf_enabled || i.settings.conversion_enabled
+            && match l.kind {
+                Shell::Bar => i.settings.conversion_allow_on_bar,
+                Shell::Dock => i.settings.conversion_allow_on_dock,
+            };
+        let physical_drag = file_intent.sample(
+            conversion && native::left_down(),
+            raw.as_ref().ok().map(|(p, _)| *p),
+            f.screen.scale,
+        );
+        let held = conversion
+            && (physical_drag || crate::conversion::dragging_files(l.win.app_handle(), l.kind));
+        if held && !drag && !editor {
+            ignore = !any;
+        }
+        // The attached editor/banner is an explicit interaction surface, even
+        // when the resting trigger is locked or the WebView lost its mouseleave.
+        let want_hover = if editor {
+            hit.painted
+        } else {
+            !held && active || drag || i.menu
+        };
         let hover_event = last_hover != Some(want_hover);
         let ignore_event = last_ignore != Some(ignore);
         if hover_event {
@@ -655,19 +1139,25 @@ fn poll(l: Arc<Lane>, hwnd: usize) {
         } else {
             None
         };
-        let generation = i.hide_seq;
+        let generation = i.visibility.serial;
         let event_epoch = i.hover_epoch;
         drop(i);
         // WebView evaluation can wait for the UI thread. Post edges rather than
         // waiting for it from a worker that the same thread joins on Quit.
-        if ignore_event || hover_event || trigger_event || outside || max_event.is_some() {
+        if ignore_event
+            || hover_event
+            || trigger_event
+            || outside
+            || dismiss.is_some()
+            || max_event.is_some()
+        {
             let lane = l.clone();
             if let Err(e) = l.win.run_on_main_thread(move || {
                 {
                     let i = lock(&lane.inner);
                     if i.stopping
-                        || !i.visible
-                        || generation != i.hide_seq
+                        || !i.visibility.active()
+                        || generation != i.visibility.serial
                         || event_epoch != i.hover_epoch
                     {
                         return;
@@ -695,6 +1185,15 @@ fn poll(l: Arc<Lane>, hwnd: usize) {
                     if outside {
                         lane.win.emit_to(label, "shell:outside", ()).map_err(err)?;
                     }
+                    if let Some(reason) = dismiss {
+                        lane.win
+                            .emit_to(
+                                label,
+                                "shell:menu-close",
+                                serde_json::json!({"reason":reason}),
+                            )
+                            .map_err(err)?;
+                    }
                     if let Some(v) = max_event {
                         lane.win.emit_to(label, "shell:maximized", v).map_err(err)?;
                     }
@@ -719,12 +1218,57 @@ fn poll(l: Arc<Lane>, hwnd: usize) {
             last_error = error;
         }
         let i = lock(&l.inner);
-        if !i.stopping && i.visible {
+        if !i.stopping && i.visibility.active() {
             drop(
                 l.wake
                     .wait_timeout(i, Duration::from_millis(40))
                     .unwrap_or_else(|e| e.into_inner()),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::{Refresh, Visibility};
+    #[test]
+    fn cold_placement_is_hidden_but_an_explicit_show_does_not_require_the_handshake() {
+        assert!(!Refresh::Prepare.show_enabled(true, false));
+        assert!(Refresh::User.show_enabled(true, false));
+        assert!(Refresh::Ready.show_enabled(true, true));
+        assert!(!Refresh::User.show_enabled(false, true));
+    }
+    #[test]
+    fn a_failed_native_show_or_hide_retries_on_the_same_requested_state() {
+        let mut v = Visibility::default();
+        let first = v.request(true, false).unwrap();
+        v.finish(first, false);
+        assert!(!v.shown && !v.active());
+        let again = v.request(true, false).unwrap();
+        v.finish(again, true);
+        assert!(v.active());
+        assert!(v.request(true, false).is_none());
+        let hide = v.request(false, false).unwrap();
+        assert!(v.shown && !v.active()); // fade in progress: confirmed HWND still shown
+        assert!(v.request(false, false).is_none()); // reapply doesn't postpone the fade
+        v.finish(hide, false);
+        assert!(v.shown);
+        let retry = v.request(false, false).unwrap();
+        v.finish(retry, true);
+        assert!(!v.shown);
+    }
+    #[test]
+    fn an_old_fade_cannot_hide_a_reshown_shell_and_external_hide_can_be_repaired() {
+        let mut v = Visibility::default();
+        let show = v.request(true, false).unwrap();
+        v.finish(show, true);
+        let hide = v.request(false, false).unwrap();
+        let show = v.request(true, false).unwrap();
+        v.finish(show, true);
+        v.finish(hide, true);
+        assert!(v.active());
+        let repair = v.request(true, true).unwrap();
+        v.finish(repair, true);
+        assert!(v.active());
     }
 }

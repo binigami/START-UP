@@ -14,7 +14,9 @@ export function useSettings() {
     [applied, setApplied] = useState<Settings>(defaults),
     [ready, setReady] = useState(false),
     [pending, setPending] = useState(false),
-    [acting, setActing] = useState(false);
+    [acting, setActing] = useState(false),
+    [syncWarning, setSyncWarning] = useState(false),
+    [recovery, setRecovery] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null),
     [monitors, setMonitors] = useState<Display[]>([]),
     [path, setPath] = useState("Loading…"),
@@ -26,6 +28,8 @@ export function useSettings() {
     draining: null as Promise<boolean> | null,
     timer: 0,
     live: true,
+    hydrated: false,
+    readAttempt: 0,
     evt: 0,
     seq: 0,
     action: false,
@@ -47,6 +51,7 @@ export function useSettings() {
   const flush = useCallback(
     (feedback = false): Promise<boolean> => {
       const z = state.current;
+      if (!z.hydrated) return Promise.resolve(false);
       window.clearTimeout(z.timer);
       z.timer = 0;
       if (feedback) z.showSaved = true;
@@ -60,7 +65,7 @@ export function useSettings() {
             const evt = z.evt;
             try {
               const live = await settingsApi.patch({});
-              if (evt === z.evt) z.acked = live;
+              if (evt === z.evt) { z.acked = live; z.evt++; }
               render();
             } catch (e) {
               z.showSaved = false;
@@ -75,7 +80,7 @@ export function useSettings() {
             z.inFlight = p;
             try {
               const result = await settingsApi.patch(p);
-              if (z.evt === evt) z.acked = result;
+              if (z.evt === evt) { z.acked = result; z.evt++; }
               z.inFlight = {};
               render();
             } catch (e) {
@@ -112,7 +117,7 @@ export function useSettings() {
   const update: Patch = useCallback(
     (p, continuous = false) => {
       const z = state.current;
-      if (z.action) return;
+      if (!z.hydrated || z.action) return;
       z.queue = { ...z.queue, ...p };
       render();
       // Throttle, not debounce: sustained pointer movement still updates the real windows.
@@ -138,59 +143,92 @@ export function useSettings() {
       window.removeEventListener("blur", finish);
     };
   }, [flush]);
-  const init = useCallback(async () => {
-    const z = state.current,
-      stamp = z.evt;
+  const init = useCallback(async (): Promise<boolean> => {
+    const z = state.current, stamp = z.evt, read = ++z.readAttempt;
     try {
-      const [s, m, p] = await Promise.all([
-        settingsApi.load(),
-        settingsApi.monitors(),
-        settingsApi.path(),
-      ]);
-      if (!z.live) return;
-      if (z.evt === stamp) z.acked = s;
-      setMonitors(m);
-      setPath(p);
+      const snapshot = await settingsApi.load();
+      if (!z.live || read !== z.readAttempt) return false;
+      if (z.evt === stamp) z.acked = snapshot;
+      z.hydrated = true;
       setReady(true);
-      setNotice(null);
+      setNotice(n => n?.text.startsWith("Could not load settings:") ? null : n);
       render();
+      // Auxiliary display/path/recovery reads cannot disable a usable snapshot.
+      const current = () => z.live && read === z.readAttempt;
+      void settingsApi.monitors().then(m => { if (current()) setMonitors(m); }).catch(() => {});
+      void settingsApi.path().then(p => { if (current()) setPath(p); }).catch(() => {});
+      void settingsApi.recovery().then(r => { if (current()) setRecovery(r); }).catch(() => {});
+      return true;
     } catch (e) {
-      say("Could not load settings: " + String(e), true);
+      if (z.live && read === z.readAttempt) say("Could not load settings: " + String(e), true);
+      return false;
     }
   }, [render, say]);
   useEffect(() => {
     const z = state.current;
     z.live = true;
-    let disposed = false;
+    let disposed = false, initiated = false, retryTimer = 0, delay = 250;
     let stop: (() => void) | undefined;
-    settingsApi
-      .subscribe((s) => {
-        if (!disposed) {
+    function begin() {
+      if (disposed || initiated) return;
+      initiated = true;
+      void init();
+    }
+    // A slow registration cannot indefinitely hold the initial read hostage.
+    const bootstrap = window.setTimeout(begin, 150);
+    function retry(fn: () => void) {
+      if (disposed) return;
+      retryTimer = window.setTimeout(fn, delay);
+      delay = Math.min(delay * 2, 8000);
+    }
+    async function reconcile() {
+      if (disposed) return;
+      // Handle tray writes from the interval without a listener. If another read
+      // raced us, retry rather than clearing the warning on an old snapshot.
+      if (await init()) {
+        if (!disposed) setSyncWarning(false);
+      } else if (!disposed) {
+        setSyncWarning(true);
+        retry(() => void reconcile());
+      }
+    }
+    async function subscribe() {
+      try {
+        const un = await settingsApi.subscribe((snapshot) => {
+          if (disposed) return;
           z.evt++;
-          z.acked = s;
+          z.acked = snapshot;
           render();
-        }
-      })
-      .then((un) => {
-        if (disposed) un();
-        else stop = un;
-      })
-      .catch((e) => say("Live events unavailable: " + String(e), true))
-      .finally(() => {
-        if (!disposed) void init();
-      });
+        });
+        if (disposed) { un(); return; }
+        stop = un;
+        window.clearTimeout(bootstrap);
+        if (!initiated) begin();
+        else void reconcile();
+      } catch {
+        if (disposed) return;
+        setSyncWarning(true);
+        begin();
+        retry(() => void subscribe());
+      }
+    }
+    void subscribe();
     return () => {
       disposed = true;
       z.live = false;
+      ++z.readAttempt;
       stop?.();
+      window.clearTimeout(bootstrap);
+      window.clearTimeout(retryTimer);
       if (Object.keys(z.queue).length) void flush();
+      z.hydrated = false;
       window.clearTimeout(z.timer);
     };
-  }, [flush, init, render, say]);
+  }, [flush, init, render]);
   const action = useCallback(
     async (a: Action) => {
       const z = state.current;
-      if (z.action) return;
+      if (!z.hydrated || z.action) return;
       z.action = true;
       setActing(true);
       try {
@@ -200,6 +238,7 @@ export function useSettings() {
         if (a === "pick_live_video" && !out) return; // A canceled native dialog changes nothing.
         if (out && z.evt === evt) {
           z.acked = out;
+          z.evt++;
           render();
         }
         if (a === "pulse_dock_preview") setPing((i) => i + 1);
@@ -251,6 +290,8 @@ export function useSettings() {
     applied,
     ready,
     pending,
+    syncWarning,
+    recovery,
     acting,
     notice,
     monitors,

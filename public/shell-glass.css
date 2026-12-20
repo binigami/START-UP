@@ -57,3 +57,6 @@
 @media(prefers-reduced-motion:reduce){:root:not([data-motion-mode="off"]) :is(.orb-aura,.orb-glint,.shell-pop,.shell-pop button){animation:none!important}}
 [data-quiet="true"] :is(.shell-pop,.shell-pop button) {animation:none!important;transition:none!important}
 .shell-pop button:nth-of-type(5){animation-delay:80ms}
+
+/* Work-area-sized native clients still need a reachable popup on short, high-DPI screens. */
+.live-shell-menu{max-inline-size:calc(100vw - 8px);max-block-size:calc(100vh - 8px);overflow-y:auto;overscroll-behavior:contain}

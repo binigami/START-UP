@@ -1,67 +1,96 @@
-# Step 8.1: Dock skins and local video
+# Step 12 · Preview motion and faster compression
 
-Apply this ZIP over the verified Step 8 `dev/notch-tray-fixes` checkout. It adds the two Dock designs, a clearly disabled Custom Skin marketplace placeholder, and a local Live Video surface. No wallpaper, franchise image, sample video, marketplace, or radial wheel is included. The original sleeping cat and Lottie player are unchanged.
+Apply this source overlay over the verified **Step 11** desktop project on `dev/notch-tray-fixes`. It is not a website update or an installer. Originals and existing conversions are never overwritten by Compress.
 
-## 1. Extract and refresh timestamps
+## 1. Back up and apply the patch
 
-Open Windows PowerShell in your normal development setup. You need the existing x64 MSVC Rust toolchain (cloud checks used Rust/Cargo 1.100.1), Visual Studio Build Tools (**Desktop development with C++** plus Windows SDK), Edge WebView2, and Node.js 22.12+ with npm. Quit any running copy from the tray before extracting. If the ZIP is not in Downloads, change only the `$zip` line.
+Quit START-UP from the tray, back up or commit any local changes, and put `patch_step12_preview_parity_and_fast_compress.zip` in Downloads. Open **ordinary PowerShell, not as administrator**. Start-up must run at the same permission level as Explorer for drag-and-drop.
 
 ```powershell
 Set-Location -LiteralPath 'D:\Projects\First Startup'
 $env:Path = "E:\Software\cargo\bin;$env:Path"
 $env:CARGO_TARGET_DIR = 'D:\Caches\cargo-target'
+git branch --show-current
+git status --short
 
-$zip = Join-Path $HOME 'Downloads\patch_step8_1_omnitrix_pokeball_livevideo.zip'
-if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) { throw "ZIP not found: $zip" }
+# Optional: verify the original Step 11 ZIP if you still have it.
+$previous = Join-Path $HOME 'Downloads\patch_step11_compression_and_animations.zip'
+if (Test-Path -LiteralPath $previous -PathType Leaf) {
+  $sha = (Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash
+  if ($sha -ne 'AB19777929E2B2A245D54FE8EF9C7C82BA1B5E9D2947DAFFA98FC3B76247B6F1') {
+    throw 'The archived Step 11 base does not match. Stop and verify your checkout.'
+  }
+}
+$zip = Join-Path $HOME 'Downloads\patch_step12_preview_parity_and_fast_compress.zip'
+if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) { throw "Missing ZIP: $zip" }
+if ((Read-Host 'Apply to the backed-up Step 11 desktop project? Type YES') -cne 'YES') {
+  throw 'Cancelled without extracting.'
+}
 Expand-Archive -LiteralPath $zip -DestinationPath (Get-Location).Path -Force
 
-# Refresh only the paths updated by this patch, for a reused Cargo cache.
+# Refresh only the files in this overlay so your Cargo cache notices changed assets.
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$patch = [IO.Compression.ZipFile]::OpenRead($zip)
+$archive = [IO.Compression.ZipFile]::OpenRead($zip)
 try {
   $now = [DateTime]::UtcNow
-  foreach ($entry in $patch.Entries) {
+  foreach ($entry in $archive.Entries) {
     if ($entry.Name) {
-      $path = Join-Path (Get-Location).Path $entry.FullName
-      (Get-Item -LiteralPath $path -ErrorAction Stop).LastWriteTimeUtc = $now
+      $file = Join-Path (Get-Location).Path $entry.FullName
+      if ([IO.File]::Exists($file)) { [IO.File]::SetLastWriteTimeUtc($file, $now) }
     }
   }
-} finally { $patch.Dispose() }
+} finally { $archive.Dispose() }
 ```
 
-## 2. Build, test and run
+## 2. Build, test and launch
 
-Use the same PowerShell window. Stop if a command fails so the next command does not accidentally run old output.
+Prerequisites: Node.js 22.12+ or 24 LTS with npm, Rust/Cargo, Visual Studio C++ build tools with Windows SDK, and the Edge WebView2 Runtime. Run the following lines one at a time. Stop if one fails. The first dependency restore may use the internet. The app doesn't fetch anything when launched or idle; existing optional-engine installation still requires an explicit action.
 
 ```powershell
-# Only needed if Step 8’s installed dependencies are absent.
-if (-not (Test-Path -LiteralPath .\node_modules\.bin\vite.cmd)) { npm.cmd ci }
+rustc --version
+cargo --version
+node --version
+npm.cmd ci
 npm.cmd run typecheck
 npm.cmd run build
-Get-ChildItem -Recurse -File .\dist | Select-Object FullName
-
-cargo test --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --lib
+node tests/step9-wheel-math.mjs
+cargo test --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol
+cargo clippy --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --all-targets -- -D warnings
+cargo build --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup
 cargo run --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup
 ```
 
-Direct Cargo invocation does **not** run Vite for you. Run `npm.cmd run build` again after changing the frontend. Keep both lockfiles; don't regenerate them to work around a build error. Vite writes to `dist/` and Cargo writes to `D:\Caches\cargo-target`. First-time dependency installation may need internet; the compiled app uses local assets only and does not need Vite, Node, or a CDN at runtime.
+If Clippy isn't installed and you use rustup, run `rustup component add clippy` and retry. The last command stays open until **Quit** in the tray. npm writes `node_modules\`, Vite writes `dist\`, and Cargo uses `D:\Caches\cargo-target` from above. These folders and external engine packages are not in the ZIP.
 
-To work on React Settings with hot reload instead, quit the embedded run and run `npm.cmd run tauri dev`. This starts Vite on port 1420; don't start a second copy. Open Settings from the tray. For a browser-only preview, `npm.cmd run dev` serves `/`, `/dock.html`, and `/settings.html`; browser previews don't move native windows or write the Windows config.
+For realistic speed testing, quit the debug instance from the tray first, then run the optimized build. The first release build will take longer to compile; don't count that time as compression time.
 
-## 3. Try the new options on Windows 11
+```powershell
+cargo run --release --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup
+```
 
-1. In **Settings → Floating Dock → Dock Skin**, choose **Omnitrix** or **Poké Orb**. Check hover and click on the desktop Dock, not just in the preview. The watch ring is a noninteractive visual preview, not a wheel. Right-click still opens the Step 8 Dock menu, and drag/snap should still work.
-2. Under **Notch / Island → Glass theme / Surface**, choose **Custom Skin**. The dark fallback applies immediately; the website and import are clearly marked as not available. The same choice is available in **Floating Dock → Dock Glass Theme** when matching is off.
-3. Select **Live Video** and choose a local `.mp4` or `.webm` you own. Start with a short MP4 with H.264 or a WebM with VP8/VP9. Expand the Bar: the video should loop silently behind the clock. Collapse it: it should stop playing and the rim should retain the sampled tint. The matching Dock uses the tint but never loops the video. When matching is off, choosing its own Live Video theme still uses the one shared clip.
-4. Try a second clip, cancelling the picker, **Clear video**, and a restart. A cleared or undecodable clip shows the Live Video fallback tint instead. Test Battery, Reduce Motion, hide/show and tray-only recovery. A plain browser preview cannot open the desktop picker.
-5. Recheck the sleeping cat, the original skins and other surfaces, 100%/125%/150% strip hover, Edge click-through, DWM transparency, and absence from Alt+Tab and the taskbar. On Windows, the embedded Cargo run is the reference for file picking and video playback.
+To rerun just the Windows history regression:
 
-### Where the clip is stored
+```powershell
+cargo test --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --lib conversion::history::tests::duplicate_toggle_and_format_switch_preserve_real_output_history -- --exact
+```
 
-Settings saves the original path and an internal cache reference in JSON. The app plays a local copy under `%LOCALAPPDATA%\com.startup.notch\live-video` (one active clip, up to 512 MiB). It leaves the original untouched and never uploads it. The desktop grants the WebView access only to that copy. **Clear video** revokes access and removes the copy; if Windows still has it open, cleanup is deferred. Network paths are not supported.
+For the optional browser tests, install the Playwright Chromium harness once, then run the parity, inline-notice and retained Step 11 regressions after building. They use local production pages and a simulated Tauri bridge, not a native Windows tray/Explorer session.
 
-## Verification on the cloud computer
+```powershell
+py -m pip install playwright
+py -m playwright install chromium
+py tests/step12-motion.py
+py tests/step12-inline.py
+py tests/step11-motion.py
+py tests/step11-compression-ui.py
+```
 
-- **Build:** TypeScript and the production Vite build passed. `dist/` includes the updated Dock and Settings plus the local video renderer; the sleeping-cat data and bundled Lottie player are byte-for-byte unchanged. The npm lockfile is unchanged. The included Cargo lockfile adds the range-request dependency required by Tauri’s file asset protocol.
-- **Chromium:** Inspected both new skins, the Custom Skin placeholder and Live Video at **960 × 650** and **820 × 540**, with zero CSP or console errors in the verified runs. With a simulated Tauri bridge and local media responses, also checked actual H.264 MP4 and WebM playback, muted looping, reduction/visibility pause, tint-only Dock, corrupt-file fallback, and same-name reselection.
-- **Rust:** The Linux-host `cargo test --locked` suite passed **18 tests**, including Step 8 migration, the new enum values, path validation, and a copy that preserves the previous import on failure. The Windows x64 Cargo cross-check passed. The Windows picker, actual WebView2 asset transport, and DWM/Alt+Tab behavior still need the Windows 11 smoke checks above.
+## 3. Windows 11 smoke checks
+
+1. **Start at 150% display scaling.** In Settings, compare the live Notch and Island against **Desktop Simulator → S / 01**, and the Floating Dock against the **S / 02** orb and **Preview Menu**. The radial wheel and the right-click list are different menus. Try the orb near every edge and corner. The wheel should glide within the transparent frame, stay inside the work area, and return to the same resting position without a white flash or jump. Repeat at 100%, 125%, 200%, and with a secondary monitor left of the primary if available. Try opening, closing, Escape, repeated clicks and both normal and reduced motion.
+2. **Check the transparent edges.** Try clicking Edge tabs and dragging a file where the frame is empty. The frame must never steal those clicks or drops. Try the slim hover strip, Alt+Tab, and tray Show/Hide/Quit. Try Auto on AC and battery, then Modern, Standard and Legacy; Legacy should still animate core interactions unless reduced or instant motion is intentionally selected. Check Quick shell styles and 300/500/1000 ms surface fades.
+3. **Compress from Explorer.** With a normal, non-admin Explorer window, drop a photo-heavy PDF, JPEG, PNG and short MP4 on **Compress**. Enter **2.53 MB** (2,530,000 bytes in the app) when the size is available, then select **Compress**. The picker should disappear immediately. The shell should show local stages, elapsed time and a percentage only when measurable. The last stage checks the result before publishing. Measure picker scan and press-to-notice separately; compare size and integrity with the original. For PDF, verify all pages and selectable text; for image, check transparency/orientation; for MP4, verify playback and any audio/subtitle tracks.
+4. **Read the inline notice.** Success and already-optimized notices disappear after 3.5 seconds of unhovered time; a closest-safe-size or error notice gets 5 seconds. Hover to pause, then move away and confirm the countdown resumes. **Open** and **Folder** should work on a saved result. No closable result dialog should remain. If the safe floor exceeds the target, expect the actual size and requested target, not a success claim that it hit the target.
+5. **Cancel and check recovery.** Cancel during scanning, Verify/Checking integrity or a longer FFmpeg encode. Verify the source is unchanged and no partial file remains after the active step exits. A single bounded codec call may finish before it can return control. Test an already-optimized PNG, a too-low target, a signed/encrypted PDF, and history/retry with duplicates allowed and disallowed. If FFmpeg is missing, verify Engine Manager queues but never auto-installs. Quit the app after testing.
+
+Compression is local. It does not upload files, remove PDF content or drop media tracks to meet a target. Complex inputs may only get smaller to a safe floor or cannot be reduced safely. If you have the exact file that previously took five minutes, retest it using the release command and note file type, target, stage, elapsed time and saved size. Benchmark and cross-build results are in the separate verification report; neither replaces this native Windows smoke test.

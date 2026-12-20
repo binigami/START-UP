@@ -1,0 +1,53 @@
+/* S/01 and S/02 are reduced-scale desktop canvases. Dimensions differ, motion does not.
+   Only painted children move. No animation rule changes a native window. */
+:root {
+  --shell-spring:cubic-bezier(.34,1.32,.5,1);
+  --wheel-enter:cubic-bezier(.19,.62,.24,1);
+  --wheel-leave:cubic-bezier(.32,.02,.59,.86);
+}
+[data-shell-bar-motion] { --bar-clock:560ms; --bar-factor:1 }
+[data-shell-bar-motion=quick] { --bar-clock:270ms }
+[data-shell-bar-motion=relaxed] { --bar-clock:780ms }
+[data-shell-bar-motion][data-bar-speed=fast] { --bar-factor:.7 }
+[data-shell-bar-motion][data-bar-speed=slow] { --bar-factor:1.45 }
+[data-shell-bar-motion][data-bar-speed=instant] { --bar-factor:0 }
+#island[data-shell-bar-motion],.studio .bar-v2[data-shell-bar-motion] {
+  --bar-ms:calc(var(--bar-clock) * var(--bar-factor));
+  transition-property:width,height,top,left;
+  transition-duration:var(--bar-ms);
+  transition-timing-function:var(--shell-spring);
+}
+[data-quiet=true] #island[data-shell-bar-motion],.studio[data-quiet=true] .bar-v2[data-shell-bar-motion] {
+  transition-duration:min(150ms,var(--bar-ms))!important;
+}
+[data-core-reduced=true] #island[data-shell-bar-motion],.studio[data-core-reduced=true] .bar-v2[data-shell-bar-motion],
+.studio .bar-v2[data-shell-bar-motion][data-drag=true],#island.dragging[data-shell-bar-motion] {transition-duration:0s!important}
+#orb[data-shell-orb],.studio .orb-v2[data-shell-orb] {
+  transition:scale 320ms var(--shell-spring),opacity 200ms ease;
+}
+.studio .orb-v2[data-shell-orb]:is(.hovering,.dragging) {transform:none;scale:var(--orb-hover)}
+.studio .demo-orb:active .orb-v2[data-shell-orb] {transform:none;scale:.94}
+[data-quiet=true] #orb[data-shell-orb],.studio[data-quiet=true] .orb-v2[data-shell-orb] {transition-duration:120ms,100ms!important}
+[data-core-reduced=true] #orb[data-shell-orb],.studio[data-core-reduced=true] .orb-v2[data-shell-orb] {transition-duration:0s!important}
+/* The wheel and its face use a single CSS state change, not separately scheduled glides. */
+.s9-wheel .s10-wheel-layer {
+  --wheel-seed:.16;--wheel-turn:0deg;
+  opacity:0;
+  transform:translate(var(--wheel-from-x,0px),var(--wheel-from-y,0px)) rotate(var(--wheel-turn)) scale(min(var(--wheel-seed),var(--wheel-seed-limit,1)));
+  transition:transform var(--wheel-ms,370ms) var(--wheel-curve,var(--wheel-enter)),opacity var(--wheel-ms,370ms) var(--wheel-curve,var(--wheel-enter));
+}
+.s9-wheel[data-style=pop] .s10-wheel-layer {--wheel-seed:.64}
+.s9-wheel[data-style=spin_sweep] .s10-wheel-layer {--wheel-turn:-34deg;--wheel-seed:.42}
+.s9-wheel[data-style][data-open=true] .s10-wheel-layer {transform:translate(0px,0px) rotate(0deg) scale(1);opacity:1}
+.s9-wheel[data-close=quick_fade][data-phase=closing] .s10-wheel-layer {--wheel-turn:0deg;--wheel-seed:.96}
+.s9-wheel[data-quiet=true] .s10-wheel-layer,.s9-wheel[data-speed=instant] .s10-wheel-layer {transition-duration:0s!important}
+.studio[data-quiet=true][data-core-reduced=false] .s9-wheel:not([data-quiet=true]) .s10-wheel-layer {transition-duration:var(--wheel-ms)!important}
+[data-pixel-lock=true] #anchor,.studio .demo-orb[data-wheel-carrier] {
+  transition:translate var(--wheel-ms,0ms) var(--wheel-curve,var(--wheel-enter));
+}
+.studio[data-quiet=true][data-core-reduced=false] .demo-orb[data-wheel-carrier] {transition-duration:var(--wheel-ms,0ms)!important}
+[data-pixel-lock=true] #dock-wheel {left:var(--wheel-center-x);top:var(--wheel-center-y)}
+
+/* The menu already provides the specimen's own tab reveal. Do not layer a
+   second clock zoom or delayed heading fade on the live shell. */
+[data-quiet=false] #island[data-shell-bar-motion] .ly {transform:none;transition:none}

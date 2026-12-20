@@ -12,14 +12,27 @@ crate-type = ["rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = "0.23"
 tauri = { version = "2", features = ["protocol-asset"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Offline image conversion: select only the formats the UI actually offers.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tiff", "ico", "webp"] }
+tiff = { version = "0.11.2", default-features = false, features = ["deflate"] }
+lopdf = { version = "=0.48.0", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tempfile = { version = "3.23", default-features = false }
+quick-xml = "0.42"
+sha2 = "0.11"
+zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate2"] }
 
 # The tray and cursor APIs are needed only by the Windows desktop target.
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Controls_Dialogs", "Win32_Storage_FileSystem"] }
+webview2-com = "0.39.1"
+windows = { version = "0.62.2", features = ["Media_Control","Foundation_Collections","Storage_Streams","Win32_System_Ole","Win32_System_DataExchange","Win32_System_Memory","Win32_System_SystemServices","Win32_System_IO","Win32_System_Threading","Win32_Security","Win32_Storage_FileSystem","Win32_Graphics_Gdi","Win32_UI_Shell_Common","Win32_Media_Audio_Endpoints","Win32_System_Com_StructuredStorage","Win32_UI_Input_KeyboardAndMouse","Win32_Devices_FunctionDiscovery","Win32_System_Variant","Win32_UI_Shell_PropertiesSystem","Win32_UI_WindowsAndMessaging"] }
+windows-core = "0.62.2"
+windows-sys = { version = "0.61.2", features = ["Win32_Security","Win32_System_IO","Win32_System_DataExchange","Win32_System_Memory","Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Controls_Dialogs", "Win32_Storage_FileSystem", "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Graphics_Gdi", "Win32_UI_Accessibility"] }
 
 [profile.release]
 panic = "abort"
@@ -27,3 +40,20 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# Keep the interactive debug app debuggable, but don't pay unoptimized
+# per-pixel/filter costs when a user runs a real compression from cargo run.
+[profile.dev.package.image]
+opt-level = 2
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+[profile.dev.package.png]
+opt-level = 2
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+# The image/ZIP writers are generic over our cancellable sink; Rust emits those
+# hot loops in this crate, too. Debug symbols, assertions and overflow checks stay on.
+[profile.dev.package.startup]
+opt-level = 2

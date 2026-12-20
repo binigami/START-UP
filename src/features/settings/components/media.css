@@ -1,0 +1,13 @@
+.mf{min-width:0;overflow-wrap:anywhere}
+.mf-stage{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;padding:16px 8px;background:linear-gradient(133deg,#252931,#111216);border-radius:24px}
+.mf-stage>div{position:relative;flex:1 1 300px;max-width:420px;height:156px;border-radius:22px;background:#131419}
+.mf-stage>div+div{flex:0 0 212px;height:212px;border-radius:50%}
+.mf details summary{cursor:pointer;font-size:14px;font-weight:600;padding:5px 0}
+.mf details:not([open]){display:block}
+.mf label{display:flex;align-items:center;gap:8px;justify-content:space-between;font-size:13px;margin:10px 0}
+.mf label input,.mf label select,.mf form button,.mf-styles button{max-width:60%;min-width:0;background:#24262d;border:0;color:#eee;border-radius:10px;padding:8px}
+.mf-styles{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
+.mf-styles button{max-width:none;cursor:pointer;text-transform:capitalize;font-size:11px;padding:7px 2px}
+.mf-styles svg{display:block;width:90%;margin:5px auto}
+.mf-styles button:nth-child(4) svg{filter:drop-shadow(0 0 4px currentColor)}
+.mf-styles button[aria-pressed=true]{color:var(--s8-accent,#b9d9ff);box-shadow:inset 0 0 0 1px currentColor}

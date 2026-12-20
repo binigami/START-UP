@@ -1,23 +1,27 @@
 import { motion } from "motion/react";
-import { formName, shellStatus, type Settings, type Tab } from "../types";
+import { formName, shellStatus, type Settings } from "../types";
 import { Icon, type IconName } from "./Icon";
 import { GlassButton, useQuiet } from "./Glass";
 import mark from "../mark.svg";
 import pkg from "../../../../package.json";
 import { browserPreview } from "../../../services/tauri";
-const pages: { id: Tab; label: string; icon: IconName; num: string }[] = [
+export type StudioTab = "bar" | "bar_menu" | "dock" | "wheel" | "system" | "features" | "about";
+const pages: { id: StudioTab; label: string; icon: IconName; num: string }[] = [
   { id: "bar", label: "Notch / Island", icon: "bar", num: "01" },
-  { id: "dock", label: "Floating Dock", icon: "orbit", num: "02" },
-  { id: "about", label: "About", icon: "about", num: "03" },
-  { id: "shortcuts", label: "Shortcuts", icon: "shortcuts", num: "04" },
+  { id: "bar_menu", label: "Bar Menu", icon: "layers", num: "02" },
+  { id: "dock", label: "Floating Dock", icon: "orbit", num: "03" },
+  { id: "wheel", label: "Radial Wheel", icon: "wheel", num: "04" },
+  { id: "features", label: "Features", icon: "convert", num: "05" },
+  { id: "system", label: "Motion & System", icon: "power", num: "06" },
+  { id:"about", label:"About",icon:"about",num:"07" },
 ];
 export function Sidebar({
   tab,
   select,
   s,
 }: {
-  tab: Tab;
-  select: (t: Tab) => void;
+  tab: StudioTab;
+  select: (t: StudioTab) => void;
   s: Settings;
 }) {
   const quiet = useQuiet();
@@ -32,11 +36,12 @@ export function Sidebar({
           </span>
         </div>
       </div>
-      <div className="nav-label">CONTROL ROOM</div>
+      <div className="nav-label">SHELL SETTINGS</div>
       <nav aria-label="Settings sections">
         {pages.map((n) => (
           <GlassButton
             key={n.id}
+            aria-label={n.label}
             aria-current={tab === n.id ? "page" : undefined}
             onClick={() => select(n.id)}
           >

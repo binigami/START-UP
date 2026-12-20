@@ -1,3 +1,4 @@
+import { Accordion } from "./Accordion";
 import { Palette, PetPicker, PetBehaviors, SkinPicker } from "./PickerGrids";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -75,6 +76,7 @@ export function PointerControls({ s, change, action, monitors }: ControlProps) {
             )
           }
         />
+        <Accordion title="Display & alignment" detail="Monitor, edge placement and position reset">
         <SegmentedPill
           label="Monitor"
           options={monitorsList}
@@ -131,6 +133,7 @@ export function PointerControls({ s, change, action, monitors }: ControlProps) {
         <ToolButton icon="reset" onClick={() => action("reset_bar_position")}>
           Reset Bar Position
         </ToolButton>
+        </Accordion>
       </SpotlightCard>
       <SpotlightCard
         index="02 / MATERIAL"
@@ -164,6 +167,7 @@ export function PointerControls({ s, change, action, monitors }: ControlProps) {
             </motion.div>
           )}
         </AnimatePresence>
+        <Accordion title="Silhouette tuning" detail="Scale and corner roundness">
         <div className="v-grid">
           <PrecisionSlider
             label="Resting scale"
@@ -192,6 +196,7 @@ export function PointerControls({ s, change, action, monitors }: ControlProps) {
           value={s.corner_roundness}
           change={(v) => change({ corner_roundness: v })}
         />
+        </Accordion>
         <Palette s={s} change={change} action={action} />
         <PrecisionSlider
           label="Rim intensity"
@@ -266,6 +271,12 @@ export function PointerControls({ s, change, action, monitors }: ControlProps) {
           change={(b) => change({ slim_on_maximized: b })}
         />
       </SpotlightCard>
+
+    </>
+  );
+}
+export function MotionControls({s,change}:Pick<ControlProps,"s"|"change">){
+  return (
       <SpotlightCard
         index="04 / ENERGY"
         icon="power"
@@ -303,10 +314,9 @@ export function PointerControls({ s, change, action, monitors }: ControlProps) {
           change={(v) => change({ reduce_motion_mode: v })}
         />
       </SpotlightCard>
-    </>
   );
 }
-export function DockControls({ s, change, action }: ControlProps) {
+export function DockControls({ s, change, action, openWheel }: ControlProps & {openWheel:()=>void}) {
   return (
     <>
       <SpotlightCard
@@ -375,6 +385,7 @@ export function DockControls({ s, change, action }: ControlProps) {
             </motion.div>
           )}
         </AnimatePresence>
+        <Accordion title="Orb tuning" detail="Size, opacity, magnetic edges and breathing">
         <PrecisionSlider
           label="Orb Size"
           min={44}
@@ -413,6 +424,7 @@ export function DockControls({ s, change, action }: ControlProps) {
           on={s.dock_idle_pulse}
           change={(b) => change({ dock_idle_pulse: b })}
         />
+        </Accordion>
       </SpotlightCard>
       <SpotlightCard
         index="03 / FINISH"
@@ -450,12 +462,12 @@ export function DockControls({ s, change, action }: ControlProps) {
           <i />
           <i />
         </div>
-        <span className="eyebrow">FIELD NOTES / ROADMAP</span>
-        <h2>Radial wheel preview</h2>
+        <span className="eyebrow">INTERACTION / 04</span>
+        <h2>Radial wheel</h2>
         <p>
-          Clipboard, Shelf, Media &amp; Focus wheels are planned for a future
-          release. No wheel controls are enabled yet.
+          Arrange the wedges, set the dead zone and choose how the ring opens. Non-system actions are placeholders.
         </p>
+        <ToolButton icon="arrow" onClick={openWheel}>Customize radial wheel</ToolButton>
       </article>
     </>
   );
