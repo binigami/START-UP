@@ -386,3 +386,115 @@ invariants changed — only file locations, their references, and documentation.
 ### Commit/push status
 Nothing committed or pushed. Branch `dev/notch-tray-fixes` has all changes in the working tree only.
 
+
+---
+
+## 2026-12-20 — Pass 1: Real Bugs, Surface/Accent Parity, Rust Safety & Stale Test Alignment
+
+### What changed & root causes fixed
+
+1. **Resting Notch Media vs. Sleeping Cat (`public/media/media-panel.js`, `public/shells/notch.js`)**
+   - Root cause: `.mh-mini` (`data-track`) was shown whenever any session had a title, even if paused on startup, and the hidden sleeping-cat Lottie kept animating underneath.
+   - Fix: Gated `.mh-mini` on `t.playing === true` plus a single cancellable 10-second pause grace timer (`lastPlayedId` + `graceUntil`) when a playing track transitions `playing: true -> false`. Paused sessions present at startup never hide the sleeping cat on the resting pill while remaining accessible inside the expanded Media HUD. Added a `MutationObserver` on `#bar-opener[data-track]` in `notch.js` so `pet.update` pauses the hidden sleeping-cat Lottie while `data-track` is active and resumes it when cleared.
+
+2. **Media Shuffle & Loop Cutoff (`src-tauri/src/media_hud/types.rs`, `src-tauri/src/media_hud/controller.rs`, `src-tauri/src/platform/windows/media_sessions.rs`, `public/media/media-panel.js`)**
+   - Root cause: `Track` did not expose GSMTC `Controls()` capabilities; Shuffle silently reverted on players that do not support or ignore `IsShuffleActive`; Loop had a racy synchronous `native == Some(mode)` check right after `TryChangeAutoRepeatModeAsync` and unconditionally activated `self.smart` fallback on `Repeat::One` with a 2.5s cutoff edge `(total / 8).clamp(1, 2500)`.
+   - Fix: Read `p.Controls()` in `media_sessions.rs` and exposed `can_shuffle`, `can_repeat`, `can_seek` on `Track`. Disabled `.mh-shuffle` with tooltip `Unsupported by <source>` when `can_shuffle === false`; rejected unsupported shuffle requests with an explicit `Err` and added a 750ms verification timer that emits an inline notice if a player accepts the async call but never applies/reverts shuffle (while keeping async players like Spotify functional). Removed the synchronous `native == Some(mode)` race in `media_sessions.rs`, restricted `loop_result` smart-loop fallback to `!accepted`, and tightened `end_edge` to `(total / 25).clamp(1, 350)`.
+
+3. **Accent Glow & Glass Theme / Surface Parity (`public/shells/island.css`, `public/media/media-panel.css`, `public/media/media-panel.js`, `public/surface/dock-skins.css`)**
+   - Root cause: `@property --bloom` (`<color>`) in `media-panel.css` collided globally with numeric `--bloom` alpha values (`.04`/`.25`/`.22`) in `island.css`, making `.island`'s Obsidian/Pure Black/Graphite `background:` IACVT. Late flat-white rim overrides in `island.css` and `dock-skins.css` clobbered accent outlines and `--s8-rim` highlights. `media-panel.css` hardcoded `--ink: #ff7067`.
+   - Fix: Renamed Media HUD's `@property --bloom` to `--mh-bloom` across `media-panel.css` and `media-panel.js`; removed the flat-white rim overrides in `island.css` and `dock-skins.css`; layered a subtle accent radial wash (`::after`) and `--rim-scaled` inset glow onto `.bar-material.s8-surface`; replaced hardcoded `#ff7067` in `media-panel.css` with `var(--s8-accent, #ff7067)`.
+
+4. **Safe Rust, Security & Lifecycle Fixes (`src-tauri/src/clipboard.rs`, `src-tauri/src/shelf.rs`, `src-tauri/src/media_hud/mod.rs`, `src-tauri/src/platform/windows/transfer.rs`, `public/tools/desktop-tools.js`, `public/tools/shelf.js`, `public/tools/conversion-shell.js`, `public/shells/notch.js`, `public/shells/dock.js`, `public/menus/wheel-menu.js`)**
+   - Removed hardcoded `D:\Caches\tmp` override in `clipboard.rs` in favor of `std::env::temp_dir()`.
+   - Added `window: WebviewWindow` label authorization (`notch` | `dock` | `settings`) on `clipboard_action`, `shelf_action`, `media_finish`, and `media_action`.
+   - Fixed clipboard self-capture race in `transfer.rs` by storing `OWN` before `CloseClipboard()`.
+   - Isolated OLE `DoDragDrop` onto a short-lived dedicated STA `std::thread::Builder` thread (`ole-drag`) instead of Tokio's `spawn_blocking` pool, re-verifying and canonicalizing `local_path` before `SHCreateItemFromParsingName`.
+   - Recovered poisoned `Vault` mutex via `unwrap_or_else(|e| e.into_inner())` and replaced unchecked `&files[0]` / `&paths[0]` with `.first().ok_or(...)?`.
+   - Wired `AbortController` `{signal}` across DOM/wheel listeners in `media-panel.js`, `conversion-shell.js`, `notch.js`, `dock.js`, and `desktop-tools.js`; stored and invoked Tauri `unlisten` callbacks; added `DesktopTools.destroy()` and `StartupConversion` `destroy()` wired to `pagehide`; replaced per-item `IntersectionObserver` instances in `shelf.js` with a single observer per list disconnected on redraw/close.
+   - Fixed first-open wheel seed priming in `wheel-menu.js` so `layer.style.transition = 'none'` is applied before `getBoundingClientRect()`, eliminating a spurious cancelled `transform` transition on `.s10-wheel-layer`.
+
+5. **Stale Chromium Test Alignment (`tests/step9-browser.py`, `tests/step101-shell-effects.py`, `tests/step11-motion.py`)**
+   - Updated `step9-browser.py` for the real bar menu slot order (`Placeholder 1` -> `Shelf`).
+   - Updated `step101-shell-effects.py` for bar-only live stats telemetry (verifying dock never mounts `.desktop-stats` or polls `performance_snapshot`).
+   - Updated `step11-motion.py` to foreground `bar`/`dock` tabs before triggering transitions and fall back to `e.timeStamp` when headless Chromium leaves `anim.startTime` null on `transitionrun`.
+
+### Verification gate (2026-12-20)
+- `npm run typecheck`: PASS (exit 0)
+- `npm run build`: PASS (469 modules) + CSP & `dist/` asset check: 74/74 local refs resolved
+- Node geometry: `step9-wheel-math.mjs` 5/5 PASS; `step13-media-ring.mjs` PASS (exit 0)
+- Chromium suites (all 15 run sequentially):
+  - `step9-browser.py`: 16/16 PASS
+  - `step101-shell-effects.py`: 4/4 PASS
+  - `step11-motion.py`: 6/6 PASS
+  - `step13-media-ui.py`: 6/6 PASS
+  - `step14-ui.py`: 16/16 PASS
+  - `step82-browser.py`: 10/10 PASS
+  - `step10-browser.py`: 6/6 PASS
+  - `step10-shells.py`: 18/18 PASS
+  - `step101-conversion.py`: 6/6 PASS
+  - `step101-settings.py`: 10/10 PASS
+  - `step101-wheel.py`: 6/6 PASS
+  - `step11-compression-ui.py`: 14/14 PASS
+  - `step12-inline.py`: 28/28 PASS
+  - `step12-motion.py`: 10/10 PASS
+  - `reliability_browser.py`: 4/4 PASS
+- `cargo test --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --lib`: 137/137 PASS
+- `cargo clippy --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --all-targets -- -D warnings`: PASS (0 warnings)
+- `cargo build --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup`: PASS (`startup.exe`, 22,772,736 bytes @ 2026-12-20 7:47:52 PM)
+- Protected assets `public/cat_sleeping.json` + `public/vendor/lottie.min.js`: byte-identical (`git diff --stat` empty)
+
+### Remaining live Windows 11 checks
+- Live GSMTC playback on Spotify, Chrome/Edge, and VLC: verify 10s pause grace return to sleeping cat, Shuffle disabled/notice on unsupported players vs. working toggle on Spotify, and native Loop without early track cutoff.
+- Visual verification of Obsidian / Pure Black / Graphite bloom + extended surfaces (`chroma` through `candy`) Accent Glow and Rim Intensity on DWM layered window.
+- Live OLE file drag-out from File Shelf into Explorer/browser on the dedicated `ole-drag` STA thread, and clipboard copy self-capture suppression.
+
+---
+
+## 2026-12-20 — Pass 1.5: Live Media Fixes, Remove Shuffle, Volume 0x80070006 Fix & CPU/RAM Reduction
+
+### Root causes & fixes
+
+1. **Faster Pause-to-Sleeping-Cat Return (`public/media/media-panel.js`)**
+   - Shortened the resting pill `.mh-mini` pause grace timer from `10_000 ms` to `3_500 ms` so the sleeping cat returns briskly after pausing while still avoiding flicker across quick track skips.
+
+2. **Volume `The handle is invalid. (0x80070006)` on Notch & Dock (`src-tauri/src/platform/windows/audio_output.rs`, `src-tauri/src/media_hud/types.rs`, `src-tauri/src/platform/windows/media_sessions.rs`, `public/media/media-panel.css`)**
+   - Root cause: `Devices::volume` reused a cached `IAudioEndpointVolume` handle without re-binding on invalidated/reset audio endpoints (returning `E_HANDLE 0x80070006` / `AUDCLNT_E_DEVICE_INVALIDATED`), passed a null `pguidEventContext` pointer to `SetMasterVolumeLevelScalar` / `SetMute`, and `Action::Volume(n)` performed two COM round-trips via delta calculation. Additionally, `.mh-panel .mh-error` sat at `bottom: 5px; left: 12%; width: 76%`, covering the bottom slider and clipping the left timestamp.
+   - Fix: Added `Audio::set_volume(&mut self, level: u8)` and changed `Audio::volume(&mut self, ...)`; passed a valid `&GUID::zeroed()` (`GUID_NULL`) pointer; added automatic `rebind()` (including re-acquiring `IMMDeviceEnumerator` if needed) + single retry on failure; recovered `self.audio` lazily if unavailable at startup. Repositioned `.mh-panel .mh-error` to float cleanly at top-center (`top: 6px`) so the control row and timestamps are never obstructed.
+
+3. **Loop Staying Off on Live Players (`src-tauri/src/platform/windows/media_sessions.rs`)**
+   - Root cause: Browsers (Chrome/Edge/YouTube) report `Controls().IsRepeatEnabled() == false` (`can_repeat == false`) yet return `Ok(true)` from `TryChangeAutoRepeatModeAsync` as a no-op while leaving `AutoRepeatMode == None`. Because Pass 1 treated `accepted == true` as native repeat success, `self.smart` was never activated and the UI snapped immediately back to `Loop off`.
+   - Fix: When `!t.can_repeat` and `media_smart_loop_fallback` is enabled, immediately engage `self.smart` (`Repeat::One`, tightened `<= 350 ms` end edge) so Loop cycles cleanly `Off → One → Off`. When `t.can_repeat` is true and `TryChangeAutoRepeatModeAsync` returns `true`, hold the requested state optimistically during a 600–650 ms async confirmation timer (`pending_repeat` + `repeat_timer`) and automatically fall back to `self.smart` only if the player never applies native repeat.
+
+4. **Remove Shuffle Button Completely (`public/media/media-panel.js`, `public/media/media-panel.css`, `public/media/media-wheel.js`, `tests/step14-ui.py`)**
+   - Removed the Shuffle button from both the Notch Media panel and the Dock Media radial wheel.
+   - Re-balanced Notch `.mh-controls` spacing via `.mh-controls .mh-loop { margin-left: auto }` and updated the Dock Media radial wheel to 7 symmetrical wedges (`prev`, `play`, `next`, `loop`, `down`, `up`, `output`). Updated `tests/step14-ui.py` to assert `.mh-shuffle` count is `0` and Dock has `7` wedges.
+
+5. **CPU & Idle WebView2 Memory Reduction (`public/media/media-panel.js`, `public/media/media-panel.css`, `src-tauri/src/shells.rs`)**
+   - Root cause of 16.3% CPU during active media: `media-panel.js` spun a 60/120 Hz `requestAnimationFrame` loop rebuilding a 180-segment SVG `<path d="...">` string every 40 ms (25 fps) for both `base` and `fill`, triggering continuous Blink SVG path re-parsing and DWM layered recomposition. Also, resting/collapsed shell windows kept WebView2 at `NORMAL` memory target level (only switching to `LOW` when hidden).
+   - Fix: Lowered SVG wave segments from `180` to `64`, replaced the continuous rAF spin with a `90 ms` (~11 fps) `setTimeout` wave timer that updates only `fill` on linear waves and stops completely when paused/collapsed/hidden/quiet/reduced-motion, and paused `.mh-mini i` and `.mh-panel::before` animations when `[data-shown="false"]`. Updated `shells.rs` (`reconcile_lane` + `menu_state`) so resting/collapsed shells use `COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW` and switch to `NORMAL` only while expanded. Confirmed `src-tauri/Cargo.toml` already configures `[profile.release]` (`opt-level = "s"`, `lto = true`, `codegen-units = 1`, `strip = true`, `panic = "abort"`) and `studio.rs` destroys Settings on close by default (`destroy_settings_on_close = true`).
+
+### Verification gate (2026-12-20)
+- `npm run typecheck`: PASS (exit 0)
+- `npm run build`: PASS (469 modules) + CSP & `dist/` asset check: 74/74 local refs resolved
+- Node geometry: `step9-wheel-math.mjs` 5/5 PASS; `step13-media-ring.mjs` PASS (exit 0)
+- Chromium suites (all 15 run sequentially):
+  - `step13-media-ui.py`: 6/6 PASS
+  - `step14-ui.py`: 16/16 PASS
+  - `step9-browser.py`: 16/16 PASS
+  - `step101-shell-effects.py`: 4/4 PASS
+  - `step11-motion.py`: 6/6 PASS
+  - `step82-browser.py`: 10/10 PASS
+  - `step10-browser.py`: 6/6 PASS
+  - `step10-shells.py`: 18/18 PASS
+  - `step101-conversion.py`: 6/6 PASS
+  - `step101-settings.py`: 10/10 PASS
+  - `step101-wheel.py`: 6/6 PASS
+  - `step11-compression-ui.py`: 14/14 PASS
+  - `step12-inline.py`: 28/28 PASS
+  - `step12-motion.py`: 10/10 PASS
+  - `reliability_browser.py`: 4/4 PASS
+- `cargo test --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --lib`: 137/137 PASS
+- `cargo clippy --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --all-targets -- -D warnings`: PASS (0 warnings)
+- `cargo build --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup`: PASS (`startup.exe`, 22,774,272 bytes @ 2026-12-20 8:26:47 PM)
+- Protected assets `public/cat_sleeping.json` + `public/vendor/lottie.min.js`: byte-identical (`git diff --stat` empty)

@@ -9,10 +9,10 @@
  const polar=(a,r)=>[150+r*Math.sin(a),150-r*Math.cos(a)];
  function wheel(root,c){
  const {t,s,output,devices,index,button,icon,art,back,send,progress}=c;
- const list=output?page(devices,index):['prev','play','next','loop','shuffle','down','up','output'];
+ const list=output?page(devices,index):['prev','play','next','loop','down','up','output'];
  const face=document.createElement('div');face.className='mh-face';root.append(face);
  const hub=document.createElement('div');hub.className='mh-hub';face.append(hub);
- const n=output?Math.max(2,list.length):8;
+ const n=output?Math.max(2,list.length):list.length;
  list.forEach((row,i)=>{
  const a=i*2*Math.PI/n,d=Math.PI/n-.009;
  const points=[];

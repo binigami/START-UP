@@ -465,6 +465,7 @@ impl Desktop {
         } else if was && !wheel && !ctx {
             release_keyboard(l)?;
         }
+        crate::studio::memory_target(&l.win, !wheel && !ctx);
         Ok(target.layout)
     }
     pub fn prepare_wheel(&self) -> Result<WheelPlan, String> {
@@ -826,7 +827,11 @@ fn reconcile_lane(
         }
         if let Some(ticket) = ticket {
             if wanted {
-                crate::studio::memory_target(&l.win, false);
+                let expanded = {
+                    let i = lock(&l.inner);
+                    i.panel_open || i.context_host
+                };
+                crate::studio::memory_target(&l.win, !expanded);
                 l.win.show().map_err(err)?;
                 #[cfg(windows)]
                 native::ensure_shell_style(&l.win)?;

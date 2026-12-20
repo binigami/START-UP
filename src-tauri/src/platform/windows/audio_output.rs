@@ -77,15 +77,82 @@ impl Devices {
             if let Some(old) = self.endpoint.take() {
                 let _ = old.UnregisterControlChangeNotify(&self.level);
             }
-            self.endpoint = self
+            let activated = self
                 .devices
                 .GetDefaultAudioEndpoint(eRender, eMultimedia)
-                .and_then(|d| d.Activate(CLSCTX_ALL, None))
-                .ok();
+                .and_then(|d| d.Activate(CLSCTX_ALL, None));
+            self.endpoint = match activated {
+                Ok(ep) => Some(ep),
+                Err(_) => {
+                    // Re-acquire IMMDeviceEnumerator if the audio service restarted or invalidated handles.
+                    if let Ok(fresh) =
+                        CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                    {
+                        let _ = self
+                            .devices
+                            .UnregisterEndpointNotificationCallback(&self.notice);
+                        let _ = fresh.RegisterEndpointNotificationCallback(&self.notice);
+                        self.devices = fresh;
+                        self.devices
+                            .GetDefaultAudioEndpoint(eRender, eMultimedia)
+                            .and_then(|d| d.Activate(CLSCTX_ALL, None))
+                            .ok()
+                    } else {
+                        None
+                    }
+                }
+            };
             if let Some(e) = &self.endpoint {
                 let _ = e.RegisterControlChangeNotify(&self.level);
             }
         }
+    }
+    fn apply_volume(
+        e: &IAudioEndpointVolume,
+        change: Option<i32>,
+        absolute: Option<u8>,
+    ) -> Result<Volume> {
+        let ctx = GUID::zeroed();
+        unsafe {
+            if let Some(level) = absolute {
+                e.SetMasterVolumeLevelScalar(
+                    (f32::from(level.min(100)) / 100.).clamp(0., 1.),
+                    &ctx,
+                )?;
+            } else if let Some(delta) = change {
+                if delta == 0 {
+                    e.SetMute(!e.GetMute()?.as_bool(), &ctx)?;
+                } else {
+                    e.SetMasterVolumeLevelScalar(
+                        (e.GetMasterVolumeLevelScalar()? + delta as f32 / 100.).clamp(0., 1.),
+                        &ctx,
+                    )?;
+                }
+            }
+            Ok(Volume {
+                level: (e.GetMasterVolumeLevelScalar()? * 100.).round() as u32,
+                muted: e.GetMute()?.as_bool(),
+            })
+        }
+    }
+    fn volume_op(
+        &mut self,
+        change: Option<i32>,
+        absolute: Option<u8>,
+    ) -> std::result::Result<Volume, String> {
+        if self.endpoint.is_none() {
+            self.bind();
+        }
+        if let Some(e) = &self.endpoint {
+            if let Ok(v) = Self::apply_volume(e, change, absolute) {
+                return Ok(v);
+            }
+        }
+        // Retry once after re-acquiring the active default render endpoint (recovers from
+        // E_HANDLE 0x80070006 / AUDCLNT_E_DEVICE_INVALIDATED across device or driver resets).
+        self.bind();
+        let e = self.endpoint.as_ref().ok_or("No default audio output")?;
+        Self::apply_volume(e, change, absolute).map_err(|err| err.to_string())
     }
     fn default_id(&self, role: ERole) -> Result<String> {
         unsafe {
@@ -143,27 +210,11 @@ impl Audio for Devices {
     fn outputs(&self) -> std::result::Result<Vec<Output>, String> {
         self.list().map_err(|e| e.to_string())
     }
-    fn volume(&self, change: Option<i32>) -> std::result::Result<Volume, String> {
-        let e = self.endpoint.as_ref().ok_or("No default audio output")?;
-        (|| -> Result<Volume> {
-            unsafe {
-                if let Some(delta) = change {
-                    if delta == 0 {
-                        e.SetMute(!e.GetMute()?.as_bool(), std::ptr::null())?
-                    } else {
-                        e.SetMasterVolumeLevelScalar(
-                            (e.GetMasterVolumeLevelScalar()? + delta as f32 / 100.).clamp(0., 1.),
-                            std::ptr::null(),
-                        )?
-                    }
-                }
-                Ok(Volume {
-                    level: (e.GetMasterVolumeLevelScalar()? * 100.).round() as u32,
-                    muted: e.GetMute()?.as_bool(),
-                })
-            }
-        })()
-        .map_err(|e| e.to_string())
+    fn volume(&mut self, change: Option<i32>) -> std::result::Result<Volume, String> {
+        self.volume_op(change, None)
+    }
+    fn set_volume(&mut self, level: u8) -> std::result::Result<Volume, String> {
+        self.volume_op(None, Some(level))
     }
     fn switch(&self, id: &str, all: bool) -> std::result::Result<(), String> {
         if !self.outputs()?.iter().any(|r| r.id == id) {

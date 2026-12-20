@@ -205,6 +205,8 @@
       const snapEdge=s.wheel_edge_behavior==='instant';
       const carrier=typeof options.carrier==='function'?options.carrier():options.carrier;
       const ms=still()?0:duration(s,v,host),curve=v?'var(--wheel-enter)':'var(--wheel-leave)';
+      const prime=v&&host.dataset.open==='false'&&host.dataset.settled!=='false';
+      if(prime)layer.style.transition='none';
       for(const node of [host,carrier])if(node){
         node.style.setProperty('--wheel-ms',(node===carrier&&snapEdge?0:ms)+'ms');node.style.setProperty('--wheel-curve',curve);
       }
@@ -219,10 +221,10 @@
         host.style.setProperty('--wheel-seed-limit',String(Math.min(1,room/(Math.max(1,b.width/2)*turn))));
       }
       host.dataset.close=s.wheel_close_animation||'reverse';host.dataset.phase=v?'preparing':'closing';
-      if(v&&host.dataset.open==='false'&&host.dataset.settled!=='false'){
+      if(prime){
         // Edge offset comes from this open's monitor. Prime the invisible seed at
         // the pinned face, not at the last monitor's seed.
-        layer.style.transition='none';void layer.offsetWidth;layer.style.removeProperty('transition');
+        void layer.offsetWidth;layer.style.removeProperty('transition');
       }
       host.dataset.settled='false';
       void layer.offsetWidth;

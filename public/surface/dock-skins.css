@@ -46,6 +46,5 @@
 /* The closed watch bezel resolves into the live ring without starting a second animation. */
 .dock-skin-host[data-wheel-linked="true"] .d81-wheel-hint{opacity:1;transform:rotate(0) scale(1)}
 
-.orb-skin.s8-surface{box-shadow:inset 0 0 0 1px rgb(255 255 255 / var(--s10-edge,.075)),inset 0 1px 0 rgb(255 255 255 / var(--s10-edge,.075))}
 :is(.dock-skin-host,.orb-skin) .d81-wheel-hint{opacity:var(--watch-hint-opacity,0)}
 :is(#orb[data-over=true],#orb:hover,.orb-v2.hovering,.demo-orb:hover,.skin-grid button:hover,.skin-grid button:focus-visible,[data-ring-preview=true],[data-wheel-linked=true]) .d81-wheel-hint{--watch-hint-opacity:.82}

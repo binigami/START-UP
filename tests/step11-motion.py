@@ -40,7 +40,7 @@ TRACE = """
        (e.target.classList.contains('s10-wheel-layer')&&e.propertyName==='transform')){
       const anim=e.target.getAnimations().find(x=>x.transitionProperty===e.propertyName);
       window.animTrace.push({who:e.target.id||'petals',ms:anim?.effect.getTiming().duration,
-        start:anim?.startTime,phase:document.querySelector('#dock-wheel').dataset.phase});
+        start:anim?.startTime??e.timeStamp,phase:document.querySelector('#dock-wheel').dataset.phase});
     }
   });
 """
@@ -99,9 +99,11 @@ def policy(browser, w, h, url):
     expect(dock.locator('#orb')).to_have_attribute('data-over','true')
     assert crossfade_time(dock, '#orb') > 100
     expect(dock.locator('#orb')).to_have_css('scale','1.06')
+    bar.bring_to_front()
     bar.locator('#bar-opener').evaluate('b=>b.click()')
     expect(bar.locator('#island')).to_have_attribute('data-s','expanded')
     assert crossfade_time(bar, '#island') > 150
+    dock.bring_to_front()
     dock.locator('#orb').evaluate('b=>b.click()')
     expect(dock.locator('#dock-wheel')).to_have_attribute('data-phase','opening')
     expect(dock.locator('#dock-wheel')).to_have_attribute('data-phase','open')

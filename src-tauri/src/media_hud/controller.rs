@@ -18,6 +18,9 @@ pub fn pick(
     .or(rows.first())
     .map(|t| t.id)
 }
+pub fn end_edge(total: i64) -> i64 {
+    (total / 25).clamp(1, 350)
+}
 #[derive(Default)]
 pub struct EndGuard {
     armed: bool,
@@ -29,7 +32,7 @@ impl EndGuard {
             *self = Self::default();
             return false;
         }
-        let edge = (total / 8).clamp(1, 2500);
+        let edge = end_edge(total);
         if self.fired && pos > total / 3 {
             return false;
         }
@@ -63,10 +66,10 @@ pub fn next_shuffle(old: Shuffle) -> bool {
     matches!(old, Shuffle::Off)
 }
 pub fn loop_result(mode: Repeat, accepted: bool, fallback: bool) -> Result<bool, String> {
-    if fallback && (mode == Repeat::One || mode == Repeat::All && !accepted) {
-        Ok(true)
-    } else if accepted {
+    if accepted {
         Ok(false)
+    } else if fallback && matches!(mode, Repeat::All | Repeat::One) {
+        Ok(true)
     } else {
         Err("Player doesn't support repeat".into())
     }
@@ -80,10 +83,13 @@ fn controls() {
     assert!(next_shuffle(Shuffle::Off));
     assert!(!next_shuffle(Shuffle::On));
     assert!(loop_result(Repeat::All, false, false).is_err());
-    assert!(loop_result(Repeat::One, true, true).unwrap());
+    assert!(!loop_result(Repeat::One, true, true).unwrap());
+    assert!(loop_result(Repeat::One, false, true).unwrap());
+    assert!(loop_result(Repeat::All, false, true).unwrap());
     let mut g = EndGuard::default();
-    assert!(g.update(97500, 100000, true));
     assert!(!g.update(97500, 100000, true));
+    assert!(g.update(99650, 100000, true));
+    assert!(!g.update(99650, 100000, true));
     assert!(!g.update(100000, 100000, false));
     assert!(!g.update(0, 100000, true));
     assert!(g.update(100000, 100000, false));

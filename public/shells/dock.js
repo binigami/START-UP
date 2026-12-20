@@ -30,12 +30,13 @@
   // without opening a second decoder, observer or timer while the Dock is compact.
   const hud=MediaHUD.mount(host.querySelector('.s10-wheel-layer'),'dock',()=>api?.settings);
   const tools=DesktopTools.mount(host.querySelector('.s10-wheel-layer'),'dock',()=>api?.settings,hud,()=>setWheel(true),()=>setWheel(false),()=>conversion,()=>api.action('open_settings'));
+  const ac=new AbortController(),signal=ac.signal;
   document.addEventListener('media-toggle',async e=>{
     if(e.detail!=='dock'||conversion?.active)return;
     if(hud.active){await setWheel(false);return}
     tools.close();await setWheel(true,true);
     if(opened)hud.open();
-  });
+  },{signal});
   function copyTint(){
     for(const key of ['--lv-rgb','--lv-edge-rgb']){const v=orb.style.getPropertyValue(key);if(v)host.style.setProperty(key,v);else host.style.removeProperty(key);}
   }
@@ -212,7 +213,7 @@
     if(!altMove&&canClick()&&api.settings.wheel_release_to_select&&!api.menuOpen){
       flick={id:e.pointerId,x:e.screenX,y:e.screenY,ready:setWheel(true,true)};
     }
-  },true);
+  },{capture:true,signal});
   api.bindDrag(orb,()=>altMove||!flick,on=>{orb.classList.toggle('dragging',on);api.geometry(400)},e=>{
     effects(false,e);
     if(flick&&flick.id===e.pointerId){
@@ -220,22 +221,22 @@
       if(Math.hypot(e.screenX-f.x,e.screenY-f.y)>=6)void f.ready.then(()=>{if(opened)wheel.release(e)});
     }else if(canClick()&&!altMove)void setWheel(true,true);
   },()=>closing);
-  orb.addEventListener('pointermove',e=>{if(flick?.id===e.pointerId&&opened)wheel.track(e)});
-  window.addEventListener('startup:conversion-back',()=>{if(api.shown)void setWheel(true,true)});
-  window.addEventListener('startup:conversion-launcher',async()=>{if(!conversion?.working)return;await conversion.suspend();if(api.shown)void setWheel(true,true);});
-  window.addEventListener('startup:conversion-status',e=>{if(e.detail?.running)orb.title=e.detail.message||'Converting…';else motion(api.settings,api);});
+  orb.addEventListener('pointermove',e=>{if(flick?.id===e.pointerId&&opened)wheel.track(e)},{signal});
+  window.addEventListener('startup:conversion-back',()=>{if(api.shown)void setWheel(true,true)},{signal});
+  window.addEventListener('startup:conversion-launcher',async()=>{if(!conversion?.working)return;await conversion.suspend();if(api.shown)void setWheel(true,true);},{signal});
+  window.addEventListener('startup:conversion-status',e=>{if(e.detail?.running)orb.title=e.detail.message||'Converting…';else motion(api.settings,api);},{signal});
   const lift=()=>{down=false;altMove=false;};
-  orb.addEventListener('pointerup',lift);orb.addEventListener('pointercancel',()=>{lift();flick=null;});
-  orb.addEventListener('click',e=>{if(e.detail===0){effects(false,e);void setWheel(true,true);}});
+  orb.addEventListener('pointerup',lift,{signal});orb.addEventListener('pointercancel',()=>{lift();flick=null;},{signal});
+  orb.addEventListener('click',e=>{if(e.detail===0){effects(false,e);void setWheel(true,true);}},{signal});
   host.addEventListener('pointerdown',e=>{
     if(e.isPrimary&&e.button===0&&opened&&api.native&&!document.hasFocus())void api.menuState(true,true);
-  });
+  },{signal});
   document.addEventListener('pointerdown',e=>{
     if(wanted&&e.button===0&&!host.contains(e.target)&&!orb.contains(e.target)&&!api.menuOpen)void setWheel(false);
-  },true);
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&conversion?.active){e.preventDefault();void (conversion.working?conversion.suspend():conversion.close());return;}if(e.key==='Escape'&&wanted&&!api.menuOpen){e.preventDefault();void setWheel(false,true);}});
-  window.addEventListener('blur',()=>{flick=null;down=false;});
-  if(!api.native){orb.addEventListener('pointerenter',()=>hover(true,api));orb.addEventListener('pointerleave',()=>hover(false,api));}
+  },{capture:true,signal});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&conversion?.active){e.preventDefault();void (conversion.working?conversion.suspend():conversion.close());return;}if(e.key==='Escape'&&wanted&&!api.menuOpen){e.preventDefault();void setWheel(false,true);}},{signal});
+  window.addEventListener('blur',()=>{flick=null;down=false;},{signal});
+  if(!api.native){orb.addEventListener('pointerenter',()=>hover(true,api),{signal});orb.addEventListener('pointerleave',()=>hover(false,api),{signal});}
   orb.addEventListener('pointermove',e=>{
     if(api.quiet||api.dragging)return;
     px=e.clientX;py=e.clientY;if(tiltFrame)return;
@@ -243,7 +244,7 @@
       skin.style.setProperty('--orb-hot-x',(39+24*x)+'%');skin.style.setProperty('--orb-hot-y',(22+18*y)+'%');
       orb.style.setProperty('--tilt-x',(x*2.9)+'px');orb.style.setProperty('--tilt-y',(y*2.9)+'px');
     });
-  });
+  },{signal});
   function menuItems(ctx){
     const s=ctx.settings;
     return [
@@ -261,9 +262,10 @@
     const frame=api.layout;
     api.openMenu({clientX:api.native?(frame?.x??innerWidth/2):e.clientX,clientY:api.native?(frame?.y??innerHeight/2):e.clientY},menuItems(api));
   }
-  document.addEventListener('visibilitychange',()=>renderSkin(api.settings,api));
-  addEventListener('pagehide',()=>{clearTimeout(hoverTimer);if(conversion?.active)void conversion.close(true);tintWatch.disconnect();film.destroy();renderer.destroy();hud.destroy();wheel.destroy()},{once:true});
-  orb.addEventListener('contextmenu',menu);host.addEventListener('contextmenu',menu);
-  orb.addEventListener('keydown',e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){e.preventDefault();const b=orb.getBoundingClientRect();menu({clientX:b.x+b.width/2,clientY:b.bottom})}});
-  new ResizeObserver(()=>api.geometry()).observe(orb);
+  const resizeObserver=new ResizeObserver(()=>api.geometry());
+  resizeObserver.observe(orb);
+  document.addEventListener('visibilitychange',()=>renderSkin(api.settings,api),{signal});
+  addEventListener('pagehide',()=>{ac.abort();resizeObserver.disconnect();clearTimeout(hoverTimer);conversion?.destroy();tintWatch.disconnect();tools.destroy();film.destroy();renderer.destroy();hud.destroy();wheel.destroy()},{once:true});
+  orb.addEventListener('contextmenu',menu,{signal});host.addEventListener('contextmenu',menu,{signal});
+  orb.addEventListener('keydown',e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){e.preventDefault();const b=orb.getBoundingClientRect();menu({clientX:b.x+b.width/2,clientY:b.bottom})}},{signal});
 })();

@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 pub(crate) fn config(app: &AppHandle) -> Settings {
     app.state::<Store>()
         .current
@@ -290,9 +290,13 @@ fn merge(files: &[PathBuf], out: &Path) -> Result<(), String> {
 #[tauri::command]
 pub async fn shelf_action(
     app: AppHandle,
+    window: WebviewWindow,
     action: String,
     ids: Vec<String>,
 ) -> Result<serde_json::Value, String> {
+    if !matches!(window.label(), "notch" | "dock" | "settings") {
+        return Err("local shell or settings window required".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let shelf = app.state::<Shelf>();
         let cfg = config(&app);
@@ -309,7 +313,9 @@ pub async fn shelf_action(
                 return serde_json::to_value(items).map_err(error);
             }
             "thumb" if cfg.shelf_show_thumbnails && ids.len() == 1 => {
-                let img = image_file(&shelf.paths(&ids)?[0])?;
+                let paths = shelf.paths(&ids)?;
+                let first = paths.first().ok_or("File is missing")?;
+                let img = image_file(first)?;
                 return Ok(crate::clipboard::thumbnail(&img).into());
             }
             "merge" => {

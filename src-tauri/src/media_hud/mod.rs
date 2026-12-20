@@ -3,7 +3,7 @@ pub mod labels;
 pub mod types;
 use crate::settings::Settings;
 use std::sync::{mpsc, Mutex};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, WebviewWindow};
 use types::Action;
 pub enum Request {
     Configure(Box<Settings>),
@@ -63,7 +63,14 @@ pub fn stop(app: &AppHandle) {
     }
 }
 #[tauri::command]
-pub async fn media_finish(app: AppHandle, finish: String) -> Result<(), String> {
+pub async fn media_finish(
+    app: AppHandle,
+    window: WebviewWindow,
+    finish: String,
+) -> Result<(), String> {
+    if !matches!(window.label(), "notch" | "dock" | "settings") {
+        return Err("local shell or settings window required".into());
+    }
     if !matches!(finish.as_str(), "adaptive" | "frosted" | "liquid") {
         return Err("Unknown finish".into());
     }
@@ -75,7 +82,14 @@ pub async fn media_finish(app: AppHandle, finish: String) -> Result<(), String> 
     .map(|_| ())
 }
 #[tauri::command]
-pub async fn media_action(app: AppHandle, command: Action) -> Result<(), String> {
+pub async fn media_action(
+    app: AppHandle,
+    window: WebviewWindow,
+    command: Action,
+) -> Result<(), String> {
+    if !matches!(window.label(), "notch" | "dock" | "settings") {
+        return Err("local shell or settings window required".into());
+    }
     let (tx, rx) = mpsc::channel();
     app.state::<Worker>().post(Request::Action(command, tx))?;
     tauri::async_runtime::spawn_blocking(move || {

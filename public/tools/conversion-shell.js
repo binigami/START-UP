@@ -104,6 +104,7 @@
   }
   const unit=n=>n<1024?n+' B':n<1048576?+(n/1024).toFixed(1)+' KB':+(n/1048576).toFixed(1)+' MB';
   function connect(kind,host,settings,openFrame,closeFrame){
+    const ac=new AbortController(),signal=ac.signal;
     let session=null,gen=0,view=null,timer=0,frame=Promise.resolve(),retiring=null,lastSaved='',finalState='',dropped=false,lastTargets=[],jobToken=null,working=false;
     let panel=null,banner=null,retiringBanner=null,plan=null,scanning=false,compressionToken=null,compressionContext=false,editingEpoch=0,deferredEstimate=null;
     const dismissed=new Set();function retire(token){if(!token)return;dismissed.add(token);if(dismissed.size>32)dismissed.delete(dismissed.values().next().value);}
@@ -247,7 +248,7 @@
         }
       });if(!resumed)panel.node.focus({preventScroll:true});}catch(e){removePanel();view?.message(String(e),'error');dismiss(2900);}
     }
-    window.addEventListener('startup:compression-estimate',e=>void estimate(e.detail));
+    window.addEventListener('startup:compression-estimate',e=>void estimate(e.detail),{signal});
     async function drag(p){
       if(panel||compressionContext||banner&&!banner.terminal)return;
       if(working&&session&&p?.token!==jobToken)return;
@@ -281,7 +282,7 @@
       }
       view.select(t.id);if(t===more)dismiss(12000);
     }
-    return {drag,progress:report,close,suspend:()=>close(false,true),get working(){return working&&!panel&&session!==compressionToken;},update(){if(!allowed()){if(session)void close(true);}else if(view&&!banner&&!panel)view.update({settings:settings(),targets:lastTargets,prepare:true});},get active(){return !!session||!host.hidden;}};
+    return {drag,progress:report,close,destroy(){ac.abort();void close(true);},suspend:()=>close(false,true),get working(){return working&&!panel&&session!==compressionToken;},update(){if(!allowed()){if(session)void close(true);}else if(view&&!banner&&!panel)view.update({settings:settings(),targets:lastTargets,prepare:true});},get active(){return !!session||!host.hidden;}};
   }
   window.StartupConversion=Object.freeze({mount,connect,pages});
 })();

@@ -301,7 +301,21 @@ html[data-theme="glass"] .island[data-s="idle"][data-strip="true"] {background:l
 /* Step 8 leaves the original material untouched for the original three finishes.
    The painted layer has no hit box of its own, and preserves both ear masks. */
 .bar-material { position:absolute;inset:0;border-radius:inherit;pointer-events:none; }
-.bar-material.s8-surface {box-shadow:inset 0 1px 0 color-mix(in srgb,var(--s8-rim,white) calc(42% * var(--rim,1)),transparent),inset 0 -1px 0 color-mix(in srgb,var(--s8-rim,white) calc(64% * var(--rim,1)),transparent);}
+.bar-material.s8-surface {
+  --rim-scaled: var(--rim, 1);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb,var(--s8-rim,white) calc(42% * var(--rim-scaled)),transparent),
+    inset 0 -1px 0 color-mix(in srgb,var(--s8-rim,white) calc(64% * var(--rim-scaled)),transparent),
+    inset 0 -14px 24px -18px rgb(var(--shell-rgb,150 175 255) / calc(.48 * var(--rim-scaled)));
+}
+.bar-material.s8-surface::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(125% 110% at 50% 120%, rgb(var(--shell-rgb,150 175 255) / .2), transparent 62%);
+}
 html[data-theme="glass"] .island:has(.bar-material.s8-surface) {--ear:var(--s8-edge,#171b26)}
 #bar-pet {position:relative;flex:none;width:calc(100px * var(--rest-scale,1));height:calc(29px * var(--rest-scale,1));--pet-accent:var(--s8-accent);pointer-events:none}
 .island:not([data-rest="pet"]) #bar-pet {display:none}
@@ -335,8 +349,6 @@ html[data-theme="glass"] .island[data-s="idle"][data-trigger-hover="true"]:is([d
 .island .sb9[data-layout="split_panel"] .bar-time-block{justify-items:start}
 .island .l-idle:focus-visible{outline:1px solid var(--s8-accent,#b8c8de);outline-offset:-3px}
 
-html[data-theme=glass] .island[data-shape=island]{outline-color:rgb(255 255 255 / var(--s10-edge,.08))}
 #bar-conversion{position:absolute;inset:0;z-index:6;pointer-events:auto;border-radius:inherit;container-type:size}
 .island[data-converting=true] #bar-menu{visibility:hidden;pointer-events:none}
 .island[data-s=expanded][data-converting=true]{--w:min(calc(max(var(--bar-panel-width,420px),360px) * var(--open-scale,1)),calc(100vw - 2 * var(--e)));--h:min(calc(max(var(--bar-panel-height,156px),144px) * var(--open-scale,1)),100vh)}
-.island .bar-material.s8-surface{box-shadow:inset 0 1px 0 rgb(255 255 255 / var(--s10-edge,.08)),inset 0 -1px 0 rgb(255 255 255 / var(--s10-edge,.08))}

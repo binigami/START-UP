@@ -32,21 +32,38 @@ impl IDropSource_Impl for Source_Impl {
         HRESULT(0x40102)
     }
 }
-pub fn drag(path: &Path) -> windows::core::Result<()> {
-    unsafe {
-        OleInitialize(None)?;
-        let result = (|| {
-            // Shell file data objects supply CF_HDROP and the preferred shell formats.
-            let item: IShellItem =
-                SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
-            let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
-            let source: IDropSource = Source.into();
-            let mut effect = DROPEFFECT_NONE;
-            DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect).ok()
-        })();
-        OleUninitialize();
-        result
+pub fn drag(path: &Path) -> Result<(), String> {
+    crate::conversion::pickers::local_path(path)?;
+    let meta = std::fs::symlink_metadata(path).map_err(crate::shelf::error)?;
+    if !meta.is_file() || crate::platform::storage::linked(&meta) {
+        return Err("Only regular local files can be dragged.".into());
     }
+    let canonical = std::fs::canonicalize(path).map_err(crate::shelf::error)?;
+    let display_path = match canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(stripped) => PathBuf::from(stripped),
+        None => canonical,
+    };
+    crate::conversion::pickers::local_path(&display_path)?;
+    std::thread::Builder::new()
+        .name("ole-drag".into())
+        .spawn(move || unsafe {
+            OleInitialize(None)?;
+            let result = (|| {
+                // Shell file data objects supply CF_HDROP and the preferred shell formats.
+                let item: IShellItem =
+                    SHCreateItemFromParsingName(&HSTRING::from(display_path.as_os_str()), None)?;
+                let data: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
+                let source: IDropSource = Source.into();
+                let mut effect = DROPEFFECT_NONE;
+                DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect).ok()
+            })();
+            OleUninitialize();
+            result
+        })
+        .map_err(crate::shelf::error)?
+        .join()
+        .map_err(|_| "Drag operation panicked".to_string())?
+        .map_err(crate::shelf::error)
 }
 fn format(name: &str) -> u32 {
     let s = HSTRING::from(name);
@@ -283,11 +300,11 @@ pub fn copy(content: &Content) -> Result<(), String> {
             if EmptyClipboard() != 0 {
                 ok = formats.iter().all(|(k, b)| put(*k, b));
             }
-            CloseClipboard();
             OWN.store(
                 GetClipboardSequenceNumber(),
                 std::sync::atomic::Ordering::Release,
             );
+            CloseClipboard();
         }
         DestroyWindow(hwnd);
         if ok {

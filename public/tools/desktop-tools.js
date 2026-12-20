@@ -8,13 +8,14 @@
  function mount(host,kind,get,media,expand,fold,conversion,settings){
  const radial=kind==='dock',root=node('section','dt '+(radial?'dt-wheel':'dt-panel'));
  root.hidden=true;root.dataset.shellNoDrag='';host.append(root);
- const native=window.__TAURI__;
+ const native=window.__TAURI__,ac=new AbortController(),signal=ac.signal;
+ let unlisteners=[],dead=false;
  let view='',seq=0,index=0,highlight='',busy=false,peek=false,timeout,noticeTimer,flashTimer,waiting,hover=false,peekingId=0;
  let rows=[],confirm=false,selected=[],search='',filter='All';
  const current=()=>view==='merge'?'shelf':view;
  const disabled=k=>get()?.[k+'_enabled']===false;
  const stop=()=>{clearTimeout(timeout);clearTimeout(noticeTimer);clearTimeout(waiting);peekingId++;peek=false};
- function close(){stop();view='';seq++;root.hidden=true;if(radial)root.classList.remove('mh','mh-wheel');root.replaceChildren();delete host.dataset.tools;selected=[];highlight='';busy=false}
+ function close(){stop();view='';seq++;root.hidden=true;if(radial)root.classList.remove('mh','mh-wheel');window.ShelfView?.cleanup?.(root);root.replaceChildren();delete host.dataset.tools;selected=[];highlight='';busy=false}
  function schedule(){
  clearTimeout(timeout);
  if(peek&&!hover&&!busy&&view==='shelf'&&!confirm&&!root.matches(':hover'))timeout=setTimeout(()=>{close();fold()},get().shelf_auto_close_ms||2500)
@@ -65,6 +66,7 @@
  if(!view)return;
  const scroll=root.querySelector('.dt-items')?.scrollTop||0;
  const focused=root.querySelector('input')===document.activeElement;
+ window.ShelfView?.cleanup?.(root);
  root.replaceChildren();root.dataset.view=view;root.dataset.quiet=String(document.documentElement.dataset.quiet==='true');
  const items=filtered();index=Math.min(index,MediaWheel.pages(items.length)-1);
  const ctx={node,icon,button,act,call,back,flash,root,items,rows,settings:get(),interact,picker,view,selected,toggle,index,render,
@@ -103,15 +105,15 @@
  list.scrollTop=scroll;
  if(focused){const input=root.querySelector('input');input?.focus({preventScroll:true});input?.setSelectionRange(search.length,search.length)}
  }
- root.onwheel=e=>{if(radial){e.preventDefault();page(Math.sign(e.deltaY))}else schedule()};
- root.onpointerenter=()=>{hover=true;schedule()};
- root.onpointerleave=()=>{hover=false;schedule()};
- root.onpointerdown=()=>{clearTimeout(timeout)};
- root.onpointerup=schedule;
- root.addEventListener('focusin',()=>clearTimeout(timeout));
- root.addEventListener('focusout',schedule);
- host.addEventListener('tool-tab',e=>open(e.detail));
- window.addEventListener('keydown',e=>{if(view&&e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();back()}},true);
+ root.addEventListener('wheel',e=>{if(radial){e.preventDefault();page(Math.sign(e.deltaY))}else schedule()},{passive:false,signal});
+ root.addEventListener('pointerenter',()=>{hover=true;schedule()},{signal});
+ root.addEventListener('pointerleave',()=>{hover=false;schedule()},{signal});
+ root.addEventListener('pointerdown',()=>{clearTimeout(timeout)},{signal});
+ root.addEventListener('pointerup',schedule,{signal});
+ root.addEventListener('focusin',()=>clearTimeout(timeout),{signal});
+ root.addEventListener('focusout',schedule,{signal});
+ host.addEventListener('tool-tab',e=>open(e.detail),{signal});
+ window.addEventListener('keydown',e=>{if(view&&e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();back()}},{capture:true,signal});
  async function landed(payload){
  if(current()==='shelf')await refresh();
  if(!payload?.id||payload.origin==='download'||!get()?.shelf_enabled||radial&&get().bar_enabled||!radial&&get().bar_enabled===false)return;
@@ -137,11 +139,22 @@
  waiting=setTimeout(show,payload.origin==='dropped'?60:400)
  }
  if(native?.event){
- native.event.listen('shelf:changed',e=>landed(e.payload));
- native.event.listen('clipboard:changed',()=>{if(view==='clipboard')void refresh()});
+ Promise.all([
+ native.event.listen('shelf:changed',e=>landed(e.payload)),
+ native.event.listen('clipboard:changed',()=>{if(view==='clipboard')void refresh()}),
  native.event.listen('shelf:error',e=>flash(e.payload))
+ ]).then(fns=>{
+ if(dead){for(const fn of fns){if(typeof fn==='function')fn()}}
+ else unlisteners=fns
+ });
  }
- return {open,close,back,refresh,get active(){return !!view},get hold(){return peek||busy||confirm||view==='merge'},hover(on){hover=on;schedule()}}
+ function destroy(){
+ if(dead)return;dead=true;
+ ac.abort();close();clearTimeout(flashTimer);
+ for(const fn of unlisteners.splice(0)){if(typeof fn==='function')fn()}
+ root.remove();
+ }
+ return {open,close,back,refresh,destroy,get active(){return !!view},get hold(){return peek||busy||confirm||view==='merge'},hover(on){hover=on;schedule()}}
  }
  window.DesktopTools={mount}
 })();

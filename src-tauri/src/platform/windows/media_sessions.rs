@@ -215,10 +215,16 @@ struct Engine {
     smart: Option<(usize, String)>,
     guard: EndGuard,
     timer: usize,
+    pending_shuffle: Option<(usize, bool, std::time::Instant)>,
+    shuffle_timer: usize,
+    pending_repeat: Option<(usize, String, Repeat, std::time::Instant)>,
+    repeat_timer: usize,
 }
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.cancel_timer()
+        self.cancel_timer();
+        self.cancel_shuffle_timer();
+        self.cancel_repeat_timer();
     }
 }
 fn key(s: &Session) -> usize {
@@ -273,6 +279,15 @@ fn read(session: &Session, t: &mut Track, metadata: bool, art: bool) {
             Ok(Mode::Track) => Repeat::One,
             _ => Repeat::Off,
         };
+        if let Ok(c) = p.Controls() {
+            t.can_shuffle = c.IsShuffleEnabled().unwrap_or(false);
+            t.can_repeat = c.IsRepeatEnabled().unwrap_or(false);
+            t.can_seek = c.IsPlaybackPositionEnabled().unwrap_or(false);
+        } else {
+            t.can_shuffle = false;
+            t.can_repeat = false;
+            t.can_seek = false;
+        }
     }
     if let Ok(p) = session.GetTimelineProperties() {
         t.duration_ms = (p.EndTime().unwrap_or_default().Duration / 10000).max(0);
@@ -329,6 +344,10 @@ impl Engine {
             smart: None,
             guard: EndGuard::default(),
             timer: 0,
+            pending_shuffle: None,
+            shuffle_timer: 0,
+            pending_repeat: None,
+            repeat_timer: 0,
         }
     }
     fn cancel_timer(&mut self) {
@@ -337,6 +356,22 @@ impl Engine {
                 KillTimer(std::ptr::null_mut(), self.timer);
             }
             self.timer = 0
+        }
+    }
+    fn cancel_shuffle_timer(&mut self) {
+        if self.shuffle_timer != 0 {
+            unsafe {
+                KillTimer(std::ptr::null_mut(), self.shuffle_timer);
+            }
+            self.shuffle_timer = 0
+        }
+    }
+    fn cancel_repeat_timer(&mut self) {
+        if self.repeat_timer != 0 {
+            unsafe {
+                KillTimer(std::ptr::null_mut(), self.repeat_timer);
+            }
+            self.repeat_timer = 0
         }
     }
     fn publish(&mut self, app: &AppHandle, s: &Settings, event: usize) {
@@ -358,6 +393,10 @@ impl Engine {
             if let Some((id, _)) = &self.smart {
                 if let Some(t) = tracks.iter_mut().find(|r| r.id == *id) {
                     t.repeat = Repeat::One
+                }
+            } else if let Some((id, _, wanted, _)) = &self.pending_repeat {
+                if let Some(t) = tracks.iter_mut().find(|r| r.id == *id) {
+                    t.repeat = *wanted
                 }
             }
             let _ = app.emit(
@@ -456,6 +495,37 @@ impl Engine {
         if !s.media_smart_loop_fallback {
             self.smart = None
         }
+        if let Some((id, title, wanted, at)) = self.pending_repeat.clone() {
+            match tracks.iter_mut().find(|r| r.id == id) {
+                None => {
+                    self.pending_repeat = None;
+                    self.cancel_repeat_timer();
+                }
+                Some(t) if t.repeat == wanted => {
+                    self.pending_repeat = None;
+                    self.cancel_repeat_timer();
+                }
+                Some(t) if at.elapsed() >= std::time::Duration::from_millis(600) => {
+                    self.pending_repeat = None;
+                    self.cancel_repeat_timer();
+                    if s.media_smart_loop_fallback
+                        && t.duration_ms > 0
+                        && matches!(wanted, Repeat::All | Repeat::One)
+                    {
+                        self.guard = EndGuard::default();
+                        self.smart = Some((id, title));
+                        t.repeat = Repeat::One;
+                        let _ = app.emit("media:error", "Smart loop active");
+                    } else {
+                        let source = t.source.clone();
+                        let _ = app.emit("media:error", format!("{source} didn't apply repeat"));
+                    }
+                }
+                Some(t) => {
+                    t.repeat = wanted;
+                }
+            }
+        }
         if let Some((id, title)) = &self.smart {
             if let Some(t) = tracks.iter_mut().find(|t| t.id == *id && t.title == *title) {
                 t.repeat = Repeat::One;
@@ -490,12 +560,12 @@ impl Engine {
                             );
                         }
                     }
-                } else if t.playing && t.duration_ms - (t.duration_ms / 8).clamp(1, 2500) > pos {
+                } else if t.playing && t.duration_ms - end_edge(t.duration_ms) > pos {
                     self.timer = unsafe {
                         SetTimer(
                             std::ptr::null_mut(),
                             0,
-                            (((t.duration_ms - pos - (t.duration_ms / 8).clamp(1, 2500)).max(0)
+                            (((t.duration_ms - pos - end_edge(t.duration_ms)).max(0)
                                 as f64
                                 / t.playback_rate.max(0.1)) as u32)
                                 .max(50),
@@ -505,6 +575,25 @@ impl Engine {
                 }
             } else {
                 self.smart = None
+            }
+        }
+        if let Some((id, wanted, at)) = self.pending_shuffle {
+            match tracks.iter().find(|r| r.id == id) {
+                None => {
+                    self.pending_shuffle = None;
+                    self.cancel_shuffle_timer();
+                }
+                Some(t) if matches!(t.shuffle, Shuffle::On) == wanted => {
+                    self.pending_shuffle = None;
+                    self.cancel_shuffle_timer();
+                }
+                Some(t) if at.elapsed() >= std::time::Duration::from_millis(700) => {
+                    let source = t.source.clone();
+                    self.pending_shuffle = None;
+                    self.cancel_shuffle_timer();
+                    let _ = app.emit("media:error", format!("{source} didn't apply shuffle"));
+                }
+                _ => {}
             }
         }
         let _ = app.emit(
@@ -530,13 +619,12 @@ impl Engine {
                     .map_err(|e| e.to_string())
             }
             Switch(_) | Up | Down | Mute | Volume(_) => {
-                let audio = self.audio.as_ref().ok_or("Audio unavailable")?;
+                if self.audio.is_none() {
+                    self.audio = Devices::new(self.id).ok();
+                }
+                let audio = self.audio.as_mut().ok_or("Audio unavailable")?;
                 if let Volume(n) = a {
-                    let delta = i32::from(n.min(100)) - audio.volume(None)?.level as i32;
-                    if delta != 0 {
-                        audio.volume(Some(delta))?;
-                    }
-                    return Ok(());
+                    return audio.set_volume(n).map(|_| ());
                 }
                 if let Switch(id) = a {
                     if !s.media_output_switcher_enabled {
@@ -561,6 +649,7 @@ impl Engine {
             .sessions
             .iter()
             .find(|(_, t)| Some(t.id) == self.selected)
+            .map(|(s, t)| (s.clone(), t.clone()))
             .ok_or("No active media session")?;
         let ok = |r: Win<bool>| r.unwrap_or(false);
         let success = match a {
@@ -597,46 +686,69 @@ impl Engine {
                 .TryChangePlaybackPositionAsync(ms.clamp(0, t.duration_ms) * 10000)
                 .and_then(|r| r.join())),
             Shuffle => {
+                if !t.can_shuffle {
+                    return Err(format!("Unsupported by {}", t.source));
+                }
                 let active: bool = next_shuffle(t.shuffle);
-                shuffle_result(ok(session
+                let accepted = ok(session
                     .TryChangeShuffleActiveAsync(active)
-                    .and_then(|r| r.join())))?
+                    .and_then(|r| r.join()));
+                let _ = shuffle_result(accepted)?;
+                let id = t.id;
+                self.pending_shuffle = Some((id, active, std::time::Instant::now()));
+                self.cancel_shuffle_timer();
+                self.shuffle_timer = unsafe { SetTimer(std::ptr::null_mut(), 0, 750, None) };
+                true
             }
             Loop => {
+                self.pending_repeat = None;
+                self.cancel_repeat_timer();
                 let was_smart = self.smart.as_ref().is_some_and(|(id, _)| *id == t.id);
-                let requested = if was_smart {
-                    Repeat::Off
-                } else {
-                    next_repeat(t.repeat)
-                };
-                let mode = match requested {
-                    Repeat::Off => Mode::None,
-                    Repeat::All => Mode::List,
-                    Repeat::One => Mode::Track,
-                };
-                let accepted = ok(session
-                    .TryChangeAutoRepeatModeAsync(mode)
-                    .and_then(|r| r.join()));
-                let native = session
-                    .GetPlaybackInfo()
-                    .and_then(|p| p.AutoRepeatMode())
-                    .and_then(|r| r.Value())
-                    .ok();
-                // A successful transport request can precede PlaybackInfoChanged.
-                let acknowledged = accepted && (requested != Repeat::All || native == Some(mode));
                 if was_smart {
                     self.smart = None;
                     self.guard = EndGuard::default();
+                    let _ = session
+                        .TryChangeAutoRepeatModeAsync(Mode::None)
+                        .and_then(|r| r.join());
+                    true
+                } else if !t.can_repeat {
+                    if s.media_smart_loop_fallback && t.duration_ms > 0 {
+                        self.guard = EndGuard::default();
+                        self.smart = Some((t.id, t.title.clone()));
+                        self.announce = true;
+                        true
+                    } else {
+                        return Err("Player doesn't support repeat".into());
+                    }
+                } else {
+                    let requested = next_repeat(t.repeat);
+                    let mode = match requested {
+                        Repeat::Off => Mode::None,
+                        Repeat::All => Mode::List,
+                        Repeat::One => Mode::Track,
+                    };
+                    let accepted = ok(session
+                        .TryChangeAutoRepeatModeAsync(mode)
+                        .and_then(|r| r.join()));
+                    let fallback = loop_result(
+                        requested,
+                        accepted,
+                        s.media_smart_loop_fallback && t.duration_ms > 0,
+                    )?;
+                    self.guard = EndGuard::default();
+                    if fallback {
+                        self.smart = Some((t.id, t.title.clone()));
+                        self.announce = true;
+                    } else if matches!(requested, Repeat::All | Repeat::One) {
+                        let id = t.id;
+                        let title = t.title.clone();
+                        self.pending_repeat =
+                            Some((id, title, requested, std::time::Instant::now()));
+                        self.repeat_timer =
+                            unsafe { SetTimer(std::ptr::null_mut(), 0, 650, None) };
+                    }
+                    true
                 }
-                let fallback = loop_result(
-                    requested,
-                    acknowledged || was_smart && t.repeat == Repeat::Off,
-                    s.media_smart_loop_fallback && t.duration_ms > 0,
-                )?;
-                self.guard = EndGuard::default();
-                self.smart = fallback.then(|| (t.id, t.title.clone()));
-                self.announce = fallback && native != Some(Mode::Track);
-                true
             }
             _ => false,
         };

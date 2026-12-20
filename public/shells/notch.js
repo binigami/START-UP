@@ -9,6 +9,7 @@
   let api=null,open=false,over=false,maximized=false,fold=null,dwell=null,clock=null;
   let visitedLaunch=false,suppressUntilLeave=false,wasPinned=false,focusedByInput=false,focusRequest=Promise.resolve();
   const opener=document.getElementById('bar-opener'),menuHost=document.getElementById('bar-menu');
+  const ac=new AbortController(),signal=ac.signal;
   const menu=window.StartupBarMenu.mount(menuHost,{
     onTool:k=>tools.open(k),onMedia:()=>{tools.close();hud.open()},
     clockElement:island.querySelector('.bar-time-block'),remember:true,
@@ -21,7 +22,7 @@
     if(hud.active){hud.close();dismiss('escape');return}
     tools.close();if(!open)await expand('keyboard',true);
     if(open)hud.open();
-  });
+  },{signal});
   const clickAllowed=s=>s.bar_open_trigger!=='hover'&&s.collapsed_click_through==='interactive';
   const hoverAllowed=s=>s.bar_open_trigger!=='click'&&s.collapsed_click_through!=='passthrough_locked';
   const speed=()=>({instant:0,fast:.70,slow:1.45})[api.settings.bar_anim_speed]??1;
@@ -62,7 +63,7 @@
     const s=api.settings;
     film.update({path:s.live_video_path??null,enabled:s.glass_theme==='live_video',expanded:open||!!conversion?.active,active:api.shown&&!document.hidden,quiet:api.quiet});
     pet.update({type:s.pet_type,behavior:s.pet_behavior,quiet:document.documentElement.dataset.s8Quiet==='true',travel:true,
-      active:api.shown&&!document.hidden&&!open&&!conversion?.active&&s.resting_content==='pet'&&!strip()});
+      active:api.shown&&!document.hidden&&!open&&!conversion?.active&&s.resting_content==='pet'&&!strip()&&!opener.hasAttribute('data-track')});
   }
   function strip(){return island.dataset.strip==='true'||island.dataset.slim==='true'}
   function triggerHover(inside){island.dataset.triggerHover=String(inside&&!open&&strip())}
@@ -170,8 +171,12 @@
     if(!open)releaseAfterFold();
     api.geometry(effectDuration()+60);playback();updateClock();if(!open)restoreRequested();else if(!over)scheduleFold();
   });
-  document.addEventListener('visibilitychange',()=>{playback();updateClock()});
-  addEventListener('pagehide',()=>{stopFold();stopDwell();clearFoldEnd();if(conversion?.active)void conversion.close(true);clearTimeout(clock);hud.destroy();menu.destroy();film.destroy();pet.destroy()},{once:true});
+  const trackObserver=new MutationObserver(()=>playback());
+  trackObserver.observe(opener,{attributes:true,attributeFilter:['data-track']});
+  const resizeObserver=new ResizeObserver(()=>api.geometry());
+  resizeObserver.observe(island);
+  document.addEventListener('visibilitychange',()=>{playback();updateClock()},{signal});
+  addEventListener('pagehide',()=>{ac.abort();trackObserver.disconnect();resizeObserver.disconnect();stopFold();stopDwell();clearFoldEnd();conversion?.destroy();clearTimeout(clock);tools.destroy();hud.destroy();menu.destroy();film.destroy();pet.destroy()},{once:true});
   if(!api.native){
     // Demo only. Never add a transparent DOM catcher to the desktop overlay.
     let lastOver=false;
@@ -182,8 +187,8 @@
       triggerHover(edge);
       const hit=visible||edge;
       if(hit!==lastOver){lastOver=hit;hover(hit,api)}
-    });
-    document.addEventListener('pointerleave',()=>{lastOver=false;triggerHover(false);hover(false,api)});
+    },{signal});
+    document.addEventListener('pointerleave',()=>{lastOver=false;triggerHover(false);hover(false,api)},{signal});
   }
   // Capture belongs to the compact opener / draggable bar, never a menu button.
   // Keyboard operations may request foreground input; a hover or launch never does.
@@ -191,16 +196,16 @@
     if(on)stopDwell();stopFold();if(!on&&!over)scheduleFold()},()=>{if(!open)expand('click',true)});
   opener.addEventListener('keydown',e=>{
     if(!open&&['Enter',' '].includes(e.key)){e.preventDefault();expand('keyboard',true);}
-  });
-  opener.addEventListener('click',e=>{if(!open&&e.detail===0)expand('click',true)});
-  menuHost.addEventListener('pointerdown',e=>{if(open&&e.button===0)void requestExplicitFocus()});
+  },{signal});
+  opener.addEventListener('click',e=>{if(!open&&e.detail===0)expand('click',true)},{signal});
+  menuHost.addEventListener('pointerdown',e=>{if(open&&e.button===0)void requestExplicitFocus()},{signal});
   document.addEventListener('keydown',e=>{
     if(!e.defaultPrevented&&conversion?.active&&e.key==='Escape'){e.preventDefault();void conversion.close();return;}
     if(!e.defaultPrevented&&open&&!api.menuOpen&&e.key==='Escape'){e.preventDefault();dismiss('escape');}
-  });
+  },{signal});
   if(!api.native)document.addEventListener('pointerdown',e=>{
     if(open&&!island.contains(e.target)&&!api.menuOpen)dismiss('outside');
-  });
+  },{signal});
   function menuItems(ctx){
     const s=ctx.settings;
     return [
@@ -214,6 +219,5 @@
     contextWide=true;await api.menuState(true,true,true);
     if(ticket!==contextSeq||!api.shown||conversion?.active){if(contextWide){contextWide=false;void api.menuState(false,false,true);}return;}
     const b=island.getBoundingClientRect();api.openMenu({clientX:b.left+b.width/2+delta,clientY:b.top+dy},menuItems(api));
-  });
-  new ResizeObserver(()=>api.geometry()).observe(island);
+  },{signal});
 })();

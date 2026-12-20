@@ -60,10 +60,10 @@
 @container (height < 110px){.mh-head button,.mh select{padding:1px 5px}.mh-copy span{font-size:10px}.mh-controls svg{height:14px}}
 @media(prefers-reduced-motion:no-preference){.mh[data-quiet=false] .mh-head,.mh[data-quiet=false] .mh-face{animation:mh-in .15s ease-out}}
 @keyframes mh-in{from{opacity:.75;transform:translateY(2px)}}
-@property --bloom{syntax:"<color>";inherits:false;initial-value:#9d5549}
+@property --mh-bloom{syntax:"<color>";inherits:false;initial-value:#9d5549}
 @property --echo{syntax:"<color>";inherits:false;initial-value:#415573}
-.mh-panel{--ink:#ff7067;grid-template-rows:21% 43% 15% 21%;padding:6px 4%;overflow:hidden;background:linear-gradient(112deg,#191b20be,#101218e8);box-shadow:inset 0 0 0 1px #ffffff1f;transition:--bloom .6s cubic-bezier(.22,1,.36,1),--echo .6s cubic-bezier(.22,1,.36,1)}
-.mh-panel[data-finish=adaptive]{background:radial-gradient(ellipse 72% 125% at 0 38%,color-mix(in srgb,var(--bloom) 54%,transparent),transparent),radial-gradient(ellipse 75% 120% at 100% 70%,color-mix(in srgb,var(--echo) 55%,transparent),transparent),#0c0d12ef}
+.mh-panel{--ink:var(--s8-accent,#ff7067);grid-template-rows:21% 43% 15% 21%;padding:6px 4%;overflow:hidden;background:linear-gradient(112deg,#191b20be,#101218e8);box-shadow:inset 0 0 0 1px #ffffff1f;transition:--mh-bloom .6s cubic-bezier(.22,1,.36,1),--echo .6s cubic-bezier(.22,1,.36,1)}
+.mh-panel[data-finish=adaptive]{background:radial-gradient(ellipse 72% 125% at 0 38%,color-mix(in srgb,var(--mh-bloom) 54%,transparent),transparent),radial-gradient(ellipse 75% 120% at 100% 70%,color-mix(in srgb,var(--echo) 55%,transparent),transparent),#0c0d12ef}
 .mh-panel[data-finish=liquid]{background:radial-gradient(ellipse at 80% 110%,#303740,transparent 55%),linear-gradient(145deg,#252832,#080a0f 46%)}
 .mh-panel[data-finish=liquid]::before{content:"";position:absolute;inset:-50%;z-index:-1;pointer-events:none;background:radial-gradient(ellipse 55% 26% at 50% 28%,transparent 95%,#e7eeff20 99%,transparent),radial-gradient(ellipse 56% 28% at 48% 30%,transparent 89%,#becfed10 99%,transparent);transform:rotate(-12deg)}
 .mh-panel[data-finish=frosted]{background:linear-gradient(122deg,#4146509c,#1b1f29af);backdrop-filter:blur(18px) saturate(1.22)}
@@ -96,7 +96,7 @@
 .mh-panel .mh-controls button{height:95%;max-height:25px}
 .mh-panel button svg{max-height:79%;max-width:79%}
 .mh-controls .mh-mute{margin-left:auto}
-.mh-controls .mh-shuffle{margin-left:auto}
+.mh-controls .mh-loop{margin-left:auto}
 .mh-controls .mh-volume{--level:50%;appearance:none;cursor:pointer;margin:0;border:none;padding:0;height:4px;border-radius:8px;width:25%;background:linear-gradient(90deg,#fff var(--level),#ffffff38 var(--level));transition:width .32s}
 .mh-volume::-webkit-slider-thumb{appearance:none;width:9px;height:9px;border-radius:50%;background:white}
 .mh-controls:has(.mh-volume:hover,.mh-volume:focus) .mh-volume{width:29%}
@@ -110,7 +110,8 @@
 .mh-panel .mh-pop{position:absolute;z-index:4;inset:15% auto 7% 3%;width:min(75%,235px);overflow:auto;scrollbar-width:thin;background:#161820f5;box-shadow:0 6px 24px #0006;padding:5px;border-radius:14px}
 .mh-pop[data-right=true]{right:3%;left:auto;width:120px}
 .mh-panel .mh-pop button{width:100%;display:block;height:30px;text-align:left;text-transform:capitalize;text-overflow:ellipsis}
-.mh-panel .mh-error,.mh-wheel .mh-error{top:auto;bottom:5px;background:#181a20f7;font-size:11px}
+.mh-panel .mh-error{top:6px;bottom:auto;left:50%;transform:translateX(-50%);width:auto;max-width:82%;padding:4px 10px;background:#181a20f7;border:1px solid #ffffff22;box-shadow:0 4px 14px #0008;font-size:11px}
+.mh-wheel .mh-error{top:auto;bottom:8px;left:50%;transform:translateX(-50%);width:auto;max-width:74%;padding:4px 9px;background:#181a20f7;border:1px solid #ffffff22;font-size:10px}
 .mh-wheel .mh-hub .mh-back{position:absolute;inset:0;height:100%;width:100%;border-radius:50%;opacity:0;background:#0e1015da;font-size:5cqi;transition:opacity .2s}
 .mh-hub .mh-back:hover,.mh-hub .mh-back:focus-visible{opacity:1}
 .mh-wheel .mh-hub:hover>:not(.mh-back){opacity:.3}
@@ -123,7 +124,7 @@
 .mh-mini .mh-copy span{font-size:clamp(8px,32cqh,11px)}
 .mh-mini svg{width:65%;height:65%}
 .mh-eq{display:flex;gap:2px;height:60%;align-items:center}
-.mh-eq i{transition:transform .24s;display:block;width:2px;height:100%;background:#ff7067;border-radius:4px;transform:scaleY(.35)}
+.mh-eq i{transition:transform .24s;display:block;width:2px;height:100%;background:var(--s8-accent,#ff7067);border-radius:4px;transform:scaleY(.35)}
 .mh-eq i:nth-child(2n){animation-delay:-.31s!important}
 .mh-eq i:nth-child(3){animation-delay:-.6s!important}
 .mh-eq i:nth-child(4){animation-delay:-.15s!important}
@@ -135,5 +136,6 @@ html:not([data-quiet=true]) .mh-panel[data-quiet=false][data-playing=true][data-
 @keyframes mh-drift{to{transform:translateX(9%) rotate(-6deg)}}
 @keyframes mh-beat{0%{transform:scaleY(.2)}60%{transform:scaleY(1)}100%{transform:scaleY(.5)}}
 .mh[data-quiet=true],.mh[data-quiet=true] *{transition:none!important;animation:none!important}
+[data-shown="false"] .mh-mini i,[data-shown="false"] .mh-panel::before{animation-play-state:paused!important}
 @media(prefers-reduced-motion:reduce){.mh,.mh *{transition:none!important;animation:none!important}}
 @container (height < 112px){.mh-panel button svg{max-height:76%}.mh-cover .mh-source{height:54%}.mh-copy{gap:0}}

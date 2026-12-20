@@ -38,23 +38,29 @@ def run(page, url, kind, screenshots):
     }""")
     assert fade == 500, fade
     q.evaluate("b=>b.click()")
-    expect(hud).to_be_visible()
-    expect(hud).to_contain_text("CPU 12%")
-    expect(hud).to_contain_text("GPU —")
-    expect(hud).to_contain_text("↓1.2M ↑43K")
-    if screenshots:
-        if not is_bar:
-            expect(page.locator("#dock-wheel")).to_have_attribute("data-phase","open")
-        else:
+    if is_bar:
+        expect(hud).to_be_visible()
+        expect(hud).to_contain_text("CPU 12%")
+        expect(hud).to_contain_text("GPU —")
+        expect(hud).to_contain_text("↓1.2M ↑43K")
+        if screenshots:
             page.wait_for_timeout(300)
-        page.screenshot(path=str(screenshots / (kind + "-hud.png")))
-    page.keyboard.press("Escape")
-    expect(hud).to_be_hidden()
-    page.wait_for_timeout(80)
-    count = page.evaluate("qa.calls.filter(x=>x==='performance_snapshot').length")
-    page.wait_for_timeout(1150)
-    assert page.evaluate("qa.calls.filter(x=>x==='performance_snapshot').length") == count
-    assert page.evaluate("qa.calls.includes('performance_pause')")
+            page.screenshot(path=str(screenshots / (kind + "-hud.png")))
+        page.keyboard.press("Escape")
+        expect(hud).to_be_hidden()
+        page.wait_for_timeout(80)
+        count = page.evaluate("qa.calls.filter(x=>x==='performance_snapshot').length")
+        page.wait_for_timeout(1150)
+        assert page.evaluate("qa.calls.filter(x=>x==='performance_snapshot').length") == count
+        assert page.evaluate("qa.calls.includes('performance_pause')")
+    else:
+        expect(page.locator("#dock-wheel")).to_have_attribute("data-phase","open")
+        expect(hud).to_have_count(0)
+        assert page.evaluate("qa.calls.filter(x=>x==='performance_snapshot').length") == 0
+        if screenshots:
+            page.screenshot(path=str(screenshots / (kind + "-hud.png")))
+        page.keyboard.press("Escape")
+        expect(page.locator("#dock-wheel")).to_have_attribute("data-phase","closed")
     page.evaluate("qa.publish({performance_tier:'legacy',bar_shell_preset:'prm',dock_shell_preset:'clr'})")
     expect(page.locator("html")).to_have_attribute("data-tier","legacy")
     expect(page.locator("html")).to_have_attribute("data-quiet","true")

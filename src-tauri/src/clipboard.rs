@@ -3,7 +3,7 @@ use crate::shelf::{config, error};
 use image::{DynamicImage, ImageFormat};
 use serde::Serialize;
 use std::{io::Write, path::PathBuf, sync::Mutex};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 pub fn hash(bytes: &[u8]) -> String {
     use base64::Engine;
     use sha2::{Digest, Sha256};
@@ -127,10 +127,7 @@ fn entry(value: Capture, cfg: &crate::settings::Settings) -> Option<Entry> {
             if data.get_ref().len() > 16 << 20 {
                 return None;
             }
-            let mut dir = std::env::temp_dir();
-            if dir.to_string_lossy().to_ascii_lowercase().starts_with("c:") {
-                dir = PathBuf::from(r"D:\Caches\tmp")
-            }
+            let dir = std::env::temp_dir();
             std::fs::create_dir_all(&dir).ok()?;
             let mut file = tempfile::Builder::new()
                 .prefix("clipboard-")
@@ -183,9 +180,7 @@ fn add(rows: &mut Vec<Entry>, mut e: Entry, cfg: &crate::settings::Settings) {
 }
 pub fn clear_session(app: &AppHandle) {
     if let Some(v) = app.try_state::<Vault>() {
-        if let Ok(mut rows) = v.0.lock() {
-            rows.clear()
-        }
+        v.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 }
 pub fn capture(app: &AppHandle, c: Capture) {
@@ -194,9 +189,10 @@ pub fn capture(app: &AppHandle, c: Capture) {
         return;
     }
     if let Some(e) = entry(c, &cfg) {
-        if let Ok(mut rows) = app.state::<Vault>().0.lock() {
-            add(&mut rows, e, &cfg)
-        }
+        let vault = app.state::<Vault>();
+        let mut rows = vault.0.lock().unwrap_or_else(|e| e.into_inner());
+        add(&mut rows, e, &cfg);
+        drop(rows);
         let _ = app.emit("clipboard:changed", ());
     }
 }
@@ -204,9 +200,10 @@ pub fn file_action(action: &str, files: &[PathBuf]) -> Result<(), String> {
     #[cfg(windows)]
     {
         use crate::platform::windows::{dialog, transfer};
+        let first = files.first().ok_or("No file available")?;
         match action {
-            "reveal" => dialog::reveal(&files[0]),
-            "drag" => transfer::drag(&files[0]).map_err(error),
+            "reveal" => dialog::reveal(first),
+            "drag" => transfer::drag(first),
             _ => transfer::copy(&Content::Files(files.to_vec())),
         }
     }
@@ -219,16 +216,20 @@ pub fn file_action(action: &str, files: &[PathBuf]) -> Result<(), String> {
 #[tauri::command]
 pub async fn clipboard_action(
     app: AppHandle,
+    window: WebviewWindow,
     action: String,
     id: String,
 ) -> Result<serde_json::Value, String> {
+    if !matches!(window.label(), "notch" | "dock" | "settings") {
+        return Err("local shell or settings window required".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let cfg = config(&app);
         if !cfg.clipboard_enabled {
             return Err("Clipboard capture is off".into());
         }
         let vault = app.state::<Vault>();
-        let mut rows = vault.0.lock().map_err(error)?;
+        let mut rows = vault.0.lock().unwrap_or_else(|e| e.into_inner());
         trim(&mut rows, cfg.clipboard_max_items.into());
         match action.as_str() {
             "list" => return serde_json::to_value(&*rows).map_err(error),

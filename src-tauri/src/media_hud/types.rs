@@ -15,6 +15,9 @@ pub struct Track {
     pub playback_rate: f64,
     pub repeat: Repeat,
     pub shuffle: Shuffle,
+    pub can_shuffle: bool,
+    pub can_repeat: bool,
+    pub can_seek: bool,
 }
 #[derive(Default, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -64,5 +67,6 @@ pub enum Action {
 pub trait Audio {
     fn outputs(&self) -> Result<Vec<Output>, String>;
     fn switch(&self, id: &str, all: bool) -> Result<(), String>;
-    fn volume(&self, change: Option<i32>) -> Result<Volume, String>;
+    fn volume(&mut self, change: Option<i32>) -> Result<Volume, String>;
+    fn set_volume(&mut self, level: u8) -> Result<Volume, String>;
 }
