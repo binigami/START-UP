@@ -177,3 +177,81 @@ All 18 Linux-host tests pass on this Windows build as well.
 - Live-video tint shared between bar and dock via BroadcastChannel
 - Reduced-motion and Battery saver interactions with video state
 - Omnitrrix / Pokéball skin hover and click on the desktop dock
+
+---
+
+## 2026-12-19 — Step 8.2 (Startup Reliability, Per-Field Recovery & Explicit Menus)
+- Fixed disappearing-shell startup bug (`shell_ready` / `shell:outside` listener retry).
+- Added lenient per-field serde recovery with corrupt-file backup so older/partial configs never wipe user settings.
+- Protected active Live Video cache from the 24h cleanup sweep.
+- Standardized explicit `Show/Hide Notch (Island)` and `Show/Hide Floating Dock` labels (removed cross-shell "Switch to..." wording).
+
+## 2026-12-19 — Step 9 (Five-Tab Settings Gallery, Bar Menu & Dock Radial Wheel)
+- Built the five-tab React Settings gallery, expanded Bar Menu, and GTA-5-inspired Radial Wheel on the Floating Dock with Omnitrix green wheel ring (`bar-menu.*`, `wheel-menu.*`, `shell-icons.svg`, `settings_menu.rs`).
+- Verification: 29 Rust tests, 5 Node wheel-geometry tests, and 30 Chromium scenarios passed.
+
+## 2026-12-19 — Step 10 (Offline Drag-to-Convert, History & Wheel Motion)
+- Added offline drag-to-convert on both Notch/Island and Floating Dock, plus Conversion Settings & History (`src-tauri/src/conversion/`, `src-tauri/src/converter/`, `src-tauri/src/settings_conv.rs`, `ConversionFeatures.tsx`, `ConversionPreview.tsx`, `public/conversion-shell.{js,css}`, `src/services/conversion.ts`).
+- Calmed borders, refined micro-interactions, and added a two-phase Radial Wheel open/close animation with smooth edge clamping.
+- Fixed multi-page PDF→TXT page ordering bug (`src-tauri/src/converter/optional.rs`).
+- Verification: 51 Rust tests passed, Clippy clean (Linux & Windows x64), locked Windows build linked.
+
+## 2026-12-19 — Step 10.1 (Windows Platform Isolation, Image Pairs & Engine Paths)
+- Isolated Windows-only OS calls under `src-tauri/src/platform/windows/` (ready for future macOS port).
+- Fixed RGB JPEG → ICO (`PngNotRgba`) so all 42 directed image pairs pass.
+- Added `zip 4.6.1` (MIT, deflate-only) for packaging/archive tasks; zero bundled engine binaries.
+- Fixed orb center locking on resize, basic-surface fades, HUD overlap against Bar/Dock wedges, exiting Settings panes, and managed vs. external FFmpeg path canonicalization.
+- LibreOffice uses detect/locate, winget (`TheDocumentFoundation.LibreOffice`), or official download fallback (no unverified MSI extractor). Live Stats GPU % displays unavailable rather than guessing.
+- Verification: 85/85 Rust tests, 5/5 Node wheel-math tests, 80/80 Chromium scenario groups (`960x650` & `820x540`), strict Clippy clean.
+
+## 2026-12-19 — Step 11 (Non-Destructive Compression, Auto Animations & `\\?\` Paths)
+- Added non-destructive compression editor on Notch & Dock using `lopdf 0.48.0` (MIT, zero Ghostscript/pngquant) with Safe-Window target-size slider, inline progress, and separate hit area.
+- Restored **Modern** animations in **Auto** mode (separating ambient effects from core interactions) and fixed stale manual-Legacy state after Reset; added overlapping slide-then-bloom on Floating Dock across all 4 motion presets & 7 skins.
+- Normalized Windows `\\?\` verbatim prefixes for display, history rows, Explorer reveal, and subprocess args while keeping strict canonical scope checks.
+- Fixed stale compression estimates reopening cancelled panels and resumed engine-install jobs hijacking open editors.
+- Verification: 106/106 Rust tests, 5/5 Node tests, 100/100 Chromium scenarios, strict Clippy clean.
+
+## 2026-12-19 — Step 12 (Preview Parity, Fast Compression & Motion Polish)
+- Added S / 01 & S / 02 preview parity and fast compression refinements (`step12-inline.py`, `step12-motion.py`).
+- Verification: 117 Rust tests and 138 Chromium scenario groups passed before Step 13.
+
+## 2026-12-20 — Step 13 (Native Media HUD Foundations)
+- Added native Windows GSMTC media integration (`media.rs`), media ring geometry (`step13-media-ring.mjs`), and Settings › Features › Media (`MediaFeatures.tsx`).
+- Scoped `img-src 'self' data:` in production CSP for offline album-art thumbnails while keeping `script-src 'self'` strictly locked.
+- Video compression, FFmpeg setup, and DOCX/PPTX compression were kept parked during Step 13.
+- Verification: `step13-media-ui.py` 6/6 passed.
+
+## 2026-12-20 — Step 14 (Media Redesign, File Shelf, Clipboard Vault & Office Compression)
+### What Was Built
+- **Media Loop / Shuffle & Dock Wheel Center:** Fixed typed GSMTC `bool` / `MediaPlaybackAutoRepeatMode` calls, kept Loop and Shuffle clickable even when players report false capability flags, wired `media_smart_loop_fallback`, added honest rejection feedback, removed CPU/RAM telemetry text from the Dock wheel center (found in a separate telemetry overlay), and made center-click navigate **Back** one level with hover affordance.
+- **Notch Media UI Redesign:** Shipped directly in `public/` and `src/features/settings/` (no `demo-ui/` folder). Includes compact resting pill (album art + title/artist + 5 animated bars), borderless expanded glass layout, top monochrome icon strip + Palette toggle, 3 finishes (`media_surface_finish`: `adaptive` | `liquid` | `frosted`), overlapping source-app badge + session switcher, redesigned progress styles (wave default), tabular timestamps, flat volume bar, and inline Windows-style Output panel.
+- **Separate File Shelf (`shelf.rs`, `settings_shelf.rs`, `public/shelf.js`, `ShelfFeatures.tsx`):** Persistent metadata store, native drag-in, OLE `DoDragDrop` (`CF_HDROP`) drag-out (`platform/windows/transfer.rs`), auto-land on convert/compress/merge + short notice + auto-open + `shelf_auto_close_ms` (default 2500 ms, paused on hover), pin-to-front, bookmark, non-destructive delete, clear all, pure-Rust `lopdf`+`image` Merge into PDF picker (Select All/Deselect All + sequential page numbers), `ReadDirectoryChangesW` Downloads watcher (`shelf_watch_downloads` default `true`, ignoring `.crdownload`/`.part`/`.tmp`/`.opdownload`), separate Dock radial sub-wheel.
+- **Separate Clipboard Vault (`clipboard.rs`, `settings_clipboard.rs`, `public/clipboard.js`, `ClipboardFeatures.tsx`):** Separate tab/store/Dock wheel, `AddClipboardFormatListener` / `WM_CLIPBOARDUPDATE` listener, text/link/image/screenshot/file capture, dedup, cap, privacy/exclusion filter.
+- **Pure-Rust DOCX/PPTX (and XLSX) Compression (`src-tauri/src/compression/office.rs`):** Uses existing `zip` + `image` crates. Rewrites only embedded raster `*/media/*` parts, preserves exact entry names & PNG alpha, copies non-media verbatim, verifies CRC/size, and rolls back if not smaller.
+
+### Verification Results
+- `npm run typecheck`: PASS (exit 0)
+- `npm run build`: PASS (469 modules, 3.9s)
+- CSP (`dist/*.html`): PASS (`script-src 'self'`, `img-src 'self' data:` via `tauri.conf.json:46`)
+- Node geometry: `step13-media-ring.mjs` PASS (exit 0), `step9-wheel-math.mjs` PASS (fail 0)
+- Sequential Chromium suites: `step12-motion.py` 10/10, `step12-inline.py` 28/28, `step13-media-ui.py` 6/6, `step101-conversion.py` 6/6, `step11-compression-ui.py` 14/14 (fixed layout-timing flake in `test_cold_and_native_bounds` with double-`requestAnimationFrame` settle; no product code changed), `step14-ui.py` 16/16 (`960x650` & `820x540`).
+- `cargo clippy --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --all-targets -- -D warnings`: PASS (No issues found)
+- `cargo build --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup`: PASS (31.75s) — `startup.exe` 22,749,184 bytes (21.7 MB), timestamp `2026-12-20 13:45:57`
+- Rust lib tests: 137/137 passed (no Rust files edited during final sweep).
+- Guardrails: `SetWindowRgn=0`, `WebGL/WebGPU=0`, external CDNs=0, `WS_EX_TOOLWINDOW` intact, DWM transparency intact, `public/cat_sleeping.json` + `public/vendor/lottie.min.js` untouched, attribution scan 0 hits.
+
+### Deliberate Choices & Pending Live Windows 11 Checks
+- `clipboard_enabled` defaults to `false` (enable in **Settings -> Features -> Clipboard**); `shelf_watch_downloads` defaults to `true`.
+- `clipboard.rs` is intentionally session-scoped (no disk persistence).
+- Live Windows 11 hardware checks still needed: GSMTC Loop/Shuffle/Output, OLE `CF_HDROP` drag-out, `WM_CLIPBOARDUPDATE` listener, `ReadDirectoryChangesW` Downloads feed, `Alt+M`, WebView2 album art, Task Manager RAM/CPU, plus a quick glance at sleeping cat Lottie, Dock skins, Live Video, and Settings.
+
+### Changed / Added Files (Step 14)
+- **Rust new:** `clipboard.rs`, `shelf.rs`, `settings_clipboard.rs`, `settings_shelf.rs`, `compression/office.rs`, `platform/windows/transfer.rs`, `platform/windows/watchers.rs`
+- **Rust modified:** `media.rs`, `settings.rs`, `lib.rs`, `preferences.rs`, `shells.rs`, `platform/{mod,windows/mod,windows/window}.rs`, `features/notch/{behavior,controller,mod,positioning}.rs`, `Cargo.toml`, `Cargo.lock`, `tauri.conf.json`
+- **Frontend new:** `public/{shelf,clipboard,desktop-tools,desktop-tools.css,media-panel,media-panel.css,compression-panel,compression-panel.css,conversion-shell,conversion-shell.css,media-wheel,wheel-menu,wheel-menu.css,bar-menu,bar-menu.css,desktop-effects,desktop-effects.css,shell-motion}.js/css`, `src/services/{shelf,clipboard,media,conversion,studio101}.ts`, Settings components (`ShelfFeatures`, `ClipboardFeatures`, `MediaFeatures`, etc.)
+- **Frontend modified:** `public/{dock,dock-skins,index.html,notch,live-video,island,shell-glass,shell-icons.svg,shell-runtime}.js/css`, `settings.html`, `src/features/settings/**`, `src/services/tauri.ts`
+- **Tests:** `tests/step14-ui.py` (+ step11/step12/step13 regressions)
+
+### Separate Website Repository
+- Hosted at `https://github.com/binigami/notch-site` (local folder `D:\Projects\First Startup Website`, branch `main`).
+- Initial commit `374931d` (69 files, Astro v1 scaffold with local browser preview auth/skin submissions). Run `git clone`, `npm ci`, and see `RUN_STEPS.md` / `package.json`.
