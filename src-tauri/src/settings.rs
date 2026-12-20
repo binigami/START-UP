@@ -75,6 +75,7 @@ bound!(read_dock_hover_scale_pct, 100, 115);
 
 mod clipboard_fields;
 mod conv;
+mod focus_fields;
 mod media_fields;
 mod menu;
 mod shelf_fields;
@@ -100,6 +101,10 @@ bound16!(read_wheel_safe_padding, 0, 32);
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    #[serde(deserialize_with = "focus_fields::focus_enabled")]
+    pub focus_enabled: bool,
+    #[serde(deserialize_with = "focus_fields::focus_chime_enabled")]
+    pub focus_chime_enabled: bool,
     #[serde(deserialize_with = "shelf_fields::shelf_enabled")]
     pub shelf_enabled: bool,
     #[serde(deserialize_with = "shelf_fields::shelf_watch_downloads")]
@@ -322,6 +327,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            focus_enabled: true,
+            focus_chime_enabled: true,
             shelf_enabled: true,
             shelf_watch_downloads: true,
             shelf_downloads_path: "".into(),
@@ -719,6 +726,8 @@ mod tests {
             Settings::default()
         );
         let new_fields:serde_json::Value=serde_json::from_str(r#"{
+          "focus_enabled": true,
+          "focus_chime_enabled": true,
           "bar_menu_layout": "compact_row",
           "bar_open_trigger": "both",
           "bar_pin_open": false,
@@ -735,6 +744,7 @@ mod tests {
             {"id":"placeholder_2","label":"Shelf","icon":"diamond","kind":"shelf","enabled":true},
             {"id":"placeholder_3","label":"Clipboard","icon":"circle","kind":"clipboard","enabled":true},
             {"id":"placeholder_4","label":"Media","icon":"circle","kind":"media","enabled":true},
+            {"id":"focus","label":"Focus","icon":"circle","kind":"focus","enabled":true},
             {"id":"settings","label":"Settings","icon":"settings","kind":"settings","enabled":true}
           ],
           "wheel_shape": "segmented_ring",
@@ -1347,5 +1357,28 @@ mod step11_preferences {
         assert!(s
             .patch(serde_json::json!({"compression_output_dir":"/forged"}))
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod step15_focus_preferences {
+    use super::*;
+
+    #[test]
+    fn focus_settings_defaults_patch_and_lenient_recovery() {
+        let def = Settings::default();
+        assert!(def.focus_enabled);
+        assert!(def.focus_chime_enabled);
+
+        let patched = def
+            .patch(serde_json::json!({"focus_enabled": false, "focus_chime_enabled": false}))
+            .unwrap();
+        assert!(!patched.focus_enabled);
+        assert!(!patched.focus_chime_enabled);
+
+        let bad = serde_json::json!({"focus_enabled": "yes", "focus_chime_enabled": 123});
+        let recovered = decode_disk(bad.as_object().unwrap().clone());
+        assert!(recovered.focus_enabled);
+        assert!(recovered.focus_chime_enabled);
     }
 }

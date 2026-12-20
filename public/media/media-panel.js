@@ -229,6 +229,7 @@
  tab('music','Media',()=>{},'music').setAttribute('aria-current','page');
  if(s.shelf_enabled!==false)tab('shelf','Shelf',()=>navigate('shelf'));
  if(s.clipboard_enabled!==false)tab('clipboard','Clipboard',()=>navigate('clipboard'));
+ if(s.focus_enabled!==false)tab('focus','Focus',()=>navigate('focus'));
  tab('settings','Settings',()=>navigate('settings'));
  const palette=tab('palette','Surface finish',()=>popover(['adaptive','liquid','frosted'].map(value=>[value,async()=>{
  if(preview)root.dispatchEvent(new CustomEvent('media-finish',{bubbles:true,detail:value}));

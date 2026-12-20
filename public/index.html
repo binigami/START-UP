@@ -14,6 +14,8 @@
 <link rel="stylesheet" href="surface/shell-motion.css">
 <link rel="stylesheet" href="media/media-panel.css">
 <link rel="stylesheet" href="tools/desktop-tools.css">
+<link rel="stylesheet" href="tools/focus-panel.css">
+<link rel="stylesheet" href="surface/living-glass.css">
 </head>
 <body>
 
@@ -24,6 +26,7 @@
 
     <!-- Ambient glow behind the content (fills the notch + ears). -->
     <div class="glow"></div>
+    <div class="bar-sheen" aria-hidden="true"></div>
 
     <!-- Sleeping cat uses the original local Lottie; other poses share the Settings sprite renderer. -->
     <div class="ly l-idle" id="bar-opener" role="button" tabindex="0" aria-label="Open bar menu" aria-controls="bar-menu" aria-expanded="false">
@@ -44,7 +47,7 @@
   </div>
 </div>
 
-<script src="media/media-wheel.js"></script><script src="media/media-panel.js"></script><script src="tools/shelf.js"></script><script src="tools/clipboard.js"></script><script src="tools/desktop-tools.js"></script>
+<script src="surface/living-glass.js"></script><script src="media/media-wheel.js"></script><script src="media/media-panel.js"></script><script src="tools/shelf.js"></script><script src="tools/clipboard.js"></script><script src="tools/desktop-tools.js"></script><script src="tools/focus-panel.js"></script>
 <script src="vendor/lottie.min.js"></script>
 <script src="surface/pets.js"></script>
 <script src="surface/live-video.js"></script>

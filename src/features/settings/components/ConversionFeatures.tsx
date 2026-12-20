@@ -25,14 +25,15 @@ function CopyCommand({kind}:{kind:keyof typeof commands}){
     <span aria-live="polite">{copied?"Copied":"Copy winget command"}</span></GlassButton>
     {failure&&<small role="status">{failure}</small>}</div>
 }
-export function FeaturesIndex({open,compression,media,shelf,clipboard}:{shelf:()=>void;clipboard:()=>void;media:()=>void;open:()=>void;compression:()=>void}){
-  return <div className="cv-index"><div className="cv-kicker"><span>FEATURE LIBRARY</span><span>05 AVAILABLE</span></div>
+export function FeaturesIndex({open,compression,media,shelf,clipboard,focus}:{shelf:()=>void;clipboard:()=>void;media:()=>void;open:()=>void;compression:()=>void;focus:()=>void}){
+  return <div className="cv-index"><div className="cv-kicker"><span>FEATURE LIBRARY</span><span>06 AVAILABLE</span></div>
     <div className="cv-intro"><h2>Desktop tools</h2><p>Choose a desktop feature to configure.</p></div>
     <GlassButton className="cv-feature-row active" onClick={open}><Icon name="convert" size={22}/><span><b>Conversion</b><small>Drop a file to change its format locally.</small></span><i>Available</i><Icon name="chevron" size={17}/></GlassButton>
     <GlassButton className="cv-feature-row active" onClick={compression}><Icon name="layers" size={22}/><span><b>Compression</b><small>Make a smaller copy without removing content.</small></span><i>Available</i><Icon name="chevron" size={17}/></GlassButton>
     <GlassButton className="cv-feature-row active" onClick={media}><Icon name="layers" size={22}/><span><b>Media</b><small>Control playback and switch sound output.</small></span><i>Available</i><Icon name="chevron" size={17}/></GlassButton>
     <GlassButton className="cv-feature-row active" onClick={shelf}><Icon name="shelf" size={22}/><span><b>Shelf</b><small>Hold files, collect downloads and merge images.</small></span><Icon name="chevron" size={17}/></GlassButton>
     <GlassButton className="cv-feature-row active" onClick={clipboard}><Icon name="layers" size={22}/><span><b>Clipboard</b><small>Recall copied text, screenshots and files.</small></span><Icon name="chevron" size={17}/></GlassButton>
+    <GlassButton className="cv-feature-row active" onClick={focus}><Icon name="clock" size={22}/><span><b>Focus</b><small>Living Pomodoro countdown and gentle break timer.</small></span><i>Available</i><Icon name="chevron" size={17}/></GlassButton>
   </div>;
 }
 

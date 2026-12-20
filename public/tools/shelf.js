@@ -66,7 +66,7 @@
 
  for(const item of items){
 
- const tile=button(item.name,()=>toggle(item.id));tile.classList.add('dt-tile');tile.dataset.id=item.id;
+ const tile=button(item.name,()=>toggle(item.id));tile.classList.add('dt-tile','dt-media-tile');tile.dataset.id=item.id;
  const image=node('span','dt-photo');tile.replaceChildren(image);thumb(image,item,ctx,obs);
  grid.append(tile)
  }
@@ -76,7 +76,7 @@
  }
  for(const item of items){
  const preview=item.image&&!item.missing;
- const row=node('div','dt-item');row.dataset.id=item.id;row.dataset.highlight=String(highlight===item.id);
+ const row=node('div','dt-item'+(preview?' dt-media-tile':''));row.dataset.id=item.id;row.dataset.highlight=String(highlight===item.id);
  const title=button(item.name,()=>act('copy',item.id));title.disabled=item.missing;title.classList.add('dt-name');
  const cover=node('span','dt-photo');thumb(cover,item,ctx,obs);const label=node('span','',item.name);label.dir='auto';
  title.replaceChildren(cover);if(!preview||!ctx.settings.shelf_show_thumbnails)title.append(label);draggable(title,item,ctx);row.append(title);

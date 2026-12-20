@@ -85,6 +85,7 @@
         b.title=[availability(t),t.hint].filter(Boolean).join(' · ');b.dataset.availability=t.status||'';
         b.setAttribute('aria-label',t.label);b.setAttribute('aria-description',b.title);
         if(action){
+          b.classList.add('cv-primary-card');
           b.append(actionIcon(action[2]),el('span','cv-name',action[0]),el('small','cv-meta',t.placeholder?'Coming soon':action[1]));
           primary.append(b);
         }else{
@@ -201,6 +202,7 @@
       }
       if(state==='queued'){view.message(p.message||'File waiting in Settings','queued');clearTimeout(timer);timer=setTimeout(()=>void close(false,true),2300);return;}
       if(state==='done'){
+        window.LivingGlass?.sweep?.(document.getElementById('island'));
         const text=(p.total>1&&p.message?[p.message,lastSaved].filter(Boolean).join(' · '):lastSaved||p.message)||'Finished';view.message(text,finalState||'saved');dismiss(finalState==='skipped'?5400:1550);return;
       }
       let text=p.message||(state==='working'?'Converting…':state);

@@ -1464,3 +1464,126 @@
 .bar-v2-inner[data-lv-paint] > :not(.lv-host) { position: relative; }
 .bar-v2-inner[data-lv-paint] > .capture-ring,
 .bar-v2-inner[data-lv-paint] > .pv-dwell { position: absolute; }
+
+/* Step 15 — Living-Glass Settings stage atmosphere + pointer spotlight (additive) */
+.studio .choice,
+.studio .v-preview {
+  position: relative;
+}
+.studio .choice {
+  overflow: hidden;
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease,
+    transform 0.24s cubic-bezier(0.34, 1.36, 0.5, 1);
+}
+.studio .choice:hover {
+  transform: perspective(700px) translateY(-1.5px);
+}
+.studio .choice:active {
+  transform: scale(0.96);
+}
+.studio .choice::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    86px circle at var(--mx, 50%) var(--my, 50%),
+    color-mix(in srgb, var(--acc) 22%, rgba(255, 255, 255, 0.12)),
+    transparent 74%
+  );
+  transition: opacity 0.22s ease;
+}
+.studio .choice:hover::after {
+  opacity: 1;
+}
+.studio .v-preview::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 4;
+  background: radial-gradient(
+    180px circle at var(--mx, 50%) var(--my, 50%),
+    color-mix(in srgb, var(--acc) 14%, rgba(255, 255, 255, 0.06)),
+    transparent 72%
+  );
+  transition: opacity 0.28s ease;
+}
+.studio .v-preview:hover::after {
+  opacity: 1;
+}
+
+/* Volumetric aurora light shaft behind the Live Mini-Notch Preview */
+.studio .desk-scene .scene-wall::before,
+.studio .desk-scene .scene-wall::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  transition: background 0.55s ease, opacity 0.55s ease;
+}
+.studio .desk-scene .scene-wall::before {
+  inset: -38% 12% 10% 12%;
+  background: conic-gradient(
+    from 195deg at 50% 0%,
+    transparent 0deg,
+    color-mix(in srgb, var(--acc) 30%, transparent) 28deg,
+    color-mix(in srgb, var(--acc) 12%, rgba(255, 255, 255, 0.12)) 54deg,
+    transparent 96deg
+  );
+  filter: blur(22px);
+  opacity: 0.78;
+  transform-origin: 50% 0%;
+  animation: lg-stage-shaft 11s ease-in-out infinite alternate;
+}
+.studio .desk-scene .scene-wall::after {
+  inset: -12% 24% 34% 24%;
+  background: radial-gradient(
+    ellipse at 50% 0%,
+    color-mix(in srgb, var(--acc) 34%, transparent),
+    transparent 72%
+  );
+  opacity: 0.65;
+  animation: lg-stage-breathe 7.5s ease-in-out infinite alternate;
+}
+@keyframes lg-stage-shaft {
+  0% { transform: translateX(-4%) rotate(-3deg) scaleY(0.96); opacity: 0.62; }
+  100% { transform: translateX(4%) rotate(3deg) scaleY(1.06); opacity: 0.88; }
+}
+@keyframes lg-stage-breathe {
+  0% { opacity: 0.5; transform: scale(0.96); }
+  100% { opacity: 0.82; transform: scale(1.05); }
+}
+
+.studio[data-unfocused="true"] .desk-scene .scene-wall::before,
+.studio[data-unfocused="true"] .desk-scene .scene-wall::after,
+.studio[data-quiet="true"] .desk-scene .scene-wall::before,
+.studio[data-quiet="true"] .desk-scene .scene-wall::after,
+.studio[data-core-reduced="true"] .desk-scene .scene-wall::before,
+.studio[data-core-reduced="true"] .desk-scene .scene-wall::after {
+  animation-play-state: paused !important;
+}
+.studio[data-quiet="true"] .choice,
+.studio[data-core-reduced="true"] .choice,
+.studio[data-quiet="true"] .choice::after,
+.studio[data-core-reduced="true"] .choice::after,
+.studio[data-quiet="true"] .v-preview::after,
+.studio[data-core-reduced="true"] .v-preview::after {
+  transition: none !important;
+  animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .studio .desk-scene .scene-wall::before,
+  .studio .desk-scene .scene-wall::after,
+  .studio .choice,
+  .studio .choice::after,
+  .studio .v-preview::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

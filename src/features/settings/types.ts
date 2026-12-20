@@ -1,6 +1,7 @@
 import {shelfDefaults,type ShelfSettings} from "../../services/shelf";
 import {clipboardDefaults,type ClipboardSettings} from "../../services/clipboard";
 import {mediaDefaults,type MediaSettings} from "../../services/media";
+import {focusDefaults,type FocusSettings} from "../../services/focus";
 import { menuDefaults, type MenuSettings } from "./menuSettings";
 export * from "./menuSettings";
 // Mirrors the serialized Rust schema. Coordinates are fractions of available monitor travel.
@@ -63,7 +64,7 @@ export const accentNames = {
 export type Accent = keyof typeof accentNames;
 export type Tab = "bar" | "bar_menu" | "dock" | "wheel" | "system" | "about" | "shortcuts" | "features";
 export type ShellPreset = "clr"|"pil"|"spl"|"shf"|"prm";
-export interface Settings extends MenuSettings,ShelfSettings,ClipboardSettings,MediaSettings {
+export interface Settings extends MenuSettings,ShelfSettings,ClipboardSettings,MediaSettings,FocusSettings {
   bar_shell_preset:ShellPreset|null;
   dock_shell_preset:ShellPreset|null;
   surface_crossfade_ms:number;
@@ -152,7 +153,7 @@ export interface Display {
   scale: number;
 }
 export const defaults: Settings = {
-  ...mediaDefaults,...shelfDefaults,...clipboardDefaults,
+  ...mediaDefaults,...shelfDefaults,...clipboardDefaults,...focusDefaults,
   ...menuDefaults,
   bar_shell_preset:null,dock_shell_preset:null,surface_crossfade_ms:300,
   telemetry_enabled:false,telemetry_cpu:true,telemetry_ram:true,telemetry_gpu:true,telemetry_net:true,telemetry_detail:"compact",

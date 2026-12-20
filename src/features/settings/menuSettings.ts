@@ -2,7 +2,7 @@
 export const ICON_IDS = ['square','diamond','circle','triangle','hexagon','layers','more','settings','hide','grid','star','plus'] as const;
 export type MenuIcon = typeof ICON_IDS[number];
 export const launcherActions={this_pc:"This PC",browser:"Default Browser",task_manager:"Task Manager",downloads:"Downloads",conversions:"Conversions Folder",custom:"Custom app or folder"} as const;
-export type MenuSlotKind = 'shelf'|'clipboard'|'media'|'placeholder'|'more'|'settings'|'hide_dock'|keyof typeof launcherActions;
+export type MenuSlotKind = 'shelf'|'clipboard'|'media'|'focus'|'placeholder'|'more'|'settings'|'hide_dock'|keyof typeof launcherActions;
 export interface MenuSlot { id:string; label:string; icon:MenuIcon; kind:MenuSlotKind; enabled:boolean }
 export type WheelSectorCount=4|6|8;
 export type BarMenuLayout = "compact_row" | "grid_cards" | "split_panel";
@@ -61,6 +61,7 @@ export const defaultBarSlots=():MenuSlot[]=>[
   {...placeholder(2),label:'Shelf',kind:'shelf'},
   {...placeholder(3),label:'Clipboard',kind:'clipboard'},
   {...placeholder(4),label:'Media',kind:'media',icon:'circle'},
+  {id:'focus',label:'Focus',icon:'circle',kind:'focus',enabled:true},
   systemSlot('settings','Settings','settings'),
 ];
 export const menuDefaults:MenuSettings={
@@ -98,13 +99,13 @@ export function sanitizeSlotLabel(text:string):string{
   return Array.from(text.replace(/\p{White_Space}+/gu,' ').replace(/[<>\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/gu,'').replace(/ +/gu,' ').trim()).slice(0,32).join('').trimEnd();
 }
 const validRow=(s:MenuSlot,wheel:boolean,prior:MenuSlot[])=>s && typeof s.id==='string' && /^[a-z0-9_-]{1,32}$/u.test(s.id) && s.id!=='last_used' &&
-  typeof s.label==='string' && typeof s.enabled==='boolean' && (['shelf','clipboard','media','placeholder','more','settings',...(wheel?['hide_dock',...Object.keys(launcherActions)]:[])] as string[]).includes(s.kind) &&
+  typeof s.label==='string' && typeof s.enabled==='boolean' && (['shelf','clipboard','media','focus','placeholder','more','settings',...(wheel?['hide_dock',...Object.keys(launcherActions)]:[])] as string[]).includes(s.kind) &&
   !prior.some(p=>p.id===s.id||(s.kind!=='placeholder'&&s.kind!=='custom'&&p.kind===s.kind));
 function cleanRows(rows:MenuSlot[],wheel:boolean):MenuSlot[]{
   const out:MenuSlot[]=[];
   for(const s of rows.slice(0,8)){
     if(!validRow(s,wheel,out))throw new Error('Invalid, duplicate or reserved menu slot.');
-    const fall={shelf:['Shelf','layers'],clipboard:['Clipboard','square'],media:['Media','circle'],placeholder:['Placeholder','square'],more:['More','more'],settings:['Settings','settings'],hide_dock:['Hide Dock','hide']} as const;
+    const fall={shelf:['Shelf','layers'],clipboard:['Clipboard','square'],media:['Media','circle'],focus:['Focus','circle'],placeholder:['Placeholder','square'],more:['More','more'],settings:['Settings','settings'],hide_dock:['Hide Dock','hide']} as const;
     const [label,icon]=s.kind in launcherActions?[launcherActions[s.kind as keyof typeof launcherActions],'square' as const]:fall[s.kind as keyof typeof fall];out.push({...s,label:sanitizeSlotLabel(s.label)||label,icon:ICON_IDS.includes(s.icon)?s.icon:icon});
   }
   return out;

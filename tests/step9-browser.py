@@ -174,7 +174,7 @@ def runtime_bar(page, url, shots):
     root.click()
     expect(root).to_have_attribute("data-s", "expanded")
     slots = root.locator(".sb9-slot")
-    expect(slots).to_have_text(["Shelf", "Clipboard", "Media", "Settings"])
+    expect(slots).to_have_text(["Shelf", "Clipboard", "Media", "Focus", "Settings"])
     slots.first.focus()
     page.keyboard.press("ArrowRight")
     expect(slots.nth(1)).to_be_focused()

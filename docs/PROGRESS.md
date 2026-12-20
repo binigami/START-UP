@@ -535,3 +535,27 @@ Nothing committed or pushed. Branch `dev/notch-tray-fixes` has all changes in th
   - tests/step101-conversion.py
   - tests/step14-ui.py
   - tests/step9-browser.py
+
+
+## 2026-12-20 — Step 15 · Living Focus & Pomodoro HUD + Signature Living-Glass Motion Upgrade
+
+- **Focus / Pomodoro Backend (`src-tauri/src/focus.rs`, `src-tauri/src/settings/focus_fields.rs`, `settings.rs`, `settings/menu.rs`, `preferences.rs`, `lib.rs`):**
+  - Added an event-driven Focus/Pomodoro timer state machine (`Idle`, `Running`, `Paused`, `Complete`) with presets (`15m`, `25m`, `50m`, `5m Break`) and custom minutes (`1..180`).
+  - Emits `focus:updated` once per second only while running via a `Condvar`-backed tick thread that exits immediately when idle/paused/complete (**zero background timers when idle**).
+  - Exposed window-authorized `focus_action` command (`notch` | `dock` | `settings` label check) and added `focus_enabled` (default `true`) + `focus_chime_enabled` (default `true`) with lenient deserializers.
+  - Added `Focus` (`MenuSlotKind::Focus`) as the 5th balanced Quick Menu slot (`Shelf`, `Clipboard`, `Media`, `Focus`, `Settings`) with exact-preset migration in `legacy_bar()` that preserves custom user layouts.
+- **Notch Focus HUD & Resting Pill (`public/tools/focus-panel.js`, `public/tools/focus-panel.css`, `public/shells/notch.js`, `public/menus/bar-menu.js`, `public/tools/desktop-tools.js`, `public/media/media-panel.js`, `public/icons/shell-icons.svg`, `public/index.html`):**
+  - Resting pill displays a compact countdown badge (`.fc-mini`) with breathing accent dot and progress arc when Focus is running and media is not playing; yields cleanly to Media (`.mh-mini`) and returns to the sleeping cat when idle/completed.
+  - Expanded Focus HUD renders a radial SVG progress ring with a luminous glowing orb on the active arc tip, volumetric radial bloom tinted by `--shell-rgb` / `--s8-accent`, preset pills (`15m`, `25m`, `50m`, `Break`), spring-press `Start`/`Pause`/`Resume`/`Reset`/`Dismiss` controls, and a completion glass ripple + optional synthesized Web Audio harmonic chime (zero external audio files).
+- **Settings & Living-Glass Motion (`src/services/focus.ts`, `src/features/settings/components/FocusFeatures.tsx`, `ConversionFeatures.tsx`, `SettingsApp.tsx`, `studio.css`, `public/surface/living-glass.js`, `public/surface/living-glass.css`, `conversion-shell.js`, `shelf.js`, `dock.html`):**
+  - Added Settings › Features › Focus (`Focus Timer` and `Completion chime` toggles) matching Pass 2 calm tonal styling.
+  - Added additive pointer-tracking specular spotlight (`--mx`, `--my`) + clamped micro-perspective hover lift across `.sb9-slot`, `.cv-primary-card`, `.dt-media-tile`, and Settings `.choice` / `.v-preview` cards, one-shot diagonal specular rim sweep (`.bar-sheen`), staggered spring-overshoot tab choreography, and a pure-CSS volumetric aurora light shaft behind the Settings Live Mini-Notch Preview that auto-pauses when unfocused/quiet/reduced-motion.
+- **Verification:**
+  - `npm run typecheck`: PASS
+  - `npm run build` (471 modules) + CSP & local `dist/` asset check: PASS (0 external/missing assets)
+  - Node geometry tests: `step9-wheel-math.mjs` 5/5 PASS; `step13-media-ring.mjs` PASS (5 angles, 7 page sizes, 3 timestamps, 2 seek-lock, 7 Back destinations)
+  - All 16 Chromium suites sequentially: **163/163 PASS** (`reliability_browser.py` 4/4, `step101-conversion.py` 6/6, `step101-settings.py` 10/10, `step101-shell-effects.py` 4/4, `step101-wheel.py` 6/6, `step10-browser.py` 6/6, `step10-shells.py` 18/18, `step11-compression-ui.py` 14/14, `step11-motion.py` 6/6, `step12-inline.py` 28/28, `step12-motion.py` 10/10, `step13-media-ui.py` 6/6, `step14-ui.py` 16/16, `step15-focus-motion.py` 3/3, `step82-browser.py` 10/10, `step9-browser.py` 16/16)
+  - `cargo test --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --lib`: **146/146 PASS**
+  - `cargo clippy --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --all-targets -- -D warnings`: PASS (0 warnings)
+  - `cargo build --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup`: PASS (`D:\Caches\cargo-target\debug\startup.exe`, 22,838,784 bytes @ 2026-12-20 10:37:34 PM)
+- **Remaining live Windows 11 checks:** verify live Focus resting pill + DWM transparency, Web Audio chime playback through system audio endpoints, and pointer-tracking spotlight smoothness at mixed DPI.

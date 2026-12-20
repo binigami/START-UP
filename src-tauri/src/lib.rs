@@ -2,6 +2,7 @@ mod compression;
 mod conversion;
 mod converter;
 mod features;
+mod focus;
 mod media;
 mod media_hud;
 mod clipboard;
@@ -32,6 +33,7 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     });
     app.manage(shelf::Shelf::load(&app.path().app_config_dir().map_err(shelf::error)?));
     app.manage(clipboard::Vault::default());
+    app.manage(focus::FocusTimer::default());
     #[cfg(windows)]{
         app.manage(platform::windows::watchers::Watchers::default());
         platform::windows::watchers::configure(app,&saved);
@@ -89,6 +91,7 @@ pub fn run() {
             conversion::pickers::conversion_open_folder,
             shelf::shelf_action,
             clipboard::clipboard_action,
+            focus::focus_action,
             media_hud::media_finish,
             media_hud::media_action,
             media::pick_live_video,
@@ -129,6 +132,7 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 #[cfg(windows)] platform::windows::watchers::stop(app);
                 clipboard::clear_session(app);
+                focus::stop(app);
                 media_hud::stop(app);
                 if let Some(monitor) = app.try_state::<shells::Desktop>() {
                     monitor.stop();

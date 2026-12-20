@@ -1,0 +1,208 @@
+/* Signature Living-Glass Motion & Aesthetic Upgrade (additive, pure CSS + pointer vars).
+   Zero WebGL/WebGPU; all ambient motion stops cleanly at rest and in reduced/quiet modes. */
+
+/* 1. Pointer-Tracking Specular Spotlight & Micro-Tilt */
+.sb9-slot,
+.cv-primary-card,
+.cv-primary-zone .cv-target,
+.dt-media-tile,
+.dt-media-grid .dt-item,
+.dt-media-grid .dt-tile {
+  position: relative;
+  overflow: hidden;
+  will-change: auto;
+}
+
+.sb9-slot::before,
+.cv-primary-card::before,
+.cv-primary-zone .cv-target::before,
+.dt-media-tile::before,
+.dt-media-grid .dt-item::before,
+.dt-media-grid .dt-tile::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 0;
+  background: radial-gradient(
+    84px circle at var(--mx, 50%) var(--my, 50%),
+    color-mix(in srgb, var(--s8-accent, #c4d4ff) 24%, rgba(255, 255, 255, 0.14)),
+    transparent 72%
+  );
+  transition: opacity 0.22s ease;
+}
+
+.sb9-slot:hover::before,
+.cv-primary-card:hover::before,
+.cv-primary-zone .cv-target:hover::before,
+.dt-media-tile:hover::before,
+.dt-media-grid .dt-item:hover::before,
+.dt-media-grid .dt-tile:hover::before {
+  opacity: 1;
+}
+
+/* Tactile spring-press + clamped micro-perspective hover lift */
+.sb9-slot {
+  transition:
+    background 0.16s,
+    color 0.16s,
+    border-color 0.16s,
+    transform 0.24s cubic-bezier(0.34, 1.36, 0.5, 1);
+}
+.sb9-slot:hover {
+  transform: perspective(700px) translateY(-1.5px) scale(1.03);
+}
+.sb9-slot:active {
+  transform: scale(0.96);
+}
+.cv-primary-card:hover,
+.cv-primary-zone .cv-target:hover {
+  transform: perspective(700px) translateY(-1.5px) scale(1.025);
+}
+.cv-primary-card:active,
+.cv-primary-zone .cv-target:active {
+  transform: scale(0.96);
+}
+.dt-media-tile,
+.dt-media-grid .dt-item,
+.dt-media-grid .dt-tile {
+  transition: transform 0.22s cubic-bezier(0.34, 1.36, 0.5, 1), background 0.16s;
+}
+.dt-media-tile:hover,
+.dt-media-grid .dt-item:hover,
+.dt-media-grid .dt-tile:hover {
+  transform: perspective(700px) translateY(-1.5px) scale(1.025);
+}
+.dt-media-tile:active,
+.dt-media-grid .dt-item:active,
+.dt-media-grid .dt-tile:active {
+  transform: scale(0.96);
+}
+
+/* 2. Living Specular Rim Sweep (one-shot, never looping at idle) */
+.bar-sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 7;
+}
+.bar-sheen::after {
+  content: "";
+  position: absolute;
+  top: -25%;
+  bottom: -25%;
+  left: -40%;
+  width: 38%;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 38%,
+    color-mix(in srgb, var(--s8-accent, #d8e4ff) 28%, rgba(255, 255, 255, 0.22)) 52%,
+    rgba(255, 255, 255, 0.06) 66%,
+    transparent 100%
+  );
+  transform: translateX(-140%) skewX(-18deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-quiet="true"]):not([data-core-reduced="true"])
+    .island:not([data-bar-speed="instant"])
+    .bar-sheen[data-sheen="go"]::after {
+    animation: lg-rim-sweep 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+}
+@keyframes lg-rim-sweep {
+  0% {
+    opacity: 0;
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(460%) skewX(-18deg);
+  }
+}
+
+/* 3. Cinematic Spring Choreography for tab transitions */
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-quiet="true"]):not([data-core-reduced="true"]) .fc-panel:not([hidden]),
+  html:not([data-quiet="true"]):not([data-core-reduced="true"]) .dt-panel:not([hidden]),
+  html:not([data-quiet="true"]):not([data-core-reduced="true"]) .mh-panel:not([hidden]) {
+    animation: lg-tab-reveal 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  html:not([data-quiet="true"]):not([data-core-reduced="true"])
+    .sb9[data-open="true"]:not([data-quiet="true"]) .sb9-slot {
+    animation: lg-slot-stagger 0.32s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation-delay: calc(var(--i, 0) * 24ms);
+  }
+}
+@keyframes lg-tab-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+    filter: blur(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+@keyframes lg-slot-stagger {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+    filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+/* Strict Motion Hygiene: zero ambient motion in reduced/quiet/hidden states */
+[data-quiet="true"] .bar-sheen::after,
+[data-core-reduced="true"] .bar-sheen::after,
+[data-shown="false"] .bar-sheen::after,
+[data-quiet="true"] .sb9-slot,
+[data-core-reduced="true"] .sb9-slot,
+[data-quiet="true"] .fc-panel,
+[data-core-reduced="true"] .fc-panel,
+[data-quiet="true"] .dt-panel,
+[data-core-reduced="true"] .dt-panel,
+[data-quiet="true"] .mh-panel,
+[data-core-reduced="true"] .mh-panel {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar-sheen::after,
+  .sb9-slot,
+  .cv-primary-card,
+  .cv-primary-zone .cv-target,
+  .dt-media-tile,
+  .dt-media-grid .dt-item,
+  .dt-media-grid .dt-tile,
+  .fc-panel,
+  .dt-panel,
+  .mh-panel {
+    animation: none !important;
+    transition: none !important;
+  }
+  .sb9-slot::before,
+  .cv-primary-card::before,
+  .cv-primary-zone .cv-target::before,
+  .dt-media-tile::before,
+  .dt-media-grid .dt-item::before,
+  .dt-media-grid .dt-tile::before {
+    display: none;
+  }
+}

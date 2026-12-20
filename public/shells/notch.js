@@ -11,17 +11,27 @@
   const opener=document.getElementById('bar-opener'),menuHost=document.getElementById('bar-menu');
   const ac=new AbortController(),signal=ac.signal;
   const menu=window.StartupBarMenu.mount(menuHost,{
-    onTool:k=>tools.open(k),onMedia:()=>{tools.close();hud.open()},
+    onTool:k=>{focusHud.close();tools.open(k);window.LivingGlass?.sweep?.(island)},
+    onMedia:()=>{focusHud.close();tools.close();hud.open();window.LivingGlass?.sweep?.(island)},
+    onFocus:()=>{tools.close();hud.close();focusHud.open()},
     clockElement:island.querySelector('.bar-time-block'),remember:true,
     onSettings:()=>void focusRequest.then(()=>api.action('open_settings')),onClose:()=>dismiss('escape')
   });
   const hud=MediaHUD.mount(menuHost,'bar',()=>api?.settings);
   const tools=DesktopTools.mount(menuHost,'bar',()=>api?.settings,hud,()=>expand('keyboard',false),()=>{if(!api.settings.bar_pin_open)collapse()},()=>conversion,()=>api.action('open_settings'));
+  const focusHud=window.FocusHUD.mount(menuHost,()=>api?.settings,{
+    onTab:k=>{focusHud.close();if(k==='media'){tools.close();hud.open();window.LivingGlass?.sweep?.(island)}else{tools.open(k);window.LivingGlass?.sweep?.(island)}},
+    onSettings:()=>void focusRequest.then(()=>api.action('open_settings'))
+  });
+  menuHost.addEventListener('tool-tab',e=>{
+    if(e.detail==='focus'){tools.close();hud.close();focusHud.open()}
+    else if(['media','shelf','clipboard'].includes(e.detail)){focusHud.close();window.LivingGlass?.sweep?.(island)}
+  },{signal});
   document.addEventListener('media-toggle',async e=>{
     if(e.detail!=='bar'||conversion?.active)return;
     if(hud.active){hud.close();dismiss('escape');return}
-    tools.close();if(!open)await expand('keyboard',true);
-    if(open)hud.open();
+    focusHud.close();tools.close();if(!open)await expand('keyboard',true);
+    if(open){hud.open();window.LivingGlass?.sweep?.(island)}
   },{signal});
   const clickAllowed=s=>s.bar_open_trigger!=='hover'&&s.collapsed_click_through==='interactive';
   const hoverAllowed=s=>s.bar_open_trigger!=='click'&&s.collapsed_click_through!=='passthrough_locked';
@@ -63,7 +73,7 @@
     const s=api.settings;
     film.update({path:s.live_video_path??null,enabled:s.glass_theme==='live_video',expanded:open||!!conversion?.active,active:api.shown&&!document.hidden,quiet:api.quiet});
     pet.update({type:s.pet_type,behavior:s.pet_behavior,quiet:document.documentElement.dataset.s8Quiet==='true',travel:true,
-      active:api.shown&&!document.hidden&&!open&&!conversion?.active&&s.resting_content==='pet'&&!strip()&&!opener.hasAttribute('data-track')});
+      active:api.shown&&!document.hidden&&!open&&!conversion?.active&&s.resting_content==='pet'&&!strip()&&!opener.hasAttribute('data-track')&&opener.dataset.focus!=='running'});
   }
   function strip(){return island.dataset.strip==='true'||island.dataset.slim==='true'}
   function triggerHover(inside){island.dataset.triggerHover=String(inside&&!open&&strip())}
@@ -91,10 +101,10 @@
     if(api.native&&!frame)return;
     open=true;suppressUntilLeave=false;focusedByInput=focus;
     triggerHover(false);island.dataset.s='expanded';opener.inert=true;opener.setAttribute('aria-expanded','true');
-    menu.setOpen(true,focus);updateClock();playback();api.geometry(effectDuration()+60);
+    menu.setOpen(true,focus);window.LivingGlass?.sweep?.(island);updateClock();playback();api.geometry(effectDuration()+60);
   }
   function collapse(reason='auto'){
-    tools.close();hud.close();
+    focusHud.close();tools.close();hud.close();
     stopFold();stopDwell();
     if(pendingWhy){++motionGeneration;pendingWhy=null;if(!open)void api.menuState(false);}
     if(!open)return;
@@ -128,7 +138,7 @@
     if(s.bar_pin_open||launch)expand(s.bar_pin_open?'pin':'launch');
   }
   function surface(s,ctx) {
-    hud.render();if(tools.active)void tools.refresh();
+    hud.render();focusHud.sync();if(tools.active)void tools.refresh();
     api=ctx;conversion?.update();menu.update(ctx.quiet?{...s,reduce_motion_mode:'on'}:s);island.dataset.shellBarMotion=s.animation_speed||'normal';island.dataset.barSpeed=s.bar_anim_speed||'standard';
     island.style.setProperty('--bar-speed',String(speed()));
     island.style.setProperty('--bar-panel-width',(s.bar_expanded_width??420)+'px');
@@ -153,7 +163,7 @@
   }
   api=window.ShellRuntime.create('bar',{
     apply:surface,menuItems,conversion:p=>conversion?.drag(p),conversionProgress:p=>conversion?.progress(p),expanded:()=>open||!!conversion?.active,hover,trigger,triggerHover,
-    menuClose:p=>{if(tools.active&&p?.reason==='escape'){tools.back();return}if(hud.output&&p?.reason==="escape"){hud.back();return}if(conversion?.active){if(p?.reason==='escape')void conversion.close();return;}if(p?.reason==='escape'||p?.reason==='outside')dismiss(p.reason)},
+    menuClose:p=>{if(focusHud.active&&p?.reason==='escape'){focusHud.back();return}if(tools.active&&p?.reason==='escape'){tools.back();return}if(hud.output&&p?.reason==="escape"){hud.back();return}if(conversion?.active){if(p?.reason==='escape')void conversion.close();return;}if(p?.reason==='escape'||p?.reason==='outside')dismiss(p.reason)},
     visibility:(shown,ctx)=>{api=ctx;if(!shown){if(conversion?.active)void conversion.close(true);++contextSeq;over=false;suppressUntilLeave=false;triggerHover(false);collapse('hidden');stopDwell();stopFold()}else restoreRequested();playback();updateClock()},
     maximized:(v,ctx)=>{maximized=v;island.dataset.slim=String(v&&ctx.settings.slim_on_maximized);if(!strip())triggerHover(false);playback();ctx.geometry(950)},
     menu:on=>{stopFold();if(!on&&contextWide){contextWide=false;void api.menuState(false,false,true);}if(!on&&!over)scheduleFold()},
@@ -172,11 +182,11 @@
     api.geometry(effectDuration()+60);playback();updateClock();if(!open)restoreRequested();else if(!over)scheduleFold();
   });
   const trackObserver=new MutationObserver(()=>playback());
-  trackObserver.observe(opener,{attributes:true,attributeFilter:['data-track']});
+  trackObserver.observe(opener,{attributes:true,attributeFilter:['data-track','data-focus']});
   const resizeObserver=new ResizeObserver(()=>api.geometry());
   resizeObserver.observe(island);
   document.addEventListener('visibilitychange',()=>{playback();updateClock()},{signal});
-  addEventListener('pagehide',()=>{ac.abort();trackObserver.disconnect();resizeObserver.disconnect();stopFold();stopDwell();clearFoldEnd();conversion?.destroy();clearTimeout(clock);tools.destroy();hud.destroy();menu.destroy();film.destroy();pet.destroy()},{once:true});
+  addEventListener('pagehide',()=>{ac.abort();trackObserver.disconnect();resizeObserver.disconnect();stopFold();stopDwell();clearFoldEnd();conversion?.destroy();clearTimeout(clock);focusHud.destroy();tools.destroy();hud.destroy();menu.destroy();film.destroy();pet.destroy()},{once:true});
   if(!api.native){
     // Demo only. Never add a transparent DOM catcher to the desktop overlay.
     let lastOver=false;

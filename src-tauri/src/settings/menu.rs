@@ -19,6 +19,7 @@ pub enum MenuSlotKind {
     Shelf,
     Clipboard,
     Media,
+    Focus,
     Placeholder,
     More,
     Settings,
@@ -65,10 +66,15 @@ fn action(id: &str, label: &str, icon: &str, kind: MenuSlotKind) -> MenuSlot {
         enabled: true,
     }
 }
-pub(super) fn default_bar_slots() -> Vec<MenuSlot> {
+fn prev_bar() -> Vec<MenuSlot> {
     let mut rows = media_bar();
     add_tools(&mut rows);
     rows.retain(|row| !matches!(row.kind, MenuSlotKind::Placeholder | MenuSlotKind::More));
+    rows
+}
+pub(super) fn default_bar_slots() -> Vec<MenuSlot> {
+    let mut rows = prev_bar();
+    rows.insert(3, action("focus", "Focus", "circle", MenuSlotKind::Focus));
     rows
 }
 fn add_tools(rows: &mut [MenuSlot]) {
@@ -89,7 +95,7 @@ fn media_bar() -> Vec<MenuSlot> {
 pub(super) fn legacy_bar(rows: &[MenuSlot]) -> bool {
     let mut tools = media_bar();
     add_tools(&mut tools);
-    rows == legacy_slots(6) || rows == media_bar() || rows == tools
+    rows == legacy_slots(6) || rows == media_bar() || rows == tools || rows == prev_bar()
 }
 fn legacy_slots(count: u8) -> Vec<MenuSlot> {
     let mut rows: Vec<_> = (1..=match count {
@@ -195,6 +201,7 @@ fn normalize_slot(slot: &mut MenuSlot) {
         MenuSlotKind::Shelf => ("Shelf", "layers"),
         MenuSlotKind::Clipboard => ("Clipboard", "square"),
         MenuSlotKind::Media => ("Media", "circle"),
+        MenuSlotKind::Focus => ("Focus", "circle"),
         MenuSlotKind::Placeholder => ("Placeholder", "square"),
         MenuSlotKind::More => ("More", "more"),
         MenuSlotKind::Settings => ("Settings", "settings"),
@@ -222,6 +229,7 @@ fn valid_row(row: &MenuSlot, wheel: bool, prior: &[MenuSlot]) -> bool {
                 MenuSlotKind::Shelf
                     | MenuSlotKind::Clipboard
                     | MenuSlotKind::Media
+                    | MenuSlotKind::Focus
                     | MenuSlotKind::Placeholder
                     | MenuSlotKind::Settings
                     | MenuSlotKind::More
@@ -353,7 +361,7 @@ mod bar_tests {
     fn migrate_only_unmodified_presets() {
         let mut tools = media_bar();
         add_tools(&mut tools);
-        for mut rows in [legacy_slots(6), media_bar(), tools] {
+        for mut rows in [legacy_slots(6), media_bar(), tools, prev_bar()] {
             assert!(legacy_bar(&rows));
             rows[0].enabled = false;
             assert!(!legacy_bar(&rows));
@@ -362,5 +370,7 @@ mod bar_tests {
             assert!(!legacy_bar(&rows));
         }
         assert!(!legacy_bar(&default_bar_slots()));
+        assert_eq!(default_bar_slots().len(), 5);
+        assert_eq!(default_bar_slots()[3].kind, MenuSlotKind::Focus);
     }
 }

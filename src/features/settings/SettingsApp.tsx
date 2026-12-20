@@ -11,6 +11,7 @@ import { MenuSpecimen } from "./components/MenuSpecimen";
 import { BarMenuControls, WheelControls } from "./components/MenuControls";
 import { ShelfFeatures } from "./components/ShelfFeatures";
 import { ClipboardFeatures } from "./components/ClipboardFeatures";
+import { FocusFeatures } from "./components/FocusFeatures";
 import { MediaFeatures } from "./components/MediaFeatures";
 import { CompressionFeatures } from "./components/CompressionFeatures";
 import { FeaturesIndex, ConversionFeatures } from "./components/ConversionFeatures";
@@ -38,9 +39,10 @@ export default function SettingsApp() {
   const p = useSettings(),
     s = p.value,
     [tab, setTab] = useState<StudioTab>("bar"),
-    [conversion, showConversion] = useState<false|"conversion"|"compression"|"media"|"shelf"|"clipboard">(false),
+    [conversion, showConversion] = useState<false|"conversion"|"compression"|"media"|"shelf"|"clipboard"|"focus">(false),
     [route, routeTo] = useState<{engine:Engine;seq:number}|null>(null),
     [about,setAbout]=useState(false), [studioShown,setShown]=useState(true),
+    [unfocused,setUnfocused]=useState(false),
     [adaptive,setAdaptive]=useState<Tier["tier"]>("modern"),
     [sys, setSys] = useState(
       () => matchMedia("(prefers-reduced-motion: reduce)").matches,
@@ -77,6 +79,33 @@ export default function SettingsApp() {
     s.motion_profile === "battery" ||
     (s.reduce_motion_mode === "system" && sys);
   useEffect(() => {
+    const onBlur = () => setUnfocused(true);
+    const onFocus = () => setUnfocused(false);
+    const onVis = () => setUnfocused(document.hidden);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, []);
+  useEffect(() => {
+    if (quiet) return;
+    const onMove = (e: PointerEvent) => {
+      if (document.hidden) return;
+      const target = (e.target as HTMLElement | null)?.closest?.<HTMLElement>(".choice, .v-preview");
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      target.style.setProperty("--mx", Math.max(0, Math.min(rect.width, e.clientX - rect.left)).toFixed(1) + "px");
+      target.style.setProperty("--my", Math.max(0, Math.min(rect.height, e.clientY - rect.top)).toFixed(1) + "px");
+    };
+    document.addEventListener("pointermove", onMove, { passive: true });
+    return () => document.removeEventListener("pointermove", onMove);
+  }, [quiet]);
+  useEffect(() => {
     document.documentElement.dataset.motionMode = s.reduce_motion_mode;
     return () => {
       delete document.documentElement.dataset.motionMode;
@@ -103,7 +132,7 @@ export default function SettingsApp() {
       <MotionConfig reducedMotion={quiet ? "always" : "never"} transition={quiet?{duration:0}:undefined}>
         <div
           className="shell studio gallery"
-          data-quiet={quiet} data-core-reduced={s.reduce_motion_mode==="on"||(s.reduce_motion_mode==="system"&&sys)}
+          data-quiet={quiet} data-unfocused={unfocused || !studioShown} data-core-reduced={s.reduce_motion_mode==="on"||(s.reduce_motion_mode==="system"&&sys)}
           data-chrome={s.chrome_intensity} data-tier={adaptive} data-barpreset={s.bar_shell_preset||undefined} data-dockpreset={(s.dock_match_bar_theme?s.bar_shell_preset:s.dock_shell_preset)||undefined}
           data-s8-quiet={quiet}
           data-accent={s.accent_color}
@@ -118,8 +147,8 @@ export default function SettingsApp() {
                 <span className="eyebrow">
                   <i className="short-line" /> STUDIO <b>/</b> PREFERENCES
                 </span>
-                <h1>{tab==="features"&&conversion?(conversion==="shelf"?"Shelf":conversion==="clipboard"?"Clipboard":conversion==="media"?"Media":conversion==="compression"?"Compression":"Conversion"):title}</h1>
-                <p>{tab==="features"&&conversion?(conversion==="shelf"?"Stage files, collect downloads and merge images.":conversion==="clipboard"?"Choose what to remember when you copy.":conversion==="media"?"Playback and sound output for both desktop shells.":conversion==="compression"?"Choose how to make a smaller, verified copy.":"Convert files locally by dropping them on your desktop shells."):sub}</p>
+                <h1>{tab==="features"&&conversion?(conversion==="shelf"?"Shelf":conversion==="clipboard"?"Clipboard":conversion==="focus"?"Focus":conversion==="media"?"Media":conversion==="compression"?"Compression":"Conversion"):title}</h1>
+                <p>{tab==="features"&&conversion?(conversion==="shelf"?"Stage files, collect downloads and merge images.":conversion==="clipboard"?"Choose what to remember when you copy.":conversion==="focus"?"Living Pomodoro countdown and gentle break timer for the Notch.":conversion==="media"?"Playback and sound output for both desktop shells.":conversion==="compression"?"Choose how to make a smaller, verified copy.":"Convert files locally by dropping them on your desktop shells."):sub}</p>
               </div>
               <span className="v-counter" aria-hidden="true">
                 {code} <i>/ 07</i>
@@ -196,7 +225,7 @@ export default function SettingsApp() {
                       <BarMenuControls s={s} change={p.update}/>
                     ) : tab==="wheel" ? (
                       <WheelControls s={s} change={p.update}/>
-                    ) : tab==="features" ? (conversion==="shelf"?<ShelfFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="clipboard"?<ClipboardFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="media"?<MediaFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="compression"?<CompressionFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion?<ConversionFeatures route={route} s={s} applied={p.applied} change={p.update} back={()=>showConversion(false)}/>:<FeaturesIndex shelf={()=>showConversion("shelf")} clipboard={()=>showConversion("clipboard")} media={()=>showConversion("media")} open={()=>showConversion("conversion")} compression={()=>showConversion("compression")}/>)
+                    ) : tab==="features" ? (conversion==="shelf"?<ShelfFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="clipboard"?<ClipboardFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="focus"?<FocusFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="media"?<MediaFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="compression"?<CompressionFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion?<ConversionFeatures route={route} s={s} applied={p.applied} change={p.update} back={()=>showConversion(false)}/>:<FeaturesIndex shelf={()=>showConversion("shelf")} clipboard={()=>showConversion("clipboard")} focus={()=>showConversion("focus")} media={()=>showConversion("media")} open={()=>showConversion("conversion")} compression={()=>showConversion("compression")}/>)
                     : tab==="about" ? <><Footprint s={s} visible={studioShown}/><Details tab="about" s={p.applied} path={p.path} action={p.action}/></>
                     : (
                       <>

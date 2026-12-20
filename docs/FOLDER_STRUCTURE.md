@@ -45,16 +45,17 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ menus/                    bar-menu.js/.css, wheel-menu.js/.css
 │  ├─ media/                    media-panel.js/.css, media-wheel.js
 │  ├─ tools/                    shelf.js, clipboard.js, desktop-tools.js/.css,
-│  │                            conversion-shell.js/.css, compression-panel.js/.css
+│  │                            focus-panel.js/.css, conversion-shell.js/.css,
+│  │                            compression-panel.js/.css
 │  ├─ surface/                  shell-glass.css, surface-themes.css, shell-motion.css,
-│  │                            desktop-effects.js/.css, dock-skins.js/.css,
-│  │                            live-video.js/.css, pets.js/.css
+│  │                            living-glass.js/.css, desktop-effects.js/.css,
+│  │                            dock-skins.js/.css, live-video.js/.css, pets.js/.css
 │  └─ icons/                    shell-icons.svg   (shared SVG symbol sheet)
 ├─ src/
 │  ├─ features/settings/   the live React Settings app (components, hooks, css, types)
 │  └─ services/            thin TS wrappers over the Rust IPC bridge
 │     ├─ media.ts   loads /media/media-panel.css + /media/media-wheel.js
-│     ├─ shelf.ts  clipboards.ts  conversion.ts  tauri.ts  studio101.ts  events.ts
+│     ├─ shelf.ts  clipboards.ts  focus.ts  conversion.ts  tauri.ts  studio101.ts  events.ts
 ├─ src-tauri/
 │  ├─ Cargo.toml
 │  ├─ tauri.conf.json         window/CSP/security/build config (frontendDist = ../dist)
@@ -120,8 +121,8 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 | `shells/` | Bar/dock shell JS + CSS (`notch`, `dock`, `shell-runtime`, `island.css`, `dock.css`) |
 | `menus/` | Bar menu + radial wheel JS/CSS (`bar-menu`, `wheel-menu`) |
 | `media/` | Media panel + media wheel JS/CSS (`media-panel`, `media-wheel`) |
-| `tools/` | Shelf / clipboard / conversion / compression panels (JS + CSS) |
-| `surface/` | Shared shell chrome: glass, surface themes, shell motion, desktop effects, dock skins, live video, pets |
+| `tools/` | Shelf / clipboard / focus / conversion / compression panels (JS + CSS) |
+| `surface/` | Shared shell chrome: glass, surface themes, shell motion, living-glass spotlight/sheen, desktop effects, dock skins, live video, pets |
 | `icons/` | Shared SVG symbol sheet (`shell-icons.svg`) |
 | `vendor/` | Protected third-party assets (`lottie.min.js`) |
 
@@ -141,10 +142,12 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 │  └─ settings/   per-domain field deserializers + validators
 │     ├─ clipboard_fields.rs   clipboard vault defaults/bounds
 │     ├─ conv.rs              conversion-domain settings
+│     ├─ focus_fields.rs      focus timer defaults/deserializers
 │     ├─ media_fields.rs      media (surface finish) settings
 │     ├─ menu.rs              bar/wheel/menu enums + settings
 │     └─ shelf_fields.rs     shelf (watch downloads, auto-close) settings
 ├─ preferences.rs Tauri commands for settings + monitor helpers
+├─ focus.rs       event-driven Focus / Pomodoro timer state machine + commands
 ├─ media.rs       live video / album-art source commands
 ├─ media_hud/     native GSMTC media HUD (loop/shuffle/output, session switching)
 ├─ shells.rs      Bar + Dock desktop windows + placement + lifecycle
@@ -172,7 +175,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ## `tests/`
 
 - **Geometry (Node, `node` directly):** `step9-wheel-math.mjs`, `step13-media-ring.mjs`.
-- **Browser (Chromium + Playwright):** `step82/step9/step10/step10-shells/step101-*/step11-*/step12-*/step13-media-ui/step14-ui/reliability_browser.py`.
+- **Browser (Chromium + Playwright):** `step82/step9/step10/step10-shells/step101-*/step11-*/step12-*/step13-media-ui/step14-ui/step15-focus-motion/reliability_browser.py`.
 - **`fixtures/`** — sample media the suites load.
 - Convention: `stepNN-*.py` (browser) / `stepNN-*.mjs` (geometry).
 
