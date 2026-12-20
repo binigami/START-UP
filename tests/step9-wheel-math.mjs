@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 globalThis.window = {};
-await import('../public/wheel-menu.js');
+await import('../public/menus/wheel-menu.js');
 const { radius, zone } = window.StartupWheel;
 test('desktop and specimen radii match the native presets and validated custom limits', () => {
   assert.deepEqual(['small','medium','large'].map(wheel_size_preset => radius({wheel_size_preset})), [108,136,166]);

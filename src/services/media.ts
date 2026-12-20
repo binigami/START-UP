@@ -54,8 +54,8 @@ interface HUD {
 let ready:Promise<HUD>|undefined;
 export function loadMedia(){
  return ready??=(async()=>{
- const link=document.createElement('link');link.rel='stylesheet';link.href='/media-panel.css';document.head.append(link);
- for(const src of ['/media-wheel.js','/media-panel.js'])await new Promise<void>((resolve,reject)=>{
+ const link=document.createElement('link');link.rel='stylesheet';link.href='/media/media-panel.css';document.head.append(link);
+ for(const src of ['/media/media-wheel.js','/media/media-panel.js'])await new Promise<void>((resolve,reject)=>{
  const script=document.createElement('script');script.src=src;script.onload=()=>resolve();script.onerror=reject;document.head.append(script);
  });
  return (window as unknown as Window & {MediaHUD:HUD}).MediaHUD;

@@ -2,7 +2,7 @@
  const W=window.MediaWheel, ns='http://www.w3.org/2000/svg';
  const node=(tag,cls,text)=>{const el=document.createElement(tag);el.className=cls||'';if(text!=null)el.textContent=text;return el};
  const svg=(tag,attrs,parent)=>{const el=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);parent?.append(el);return el};
- const icon=name=>{const el=svg('svg',{'aria-hidden':true,viewBox:'0 0 24 24'});svg('use',{href:'/shell-icons.svg#mh-'+name},el);return el};
+ const icon=name=>{const el=svg('svg',{'aria-hidden':true,viewBox:'0 0 24 24'});svg('use',{href:'/icons/shell-icons.svg#mh-'+name},el);return el};
  const sample={id:-1,source:'Sample',title:'Midnight Drive',artist:'Studio preview',duration_ms:225000,position_ms:84000,last_updated_ms:Date.now(),playing:true,repeat:'off',shuffle:'off'};
  const listeners=new Set(),ticks=new Set();let ticker,connected=false;
  let tracks=[],selected,devices=[],volume={level:50},error='',timeout;

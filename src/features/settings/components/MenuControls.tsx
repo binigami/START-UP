@@ -17,7 +17,7 @@ function Row({label,children}:{label:string;children:ReactNode}){
   return <div className="s9-form-row"><b>{label}</b>{children}</div>;
 }
 export function Glyph({id}:{id:string}){
-  return <svg className="s9-glyph" viewBox="0 0 24 24" aria-hidden="true"><use href={"./shell-icons.svg#"+id}/></svg>;
+  return <svg className="s9-glyph" viewBox="0 0 24 24" aria-hidden="true"><use href={"./icons/shell-icons.svg#"+id}/></svg>;
 }
 function LabelField({slot,save}:{slot:MenuSlot;save:(v:string)=>void}){
   const [draft, setDraft]=useState(slot.label);

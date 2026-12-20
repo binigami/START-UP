@@ -89,7 +89,7 @@
       icon.setAttribute("class", "skin-original-mark");
       icon.setAttribute("viewBox","0 0 40 40");
       const use = document.createElementNS(NS, "use");
-      use.setAttribute("href", "./shell-icons.svg#orbit");
+      use.setAttribute("href", "./icons/shell-icons.svg#orbit");
       icon.append(use);
       return icon;
     }),

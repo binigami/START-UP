@@ -255,3 +255,134 @@ All 18 Linux-host tests pass on this Windows build as well.
 ### Separate Website Repository
 - Hosted at `https://github.com/binigami/notch-site` (local folder `D:\Projects\First Startup Website`, branch `main`).
 - Initial commit `374931d` (69 files, Astro v1 scaffold with local browser preview auth/skin submissions). Run `git clone`, `npm ci`, and see `RUN_STEPS.md` / `package.json`.
+
+## 2026-12-20 — Folder Reorganization + Standing Maintenance Rules
+
+### What changed (paths only — zero app behavior/logic/feature/default changes)
+- **Rust settings consolidation:** moved the 5 crate-root `settings_*.rs` files into
+  `src-tauri/src/settings/` (module + same-name-directory layout) and dropped the now-
+  redundant `#[path]` attributes in `settings.rs`:
+  - `settings_clipboard.rs` → `settings/clipboard_fields.rs`
+  - `settings_conv.rs` → `settings/conv.rs`
+  - `settings_media.rs` → `settings/media_fields.rs`
+  - `settings_menu.rs` → `settings/menu.rs`
+  - `settings_shelf.rs` → `settings/shelf_fields.rs`
+- **New master docs:** `FOLDER_STRUCTURE.md` (layout + rationale + "where does X go?"
+  cheat sheet + protected paths), `AGENTS.md` and a companion agent-rules file
+  (standing rules for future sessions/agents).
+- **Kept in place (documented, not moved):** root `settings.html` (Vite rollup input +
+  Rust `WebviewUrl` target) and the flat `public/` tree (~35 bare-sibling asset refs,
+  `fetch("./cat_sleeping.json")`, `shell-icons.svg` refs across 5 JS files, and the two
+  protected assets).
+
+### Flagged for decision (left untouched this task — needs sign-off to delete)
+- **Dead Rust scaffolding** (git-tracked, reachable from no `mod` tree): `src-tauri/src/{core,commands,security,services,platform/macos}/` — 20 files. Recommended: delete.
+- **Dead 0-byte frontend scaffolding** (git-tracked, unreferenced, not in tsconfig): `src/main.tsx`, `src/app/`, `src/styles/`, `src/features/notch/` — 11 files. Recommended: delete.
+- **Empty placeholders:** `README.md`, `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md`, `docs/FEATURES.md` (all 0 bytes).
+- **Root clutter:** `.pytest_cache/` (untracked, gitignore candidate), `diag-compression-320.png` (tracked stray screenshot — recommend gitignore/delete), `.venv/` (untracked, not referenced by any test/script — recommend gitignore or delete).
+
+### Verification
+- `cargo check` (locked, `tauri/custom-protocol`): PASS after the settings move.
+- Full gate run recorded below (typecheck/build/CSP/Node geometry/Chromium suites/
+  `cargo test`/`clippy`/`build` + protected-asset + attribution scans).
+
+### Files touched
+- Renamed (git mv): the 5 `settings_*.rs` → `settings/*_*.rs`
+- Modified: `src-tauri/src/settings.rs` (removed 5 `#[path]` attributes)
+- Added: `FOLDER_STRUCTURE.md`, `AGENTS.md`, and the companion agent-rules file
+- Appended: `PROGRESS.md` (this entry)
+
+### Zero behavior change
+No Tauri command names, IPC payload shapes, defaults, styling, features, or runtime
+invariants changed — only file locations, their references, and documentation.
+
+---
+
+## 2026-12-20 — Full visual & structural cleanup (folder consolidation + dead-scaffolding removal)
+
+### What changed (paths only — zero app behavior/logic/feature/default changes)
+
+**1. Docs consolidation + root shrink**
+- `PROGRESS.md`, `RUN_STEPS.md`, `FOLDER_STRUCTURE.md` → `docs/` (tracked `git mv`)
+- `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md`, `docs/FEATURES.md` deleted — 0-byte empty placeholders, unreferenced
+- Root `diag-compression-320.png` deleted — untracked stray screenshot
+- `.venv/`, `.pytest_cache/` deleted — untracked, unreferenced by any script or test
+- `.gitignore` updated: added `.venv/`, `.pytest_cache/`, `diag-*.png`
+
+**2. Dead scaffolding removed** (verified unreachable from any `mod` tree / `tsconfig` / import graph before deleting)
+- Rust orphan dirs deleted: `src-tauri/src/{core,commands,security,services,platform/macos}/` — 20 files
+- 0-byte frontend scaffolding deleted: `src/main.tsx`, `src/app/`, `src/styles/`, `src/features/notch/` — 11 files
+
+**3. `public/` reorganized into 6 subfolders** (32 loose files moved via `git mv`)
+- `shells/`: dock.css, dock.js, island.css, notch.js, shell-runtime.js
+- `menus/`: bar-menu.css/.js, wheel-menu.css/.js
+- `media/`: media-panel.css/.js, media-wheel.js
+- `tools/`: shelf.js, clipboard.js, desktop-tools.css/.js, conversion-shell.css/.js, compression-panel.css/.js
+- `surface/`: shell-glass.css, shell-motion.css, surface-themes.css, desktop-effects.css/.js, dock-skins.css/.js, live-video.css/.js, pets.css/.js
+- `icons/`: shell-icons.svg
+
+**4. References updated (zero-breakage rule — 0 stale refs left)**
+- `public/index.html`, `public/dock.html`, `settings.html` — all `<script>`/`<link>` refs updated to subfolder prefixes
+- `src/services/media.ts` — `/media-panel.css` → `/media/media-panel.css`, `/media-wheel.js` → `/media/media-wheel.js`, `/media-panel.js` → `/media/media-panel.js`
+- 9 `shell-icons.svg` refs → `icons/shell-icons.svg`: 5 public JS files + `MenuControls.tsx`, `MenuSpecimen.tsx`, `PreviewStage.tsx`
+- `tests/step9-wheel-math.mjs` — `../public/wheel-menu.js` → `../public/menus/wheel-menu.js`
+- `tests/step13-media-ring.mjs` — `../public/media-wheel.js` → `../public/media/media-wheel.js`
+- Stale-path audit confirmed `0` leftover references to old paths in active code
+
+**5. Rust settings consolidation** (completed earlier this session)
+- `src-tauri/src/settings_*.rs` → `src-tauri/src/settings/{clipboard_fields,conv,media_fields,menu,shelf_fields}.rs`
+- Removed 5 `#[path]` attributes from `settings.rs`; `cargo check` clean
+
+**6. Documentation written/updated**
+- `docs/FOLDER_STRUCTURE.md` rewritten — full tree, what-moved table, protected-paths list, "where does a new X go?" cheat sheet, maintenance rules
+- Root `README.md` — project overview, quick-start, docs index, separate-website note, constraints
+- `docs/CLAUDE.md` / `docs/AGENTS.md` — paths updated to `docs/`; zero-breakage rule reinforced
+
+### Files touched
+
+| Area | Files | Change |
+|---|---|---|
+| Renamed (git mv) | PROGRESS.md, RUN_STEPS.md, FOLDER_STRUCTURE.md → docs/ | tracked move |
+| Renamed (git mv) | 5 `src-tauri/src/settings_*.rs` → `src-tauri/src/settings/*` | tracked move |
+| Renamed (git mv) | 32 `public/*.js`/`*.css` → `public/{shells,menus,media,tools,surface}/` + `shell-icons.svg` → `public/icons/` | tracked move |
+| Deleted | `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md`, `docs/FEATURES.md`, root `diag-compression-320.png`, `.venv/`, `.pytest_cache/` | removed |
+| Deleted | 20 Rust orphan files in `src-tauri/src/{core,commands,security,services,platform/macos}/` | removed |
+| Deleted | 11 frontend 0-byte files in `src/main.tsx`, `src/app/`, `src/styles/`, `src/features/notch/` | removed |
+| Modified | `settings.html`, `public/index.html`, `public/dock.html`, `src/services/media.ts`, `src-tauri/src/settings.rs`, `.gitignore` | reference updates |
+| Modified | `MenuControls.tsx`, `MenuSpecimen.tsx`, `PreviewStage.tsx`, 5 public JS files | `shell-icons.svg` → `icons/shell-icons.svg` |
+| Modified | `tests/step9-wheel-math.mjs`, `tests/step13-media-ring.mjs` | import path updates |
+| Added | `docs/FOLDER_STRUCTURE.md`, root `README.md` | new docs |
+
+### Verification gate — full pass (2026-12-20)
+| # | Check | Result |
+|---|---|---|
+| 1 | `npm run typecheck` | PASS (exit 0) |
+| 2 | `npm run build` | PASS (469 modules, 3.53s) |
+| 3 | CSP + 100% dist asset resolution | PASS (74/74 local refs resolve on index/dock/settings; `script-src 'self'`, `img-src 'self' data:` via tauri.conf.json) |
+| 4 | Stale-path grep audit | PASS (0 leftover references to old moved/deleted paths) |
+| 5 | Node geometry: `step9-wheel-math.mjs` | PASS (5/5) |
+| 5 | Node geometry: `step13-media-ring.mjs` | PASS (exit 0) |
+| 6 | Chromium: `step82-browser.py` | PASS (10/10) |
+| 6 | Chromium: `step10-browser.py` | PASS (6/6) |
+| 6 | Chromium: `step10-shells.py` | PASS (18/18) |
+| 6 | Chromium: `step101-conversion.py` | PASS (6/6) |
+| 6 | Chromium: `step101-settings.py` | PASS (10 groups) |
+| 6 | Chromium: `step101-wheel.py` | PASS |
+| 6 | Chromium: `step11-compression-ui.py` | PASS (14/14) |
+| 6 | Chromium: `step12-inline.py` | PASS (28/28) |
+| 6 | Chromium: `step12-motion.py` | PASS |
+| 6 | Chromium: `step13-media-ui.py` | PASS (6/6) |
+| 6 | Chromium: `step14-ui.py` | PASS (4/4) |
+| 6 | Chromium: `reliability_browser.py` | PASS |
+| 7 | `cargo test --lib --features tauri/custom-protocol` | PASS (137/137) |
+| 8 | `cargo clippy -D warnings --all-targets` | PASS (no issues) |
+| 9 | `cargo build --bin startup --features tauri/custom-protocol` | PASS (startup.exe 22,749,696 bytes @ 2026-12-20 5:21:08 PM) |
+| 10 | Protected assets `cat_sleeping.json` + `vendor/lottie.min.js` | byte-identical (`git diff --stat` empty) |
+| 10 | Attribution scan (src-tauri/src, src, public, tests, docs/FOLDER_STRUCTURE.md, docs/PROGRESS.md) | 0 real hits (4 doc mentions of CLAUDE.md/AGENTS.md/assistant, not co-author trailers) |
+
+### Pre-existing failing suites (do NOT fix)
+`step9-browser`, `step101-shell-effects`, `step11-motion` — confirmed zero NEW 404/path/missing-file errors; failures are pre-existing UI/animation assertions unrelated to this cleanup.
+
+### Commit/push status
+Nothing committed or pushed. Branch `dev/notch-tray-fixes` has all changes in the working tree only.
+

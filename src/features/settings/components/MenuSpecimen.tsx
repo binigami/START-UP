@@ -39,7 +39,7 @@ export function InlineMenu({s,kind,close,settings,hide,focus,clock,visible=true,
   const live=useRef({close,settings,hide,onClosed,edge,carrier});live.current={close,settings,hide,onClosed,edge,carrier};
   useLayoutEffect(()=>{const target=host.current,factory=kind==="bar"?window.StartupBarMenu:window.StartupWheel;if(!target||!factory)return;
     const node=kind==="bar"?document.createElement("time"):undefined;clockNode.current=node??null;
-    const a=mountPreview(factory,target,kind,{carrier:()=>live.current.carrier?.()??null,iconUrl:"./shell-icons.svg",clockElement:node,onClose:()=>live.current.close(),onSettings:()=>live.current.settings(),
+    const a=mountPreview(factory,target,kind,{carrier:()=>live.current.carrier?.()??null,iconUrl:"./icons/shell-icons.svg",clockElement:node,onClose:()=>live.current.close(),onSettings:()=>live.current.settings(),
       onSelect:slot=>{if(slot.kind==="settings")live.current.settings();else if(slot.kind==="hide_dock")live.current.hide?.()}});
     api.current=a;return()=>{a.destroy();api.current=null;clockNode.current=null};},[kind]);
   useLayoutEffect(()=>{api.current?.update(s)},[s,kind]);
@@ -61,7 +61,7 @@ export function MenuSpecimen({s,kind,change,onSettings}:{s:Settings;kind:"bar"|"
   useLayoutEffect(()=>{
     const host=specimen.current,factory=bar?window.StartupBarMenu:window.StartupWheel;if(!host||!factory)return;
     const close=()=>{setOpen(false);requestAnimationFrame(()=>focusTrigger.current?.focus({preventScroll:true}))};
-    const renderer=mountPreview(factory,host,kind,{iconUrl:"./shell-icons.svg",onClose:close,onSettings:()=>callbacks.current.onSettings(),onSelect:slot=>{
+    const renderer=mountPreview(factory,host,kind,{iconUrl:"./icons/shell-icons.svg",onClose:close,onSettings:()=>callbacks.current.onSettings(),onSelect:slot=>{
       if(slot.kind==="settings")callbacks.current.onSettings();
       else if(slot.kind==="hide_dock"){callbacks.current.change({dock_enabled:false});close();setStatus("Dock hidden.");}
     }});api.current=renderer;

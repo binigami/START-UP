@@ -670,7 +670,7 @@ export function DockPlayground({
                 <svg viewBox="0 0 24 24">
                   <use
                     href={
-                      "./shell-icons.svg#" +
+                      "./icons/shell-icons.svg#" +
                       (icon === "toggle-bar"
                         ? s.bar_enabled
                           ? "hide"

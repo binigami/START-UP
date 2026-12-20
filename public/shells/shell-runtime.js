@@ -22,7 +22,7 @@
   const warn = (cmd,e) => console.warn('[shell] Rust '+cmd+' failed:',e);
   const icon = id => {
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),use=document.createElementNS(svg.namespaceURI,'use');
-    svg.setAttribute('aria-hidden','true');use.setAttribute('href','./shell-icons.svg#'+id);svg.append(use);return svg;
+    svg.setAttribute('aria-hidden','true');use.setAttribute('href','./icons/shell-icons.svg#'+id);svg.append(use);return svg;
   };
   function create(kind,hooks) {
     let settings={...base},layout=null,shown=!native,menu=null,menuPoint=null,menuSignature='';

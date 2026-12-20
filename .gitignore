@@ -9,3 +9,10 @@ dist/
 
 # Tauri
 src-tauri/target/
+
+# Python (local Playwright/venv + pytest caches — never committed)
+.venv/
+.pytest_cache/
+
+# Diagnostics (local-only screenshots; never committed)
+diag-*.png

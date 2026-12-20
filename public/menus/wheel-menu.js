@@ -131,7 +131,7 @@
         const mid=(inner+artR)/2,space=artR-inner;
         const labelOK=mode!=='center_only'&&space>25, bx=vec(angle,mid,shape),iconSize=labelOK?Math.min(23,Math.max(13,space*.29)):Math.min(26,space*.63);
         const ix=bx[0]-iconSize/2, iy=bx[1]-iconSize/2-(labelOK?6:0);
-        tag('use',{href:(options.iconUrl||'./shell-icons.svg')+'#'+({shelf:'mh-shelf',clipboard:'mh-clipboard',media:'mh-music'}[slot.kind]||slot.icon),x:ix,y:iy,width:iconSize,height:iconSize,class:'s9-glyph','aria-hidden':'true'},g);
+        tag('use',{href:(options.iconUrl||'./icons/shell-icons.svg')+'#'+({shelf:'mh-shelf',clipboard:'mh-clipboard',media:'mh-music'}[slot.kind]||slot.icon),x:ix,y:iy,width:iconSize,height:iconSize,class:'s9-glyph','aria-hidden':'true'},g);
         if(labelOK){
           const t=tag('text',{x:bx[0],y:bx[1]+(mode==='always'?16:14),class:'s9-wedge-label','aria-hidden':'true'},g);
           const width=Math.max(18,Math.min(74,mid*Math.sin(half)*1.45,(space*.88))); 

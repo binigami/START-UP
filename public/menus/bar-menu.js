@@ -12,7 +12,7 @@
   function glyph(name){
     const svg=document.createElementNS(NS,'svg'),use=document.createElementNS(NS,'use');
     svg.setAttribute('aria-hidden','true');svg.setAttribute('viewBox','0 0 24 24');
-    use.setAttribute('href','./shell-icons.svg#'+(icons.includes(name)?name:'square'));svg.append(use);return svg;
+    use.setAttribute('href','./icons/shell-icons.svg#'+(icons.includes(name)?name:'square'));svg.append(use);return svg;
   }
   function mount(host,options={}) {
     const root=node('div','sb9'),head=node('div','sb9-head'),title=node('div','sb9-heading'),readout=node('span','sb9-edition','01 / 01');

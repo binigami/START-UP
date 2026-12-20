@@ -73,15 +73,10 @@ bound!(read_dock_orb_size_px, 44, 68);
 bound!(read_dock_idle_opacity_pct, 40, 100);
 bound!(read_dock_hover_scale_pct, 100, 115);
 
-#[path = "settings_clipboard.rs"]
 mod clipboard_fields;
-#[path = "settings_conv.rs"]
 mod conv;
-#[path = "settings_media.rs"]
 mod media_fields;
-#[path = "settings_menu.rs"]
 mod menu;
-#[path = "settings_shelf.rs"]
 mod shelf_fields;
 pub use menu::{
     BarAnimSpeed, BarMenuLayout, BarOpenTrigger, BarTabTransition, MenuSlot, WheelAnimSpeed,

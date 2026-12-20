@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import '../public/media-wheel.js';
+import '../public/media/media-wheel.js';
 const {fraction,pages,page,stamp,position}=globalThis.MediaWheel;
 for(const [x,y,n] of [[0,-1,0],[1,0,.25],[0,1,.5],[-1,0,.75],[Math.sin(2*Math.PI),-1,0]]) assert.ok(Math.abs(fraction(x,y)-n)<1e-10);
 for(const n of [0,1,6,7,12,13,40]){
