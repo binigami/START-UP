@@ -122,18 +122,18 @@ def bar_settings(page, url, shots):
     snap(page, shots, "bar-menu-grid-cards")
     choose(page, "Split panel")
     watch_write(page, "p=>p.bar_menu_layout==='split_panel'")
-    choose(page, "Edit Placeholder 1", "button")
-    label = page.get_by_role("textbox", name="Rename Placeholder 1")
+    choose(page, "Edit Shelf", "button")
+    label = page.get_by_role("textbox", name="Rename Shelf")
     label.fill("Studio Slot")
     label.press("Enter")
     watch_write(page, "p=>p.bar_slots?.[0]?.label==='Studio Slot'")
     choose(page, "Move Studio Slot down", "button")
     watch_write(page, "p=>p.bar_slots?.[1]?.label==='Studio Slot'")
     choose(page, "Reset bar slots to defaults", "button")
-    watch_write(page, "p=>p.bar_slots?.[0]?.label==='Placeholder 1'")
-    expect(page.get_by_role("button", name="Edit Placeholder 1")).to_be_visible()
+    watch_write(page, "p=>p.bar_slots?.[0]?.label==='Shelf'")
+    expect(page.get_by_role("button", name="Edit Shelf")).to_be_visible()
     if box.get_attribute("data-open") == "true":
-        box.get_by_role("button", name="Placeholder 1").first.focus()
+        box.get_by_role("button", name="Shelf").first.focus()
         page.keyboard.press("Escape")
         expect(box).to_have_attribute("data-open", "false")
 
@@ -173,6 +173,17 @@ def runtime_bar(page, url, shots):
     expect(root).to_have_attribute("data-s", "idle")
     root.click()
     expect(root).to_have_attribute("data-s", "expanded")
+    slots = root.locator(".sb9-slot")
+    expect(slots).to_have_text(["Shelf", "Clipboard", "Media", "Settings"])
+    slots.first.focus()
+    page.keyboard.press("ArrowRight")
+    expect(slots.nth(1)).to_be_focused()
+    snap(page, shots, "desktop-bar-default")
+    page.evaluate("""qa.publish({bar_slots:[
+        {id:'custom',kind:'placeholder',label:'Placeholder 1',icon:'square',enabled:true},
+        {id:'shelf',kind:'shelf',label:'Shelf',icon:'layers',enabled:true},
+        {id:'more',kind:'more',label:'More',icon:'more',enabled:true},
+        {id:'settings',kind:'settings',label:'Settings',icon:'settings',enabled:true}]})""")
     expect(page.get_by_role("button", name="Placeholder 1", exact=True)).to_be_visible()
     page.get_by_role("button", name="Placeholder 1", exact=True).focus()
     page.keyboard.press("Enter")

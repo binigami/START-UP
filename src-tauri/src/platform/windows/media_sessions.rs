@@ -298,7 +298,7 @@ fn read(session: &Session, t: &mut Track, metadata: bool, art: bool) {
             .unwrap_or_default();
     }
 }
-fn media_key(v: VIRTUAL_KEY) -> bool {
+pub(super) fn media_key(v: VIRTUAL_KEY) -> bool {
     unsafe {
         let input = |flags| INPUT {
             r#type: INPUT_KEYBOARD,

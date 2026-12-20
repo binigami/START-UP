@@ -34,6 +34,7 @@
  interact(true);
  try{
  await call(action,id);
+ if(current()==='shelf')ShelfView.invalidate(action,id);
  if(action==='copy'||action==='drag'||action==='reveal'){if(action==='copy')flash('Copied');return}
  if(action==='merge'){selected=[];view='shelf'}
  confirm=false;await refresh();
@@ -59,7 +60,24 @@
  try{const data=await call('list');if(ticket!==seq)return;rows=data||[];selected=selected.filter(id=>rows.some(r=>r.id===id&&!r.missing));render()}catch(e){flash(e)}
  }
  function picker(id){stop();view='merge';selected=id?[id]:[];index=0;render()}
- function toggle(id){selected=selected.includes(id)?selected.filter(v=>v!==id):[...selected,id];render()}
+ function patchSelection(){
+ if(radial){render();return}
+ const pages=new Map(selected.map((id,i)=>[id,i+1]));
+ for(const tile of root.querySelectorAll('.dt-tile[data-id]')){
+ const page=pages.get(tile.dataset.id),badge=tile.querySelector('.dt-number');
+ tile.dataset.selected=String(!!page);tile.setAttribute('aria-pressed',String(!!page));
+ if(!page)badge?.remove();
+ else if(!badge)tile.append(node('b','dt-number',page));
+ else if(badge.textContent!==String(page))badge.textContent=page;
+ }
+ const all=root.querySelector('.dt-select-all'),submit=root.querySelector('.dt-submit');
+ for(const [b,label] of [[all,selected.length===filtered().length?'Deselect All':'Select All'],[submit,'Merge into PDF ('+selected.length+')']]){
+ b.title=b.textContent=label;b.setAttribute('aria-label',label)
+ }
+ submit.disabled=!selected.length
+ }
+ function toggle(id){selected=selected.includes(id)?selected.filter(v=>v!==id):[...selected,id];patchSelection()}
+ function selectAll(){const items=filtered();selected=items.length===selected.length?[]:items.map(r=>r.id);patchSelection()}
  function page(delta){const n=MediaWheel.pages(filtered().length);index=(index+delta+n)%n;render()}
  const filtered=()=>view==='merge'?rows.filter(r=>r.image&&!r.missing):view==='shelf'?rows.filter(r=>filter==='All'||r.bookmark):rows.filter(r=>(filter==='All'||(filter==='Pinned'?r.pinned:r.kind===filter))&&r.name.toLowerCase().includes(search.toLowerCase()));
  function render(){
@@ -70,7 +88,7 @@
  root.replaceChildren();root.dataset.view=view;root.dataset.quiet=String(document.documentElement.dataset.quiet==='true');
  const items=filtered();index=Math.min(index,MediaWheel.pages(items.length)-1);
  const ctx={node,icon,button,act,call,back,flash,root,items,rows,settings:get(),interact,picker,view,selected,toggle,index,render,
- selectAll:()=>{selected=items.length===selected.length?[]:items.map(r=>r.id);render()},
+ selectAll,merge:()=>act('merge',selected),
  setFilter:v=>{filter=v;index=0;render()},filter,search,setSearch:v=>{search=v;render()}};
  if(radial){
  const devices=items.map(r=>({...r,icon:r.kind==='file'?'shelf':r.kind?'clipboard':r.image?'grid':'shelf',active:r.pinned||r.id===highlight||selected.includes(r.id)}));
@@ -100,7 +118,7 @@
  }
  const list=node('div','dt-items'),foot=node('div','dt-foot');root.append(list,foot);
  if(view!=='merge'&&rows.length)header.append(button('Clear All',()=>{confirm=true;render();schedule()}));
- if(view==='clipboard')ClipboardView.draw(ctx,list,foot);else ShelfView.draw(ctx,list,foot,highlight);
+ if(view==='clipboard')ClipboardView.draw(ctx,list,foot);else {ShelfView.draw(ctx,list,foot,highlight);if(view==='merge')patchSelection()}
  if(!items.length)list.append(node('span','dt-empty',view==='shelf'?'Drop files on the Shelf target':view==='merge'?'No available images':'No matches'));
  list.scrollTop=scroll;
  if(focused){const input=root.querySelector('input');input?.focus({preventScroll:true});input?.setSelectionRange(search.length,search.length)}

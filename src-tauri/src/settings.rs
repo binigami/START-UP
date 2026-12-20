@@ -732,11 +732,9 @@ mod tests {
           "bar_show_labels": true,
           "bar_default_slot": "last_used",
           "bar_slots": [
-            {"id":"placeholder_1","label":"Placeholder 1","icon":"square","kind":"placeholder","enabled":true},
-            {"id":"placeholder_2","label":"Placeholder 2","icon":"diamond","kind":"placeholder","enabled":true},
-            {"id":"placeholder_3","label":"Placeholder 3","icon":"circle","kind":"placeholder","enabled":true},
-            {"id":"placeholder_4","label":"Placeholder 4","icon":"triangle","kind":"placeholder","enabled":true},
-            {"id":"more","label":"More","icon":"more","kind":"more","enabled":true},
+            {"id":"placeholder_2","label":"Shelf","icon":"diamond","kind":"shelf","enabled":true},
+            {"id":"placeholder_3","label":"Clipboard","icon":"circle","kind":"clipboard","enabled":true},
+            {"id":"placeholder_4","label":"Media","icon":"circle","kind":"media","enabled":true},
             {"id":"settings","label":"Settings","icon":"settings","kind":"settings","enabled":true}
           ],
           "wheel_shape": "segmented_ring",
@@ -821,10 +819,6 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .extend(studio_defaults.as_object().unwrap().clone());
-        for i in [1, 2] {
-            expected["bar_slots"][i] = expected["wheel_slots"][i].clone();
-        }
-        expected["bar_slots"][3] = json!({"id":"placeholder_4","label":"Media","icon":"circle","kind":"media","enabled":true});
         let media = json!({
           "media_enabled": true,
           "media_progress_wave_animate": true,
@@ -1140,7 +1134,7 @@ mod tests {
                 if broken == "wheel_slots" {
                     "This PC"
                 } else {
-                    "Placeholder 1"
+                    "Shelf"
                 }
             );
         }
@@ -1169,18 +1163,18 @@ mod tests {
         rows[1]["label"] = json!("文".repeat(50));
         rows[2]["icon"] = json!("not_an_icon");
         let s = cfg
-            .patch(json!({"bar_slots":rows,"bar_default_slot":"placeholder_1"}))
+            .patch(json!({"bar_slots":rows,"bar_default_slot":"placeholder_2"}))
             .unwrap();
         assert_eq!(s.bar_slots[0].label, "Hello x 🙂");
         assert_eq!(s.bar_slots[1].label.chars().count(), 32);
-        assert_eq!(s.bar_slots[2].icon, "square");
-        assert_eq!(s.bar_default_slot, "placeholder_1");
+        assert_eq!(s.bar_slots[2].icon, "circle");
+        assert_eq!(s.bar_default_slot, "placeholder_2");
         let mut rows = serde_json::to_value(&s.bar_slots).unwrap();
         rows[0]["enabled"] = json!(false);
         let s = s.patch(json!({"bar_slots":rows})).unwrap();
         assert_eq!(s.bar_default_slot, "last_used");
         let mut invalid = serde_json::to_value(&s.bar_slots).unwrap();
-        invalid[1]["id"] = json!("placeholder_1");
+        invalid[1]["id"] = json!("placeholder_2");
         assert!(s.patch(json!({"bar_slots":invalid})).is_err());
         let hide = json!({"id":"hide_dock","kind":"hide_dock","label":"Hide Dock","icon":"hide","enabled":true});
         assert!(s.patch(json!({"bar_slots":[hide]})).is_err());

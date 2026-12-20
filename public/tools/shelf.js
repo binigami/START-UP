@@ -1,5 +1,17 @@
 (()=>{
  let queue=Promise.resolve();
+ const thumbnails=new Map(),sizes=new Map();
+ function invalidate(action,id){
+ if(action==='remove'){thumbnails.delete(id);sizes.delete(id)}
+ if(action==='clear'||action==='clear_all'){thumbnails.clear();sizes.clear()}
+ }
+ function sync(rows){
+ const live=new Map(rows.filter(r=>r.image&&!r.missing).map(r=>[r.id,r.bytes]));
+ for(const [id,bytes] of sizes)if(!live.has(id)||live.get(id)!==bytes)invalidate('remove',id)
+ }
+ function paint(el,src,ctx){
+ const img=ctx.node('img','dt-thumb');img.alt='';img.draggable=false;img.src=src;el.replaceChildren(img)
+ }
  const observers=new WeakMap();
  function cleanup(root){
  const old=observers.get(root);
@@ -17,8 +29,10 @@
  if(!row)continue;
  queue=queue.then(async()=>{
  if(!el.isConnected)return;
- const src=await ctx.call('thumb',row.id);if(!src||!el.isConnected)return;
- const img=ctx.node('img','dt-thumb');img.alt='';img.src=src;el.replaceChildren(img)
+ const src=thumbnails.get(row.id)||await ctx.call('thumb',row.id);
+ if(!src||!el.isConnected)return;
+ if(thumbnails.size>=64)invalidate('remove',thumbnails.keys().next().value);
+ thumbnails.set(row.id,src);sizes.set(row.id,row.bytes);paint(el,src,ctx)
  }).catch(()=>{})
  }
  });
@@ -28,7 +42,7 @@
  function thumb(el,row,ctx,obs){
  el.append(ctx.icon(row.image?'grid':'shelf'));
  if(!row.image||row.missing||!ctx.settings.shelf_show_thumbnails||!obs)return;
- obs.observe(el,row)
+ if(thumbnails.has(row.id))paint(el,thumbnails.get(row.id),ctx);else obs.observe(el,row)
  }
  function draggable(el,row,ctx){
  if(row.missing)return;
@@ -43,35 +57,40 @@
  el.addEventListener('click',e=>{if(drag){e.stopImmediatePropagation();e.preventDefault();drag=false}},true)
  }
  function draw(ctx,list,foot,highlight){
- const {node,button,items,rows,act,view,selected,toggle,picker,filter,setFilter,back}=ctx;
+ const {node,button,items,rows,act,view,toggle,picker,filter,setFilter,back}=ctx;
+ sync(rows);
  const obs=createObserver(ctx);
+ const grid=node('div','dt-media-grid');
+ if(items.some(r=>r.image&&!r.missing))list.append(grid);
  if(view==='merge'){
- list.classList.add('dt-grid');
+
  for(const item of items){
- const i=selected.indexOf(item.id);
+
  const tile=button(item.name,()=>toggle(item.id));tile.classList.add('dt-tile');tile.dataset.id=item.id;
  const image=node('span','dt-photo');tile.replaceChildren(image);thumb(image,item,ctx,obs);
- if(i>=0)tile.append(node('b','dt-number',i+1));list.append(tile)
+ grid.append(tile)
  }
- const submit=button('Merge into PDF ('+selected.length+')',()=>act('merge',selected));submit.disabled=!selected.length;
- foot.append(button('Cancel',back),button(selected.length===items.length?'Deselect All':'Select All',ctx.selectAll),submit);return
+ const submit=button('Merge into PDF',ctx.merge),all=button('Select All',ctx.selectAll);
+ submit.classList.add('dt-submit');all.classList.add('dt-select-all');
+ foot.append(button('Cancel',back),all,submit);return
  }
  for(const item of items){
+ const preview=item.image&&!item.missing;
  const row=node('div','dt-item');row.dataset.id=item.id;row.dataset.highlight=String(highlight===item.id);
  const title=button(item.name,()=>act('copy',item.id));title.disabled=item.missing;title.classList.add('dt-name');
  const cover=node('span','dt-photo');thumb(cover,item,ctx,obs);const label=node('span','',item.name);label.dir='auto';
- title.replaceChildren(cover,label);draggable(title,item,ctx);row.append(title);
- if(item.missing||item.origin==='download')row.append(node('small','',item.missing?'Missing':'Download'));
+ title.replaceChildren(cover);if(!preview||!ctx.settings.shelf_show_thumbnails)title.append(label);draggable(title,item,ctx);row.append(title);
+ if(!preview&&(item.missing||item.origin==='download'))row.append(node('small','',item.missing?'Missing':'Download'));
  const actions=node('div','dt-actions');
  for(const [k,name,glyph] of [['pin',item.pinned?'Unpin':'Pin','pin'],['bookmark',item.bookmark?'Unbookmark':'Bookmark','bookmark'],['merge','Merge into PDF','merge'],['copy','Copy file','copy'],['reveal','Reveal in Explorer','reveal'],['remove','Remove from Shelf','remove']]){
  if(k==='merge'&&!item.image||item.missing&&['merge','copy','reveal'].includes(k))continue;
  const b=button(name,()=>k==='merge'?picker(item.id):act(k,item.id),glyph);
  b.dataset.active=String(k==='pin'&&item.pinned||k==='bookmark'&&item.bookmark);actions.append(b)
  }
- row.append(actions);list.append(row)
+ row.append(actions);(preview?grid:list).append(row)
  }
  for(const k of ['All','Bookmarks']){const b=button(k,()=>setFilter(k));b.dataset.active=String(k===filter);foot.append(b)}
  if(rows.some(r=>r.image&&!r.missing))foot.append(button('Merge into PDF',()=>picker()))
  }
- window.ShelfView={draw,draggable,cleanup}
+ window.ShelfView={draw,draggable,cleanup,invalidate}
 })();

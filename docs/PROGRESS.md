@@ -498,3 +498,40 @@ Nothing committed or pushed. Branch `dev/notch-tray-fixes` has all changes in th
 - `cargo clippy --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --all-targets -- -D warnings`: PASS (0 warnings)
 - `cargo build --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup`: PASS (`startup.exe`, 22,774,272 bytes @ 2026-12-20 8:26:47 PM)
 - Protected assets `public/cat_sleeping.json` + `public/vendor/lottie.min.js`: byte-identical (`git diff --stat` empty)
+
+## 2026-12-20 — Pass 2 · USB volume recovery, desktop controls and release benchmark
+
+- The MTA media worker already used CLSCTX_ALL but retried the same scalar write on eMultimedia. Volume writes now resolve a fresh eRender/eConsole endpoint. Notifications and readback follow eConsole. E_HANDLE and E_NOTIMPL use bounded endpoint steps to preserve channel balance, then paired volume keys with readback. Mute checks state before sending one toggle. Device invalidation retries the resolved target.
+- Merge selection used to rebuild every tile. Patch badges, pressed state and counts in place. Cache 64 thumbnails, invalidate on removal, clear or current byte-size change, and separate image previews from file rows with a 5px scrollbar.
+- Split bar drops into primary actions and format pills with matching hit order and hidden telemetry. Retain stable IDs for Shelf, Clipboard, Media and Settings, migrate only exact presets, and keep custom actions. Use four Settings elevations, semantic strokes and visible keyboard focus.
+- Passed typecheck, Vite build (469 modules), production CSP and 74/74 local references. Node step9-wheel-math.mjs 5/5 and step13-media-ring.mjs 25/25 cases (32 assertions).
+- Chromium sequentially passed 160/160 across 15 suites. A Settings startup timeout passed on rerun. Drop tests now measure the expanded format strip and check the original format ID.
+  - step9-browser.py 16/16, step82-browser.py 10/10, step10-browser.py 6/6, step10-shells.py 18/18, reliability_browser.py 4/4
+  - step101-conversion.py 6/6, step101-settings.py 10/10, step101-shell-effects.py 4/4, step101-wheel.py 6/6
+  - step11-compression-ui.py 14/14, step11-motion.py 6/6, step12-inline.py 28/28, step12-motion.py 10/10, step13-media-ui.py 6/6, step14-ui.py 16/16
+- Locked custom-protocol Rust library tests 141/141, all-target Clippy 0 warnings after using then_some, optimized release build 7m 41s. D:\Caches\cargo-target\release\startup.exe measured 7,468,032 bytes at 2026-12-20 21:51:38 +05:00. Protected asset diff empty and attribution scan clean.
+- Live Windows 11 checks remain for the Speakers (5- USB Audio...) slider, Dock volume keys, mute, unplug/replug and split-role defaults, Explorer drops at mixed DPI, DWM and WebView2 rendering. No executable launch.
+- Modified files
+  - docs/PROGRESS.md
+  - public/menus/bar-menu.css
+  - public/menus/bar-menu.js
+  - public/surface/desktop-effects.css
+  - public/tools/conversion-shell.css
+  - public/tools/conversion-shell.js
+  - public/tools/desktop-tools.css
+  - public/tools/desktop-tools.js
+  - public/tools/shelf.js
+  - src-tauri/src/platform/windows/audio_output.rs
+  - src-tauri/src/platform/windows/media_sessions.rs
+  - src-tauri/src/settings.rs
+  - src-tauri/src/settings/menu.rs
+  - src-tauri/src/shelf.rs
+  - src/features/settings/gallery.css
+  - src/features/settings/menuSettings.ts
+  - src/features/settings/settings.css
+  - src/features/settings/studio.css
+  - tests/step10-browser.py
+  - tests/step10-shells.py
+  - tests/step101-conversion.py
+  - tests/step14-ui.py
+  - tests/step9-browser.py

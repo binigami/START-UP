@@ -68,6 +68,7 @@ fn action(id: &str, label: &str, icon: &str, kind: MenuSlotKind) -> MenuSlot {
 pub(super) fn default_bar_slots() -> Vec<MenuSlot> {
     let mut rows = media_bar();
     add_tools(&mut rows);
+    rows.retain(|row| !matches!(row.kind, MenuSlotKind::Placeholder | MenuSlotKind::More));
     rows
 }
 fn add_tools(rows: &mut [MenuSlot]) {
@@ -86,7 +87,9 @@ fn media_bar() -> Vec<MenuSlot> {
     rows
 }
 pub(super) fn legacy_bar(rows: &[MenuSlot]) -> bool {
-    rows == legacy_slots(6) || rows == media_bar()
+    let mut tools = media_bar();
+    add_tools(&mut tools);
+    rows == legacy_slots(6) || rows == media_bar() || rows == tools
 }
 fn legacy_slots(count: u8) -> Vec<MenuSlot> {
     let mut rows: Vec<_> = (1..=match count {
@@ -339,5 +342,25 @@ mod launcher_tests {
         assert_eq!(resize_wheel(authored.clone(), 6), authored);
         assert!(!valid_row(&default_wheel_slots(6)[0], false, &[]));
         assert!(valid_row(&default_wheel_slots(6)[0], true, &[]));
+    }
+}
+
+#[cfg(test)]
+mod bar_tests {
+    use super::*;
+
+    #[test]
+    fn migrate_only_unmodified_presets() {
+        let mut tools = media_bar();
+        add_tools(&mut tools);
+        for mut rows in [legacy_slots(6), media_bar(), tools] {
+            assert!(legacy_bar(&rows));
+            rows[0].enabled = false;
+            assert!(!legacy_bar(&rows));
+            rows[0].enabled = true;
+            rows.swap(1, 2);
+            assert!(!legacy_bar(&rows));
+        }
+        assert!(!legacy_bar(&default_bar_slots()));
     }
 }

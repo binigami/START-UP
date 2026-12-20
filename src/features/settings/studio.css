@@ -1,7 +1,6 @@
 /* Settings Studio. The live shells never load this stylesheet or React. */
 .studio {
   --acc: var(--studio-accent, #a9bfff);
-  --line: #b4c5fb22;
   --fg: #f0f2fb;
   --fg2: #b3bcd1;
   --ink: #090b13;
@@ -93,7 +92,7 @@
 .v-live {
   margin-top: 29px;
   padding: 15px 6px 0;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--stroke-subtle);
 }
 .v-live .nav-label {
   margin: 0 0 9px;
@@ -102,7 +101,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  border: 1px solid var(--line);
+  border: 0;
   background: #181e2e;
   border-radius: 99px;
   padding: 7px 9px;
@@ -632,7 +631,7 @@
   align-items: center;
   gap: 4px;
   padding: 3px 8px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--stroke-subtle);
   border-radius: 5px;
   background: #20283a;
   color: #cdd9f4;
@@ -800,7 +799,7 @@
 .v-reset-panel {
   position: relative;
   isolation: isolate;
-  border: 1px solid var(--line);
+  border: 1px solid var(--stroke-subtle);
   border-radius: 12px;
   background: linear-gradient(137deg, #1c202eaa, #131621 47%, #10131c);
   box-shadow:
@@ -839,7 +838,7 @@
   width: 34px;
   height: 34px;
   border-radius: 9px;
-  border: 1px solid #b9c9f327;
+  border: 0;
   background: linear-gradient(145deg, #2d3449, #202637);
   color: var(--acc);
   box-shadow: inset 0 1px #ffffff0a;
@@ -896,7 +895,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border: 1px solid #c7d5ff1a;
+  border: 1px solid transparent;
   border-radius: 6px;
   padding: 6px 10px;
   color: #c7cfe0;
@@ -910,7 +909,7 @@
   position: relative;
 }
 .choice.selected {
-  border-color: color-mix(in srgb, var(--acc) 53%, #354157);
+  border-color: var(--stroke-active);
   color: #f2f7ff;
 }
 .v-selected {
@@ -965,7 +964,7 @@
   padding: 8px 10px;
   gap: 14px;
   border-radius: 8px;
-  border: 1px solid #b9c9f31a;
+  border: 0;
   background: #161b27;
 }
 .v-toggle-text {
@@ -1036,14 +1035,14 @@
 .v-presets button {
   font-size: 10px;
   padding: 4px 8px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--stroke-subtle);
   border-radius: 20px;
   color: #c2cbdd;
   background: #181d2a;
 }
 .v-presets button[aria-pressed="true"] {
   background: color-mix(in srgb, var(--acc) 20%, #171b28);
-  border-color: color-mix(in srgb, var(--acc) 53%, #343a50);
+  border-color: var(--stroke-active);
 }
 .v-presets small {
   font-size: 9px;
@@ -1130,7 +1129,7 @@
   min-height: 47px;
   padding: 7px var(--inset);
   background: linear-gradient(115deg, #171c28e8, #0d1018f0);
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--stroke-subtle);
   z-index: 3;
 }
 .studio-actions.dirty {

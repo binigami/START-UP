@@ -4,9 +4,9 @@
   'use strict';
   const NS='http://www.w3.org/2000/svg';
   const icons=['square','diamond','circle','triangle','hexagon','layers','more','settings','hide','grid','star','plus'];
-  const defaults=['square','diamond','circle','triangle','more','settings'].map((icon,i)=>({
-    id:i<4?'placeholder_'+(i+1):icon,label:i<4?'Placeholder '+(i+1):i===4?'More':'Settings',icon,
-    kind:i<4?'placeholder':icon,enabled:true,...(i===1?{kind:'shelf',label:'Shelf'}:i===2?{kind:'clipboard',label:'Clipboard'}:i===3?{kind:'media',label:'Media'}:{})
+  const defaults=['Shelf','Clipboard','Media','Settings'].map((label,i)=>({
+    id:i<3?'placeholder_'+(i+2):'settings',label,icon:['diamond','circle','circle','settings'][i],
+    kind:label.toLowerCase(),enabled:true
   }));
   function node(tag,cls,txt){const n=document.createElement(tag);n.className=cls;if(txt!==undefined)n.textContent=txt;return n}
   function glyph(name){
@@ -16,8 +16,8 @@
   }
   function mount(host,options={}) {
     const root=node('div','sb9'),head=node('div','sb9-head'),title=node('div','sb9-heading'),readout=node('span','sb9-edition','01 / 01');
-    const kicker=node('span','sb9-kicker','SHELL MENU'),heading=node('strong','sb9-title','Quick menu');
-    title.append(kicker,heading);head.append(title,options.clockElement||readout);
+    const heading=node('strong','sb9-title','Quick menu');
+    title.append(heading);head.append(title,options.clockElement||readout);
     const body=node('div','sb9-body'),toolbar=node('div','sb9-slots'),status=node('span','sb9-status');
     toolbar.setAttribute('role','toolbar');toolbar.setAttribute('aria-label','Bar menu slots');
     const empty=node('p','sb9-empty','No enabled slots. Edit Bar Menu in Settings.');

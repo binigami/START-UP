@@ -7,14 +7,20 @@
     system-ui,
     sans-serif;
   color: #f0f2f9;
-  background: #06070b;
+  background: var(--bg-canvas);
   color-scheme: dark;
   font-synthesis: none;
-  --paper: #06070b;
+  --paper: var(--bg-canvas);
   --muted: #a3aabf;
   --dim: #8992aa;
   --ice: #aebfff;
-  --hair: rgba(176, 191, 233, 0.15);
+  --bg-canvas: #090a0d;
+  --bg-rail: #0d0e12;
+  --bg-surface: #131419;
+  --bg-raised: #1a1c23;
+  --stroke-subtle: rgb(255 255 255 / 0.055);
+  --stroke-control: rgb(255 255 255 / 0.09);
+  --stroke-active: color-mix(in srgb, var(--studio-accent, #a9bfff) 55%, transparent);
   --spring: cubic-bezier(0.34, 1.32, 0.5, 1);
 }
 *,
@@ -72,7 +78,7 @@ p {
   min-width: 0;
   padding: 27px 13px 17px;
   background: linear-gradient(160deg, #171a24a6, #0d0f16 55%, #0c0e15);
-  border-right: 1px solid var(--hair);
+  border-right: 1px solid var(--stroke-subtle);
 }
 .brand {
   display: flex;
@@ -176,7 +182,7 @@ nav button[aria-current] svg {
   align-items: center;
   gap: 9px;
   margin: auto 5px 0;
-  border-top: 1px solid var(--hair);
+  border-top: 1px solid var(--stroke-subtle);
   padding: 15px 2px 0;
 }
 .connection-dot {
@@ -258,7 +264,7 @@ nav button[aria-current] svg {
 .preview,
 .mode-card,
 .about-hero {
-  border: 1px solid var(--hair);
+  border: 1px solid var(--stroke-subtle);
   border-radius: 12px;
   background: linear-gradient(145deg, #1a1e2999, #101219d9);
   box-shadow: inset 0 1px #ffffff08;
@@ -626,7 +632,7 @@ nav button[aria-current] svg {
   line-height: 1;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
-  box-shadow: 0 2px 6px #06070b44;
+  box-shadow: 0 2px 6px var(--bg-canvas)44;
   transition: transform 0.22s var(--spring);
 }
 .value-tag span {
@@ -861,7 +867,7 @@ nav button[aria-current] svg {
   gap: 8px;
   padding: 9px clamp(16px, 2.65vw, 28px);
   background: linear-gradient(100deg, #12151eee, #161924f5);
-  border-top: 1px solid var(--hair);
+  border-top: 1px solid var(--stroke-subtle);
   transition:
     background 0.2s,
     box-shadow 0.25s,
@@ -1023,7 +1029,7 @@ nav button[aria-current] svg {
   justify-content: space-between;
   padding: 10px 0;
   gap: 10px;
-  border-bottom: 1px solid var(--hair);
+  border-bottom: 1px solid var(--stroke-subtle);
   font-size: 12px;
 }
 .info-list > div:last-child {
@@ -1083,7 +1089,7 @@ nav button[aria-current] svg {
 }
 .future-tag {
   gap: 5px;
-  border: 1px solid var(--hair);
+  border: 1px solid var(--stroke-subtle);
   color: #a9b6d0;
   width: max-content;
   border-radius: 100px;

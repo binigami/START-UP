@@ -233,6 +233,12 @@ def conversion_drag(page,url,shots):
                 # A radial SVG group's bounding-box center is not necessarily
                 # inside its painted path. Derive the point in sector zero.
                 if shell=="bar":
+                    # Measure the lower strip after the host finishes expanding.
+                    page.locator("#island").evaluate("""async n=>{
+                      await new Promise(requestAnimationFrame);
+                      await Promise.allSettled(n.getAnimations().filter(a=>a.effect.getComputedTiming().iterations!==Infinity).map(a=>a.finished));
+                    }""")
+                    expect(host.locator('.cv-format-zone [data-target=jpg]')).to_be_visible()
                     x,y=slot_center(target)
                 else:
                     ring=host.locator(".s9-wheel-art").bounding_box() or host.bounding_box()

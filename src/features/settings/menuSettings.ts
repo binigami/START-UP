@@ -57,7 +57,12 @@ export function legacyWheelSlots(count:number=6):MenuSlot[] {
   return slots;
 }
 export function defaultWheelSlots(count=6):MenuSlot[]{const kinds=["this_pc","browser","downloads","task_manager","conversions"] as const;return legacyWheelSlots(count).map((v,i)=>i===(count===4?0:1)?{...v,label:'Shelf',kind:'shelf'}:i===(count===4?1:2)?{...v,label:'Clipboard',kind:'clipboard'}:i===(count===4?2:3)?{...v,label:"Media",kind:"media"}:v.kind==="placeholder"?{...v,kind:kinds[i]!,label:launcherActions[kinds[i]!]}:v)}
-export const defaultBarSlots=():MenuSlot[]=>legacyWheelSlots(6).map((v,i)=>i===1?{...v,label:'Shelf',kind:'shelf'}:i===2?{...v,label:'Clipboard',kind:'clipboard'}:i===3?{...v,label:"Media",kind:"media",icon:"circle"}:v);
+export const defaultBarSlots=():MenuSlot[]=>[
+  {...placeholder(2),label:'Shelf',kind:'shelf'},
+  {...placeholder(3),label:'Clipboard',kind:'clipboard'},
+  {...placeholder(4),label:'Media',kind:'media',icon:'circle'},
+  systemSlot('settings','Settings','settings'),
+];
 export const menuDefaults:MenuSettings={
   bar_menu_layout: "compact_row",
   bar_open_trigger: "both",

@@ -3,9 +3,10 @@ use windows::{
     core::{implement, IUnknown, Interface, GUID, HRESULT, PCWSTR, PWSTR},
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
-        Foundation::PROPERTYKEY,
+        Foundation::{E_HANDLE, E_NOTIMPL, PROPERTYKEY},
         Media::Audio::{Endpoints::*, *},
         System::Com::{StructuredStorage::*, *},
+        UI::Input::KeyboardAndMouse::{VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP},
     },
 };
 type Result<T> = windows::core::Result<T>;
@@ -55,6 +56,19 @@ fn take(p: PWSTR) -> String {
         s
     }
 }
+enum VolumeTarget {
+    Level(f32),
+    Muted(bool),
+}
+impl VolumeTarget {
+    fn write(&self, endpoint: &IAudioEndpointVolume) -> Result<()> {
+        match *self {
+            Self::Level(value) => Devices::set_scalar(endpoint, value),
+            Self::Muted(value) => Devices::set_muted(endpoint, value),
+        }
+    }
+}
+
 impl Devices {
     pub fn new(id: u32) -> Result<Self> {
         unsafe {
@@ -79,22 +93,24 @@ impl Devices {
             }
             let activated = self
                 .devices
-                .GetDefaultAudioEndpoint(eRender, eMultimedia)
+                .GetDefaultAudioEndpoint(eRender, eConsole)
                 .and_then(|d| d.Activate(CLSCTX_ALL, None));
             self.endpoint = match activated {
                 Ok(ep) => Some(ep),
                 Err(_) => {
                     // Re-acquire IMMDeviceEnumerator if the audio service restarted or invalidated handles.
-                    if let Ok(fresh) =
-                        CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
-                    {
+                    if let Ok(fresh) = CoCreateInstance::<_, IMMDeviceEnumerator>(
+                        &MMDeviceEnumerator,
+                        None,
+                        CLSCTX_ALL,
+                    ) {
                         let _ = self
                             .devices
                             .UnregisterEndpointNotificationCallback(&self.notice);
                         let _ = fresh.RegisterEndpointNotificationCallback(&self.notice);
                         self.devices = fresh;
                         self.devices
-                            .GetDefaultAudioEndpoint(eRender, eMultimedia)
+                            .GetDefaultAudioEndpoint(eRender, eConsole)
                             .and_then(|d| d.Activate(CLSCTX_ALL, None))
                             .ok()
                     } else {
@@ -107,52 +123,161 @@ impl Devices {
             }
         }
     }
-    fn apply_volume(
-        e: &IAudioEndpointVolume,
-        change: Option<i32>,
-        absolute: Option<u8>,
-    ) -> Result<Volume> {
-        let ctx = GUID::zeroed();
+    fn console() -> Result<IAudioEndpointVolume> {
         unsafe {
-            if let Some(level) = absolute {
-                e.SetMasterVolumeLevelScalar(
-                    (f32::from(level.min(100)) / 100.).clamp(0., 1.),
-                    &ctx,
-                )?;
-            } else if let Some(delta) = change {
-                if delta == 0 {
-                    e.SetMute(!e.GetMute()?.as_bool(), &ctx)?;
-                } else {
-                    e.SetMasterVolumeLevelScalar(
-                        (e.GetMasterVolumeLevelScalar()? + delta as f32 / 100.).clamp(0., 1.),
-                        &ctx,
-                    )?;
-                }
-            }
+            let devices: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            devices
+                .GetDefaultAudioEndpoint(eRender, eConsole)?
+                .Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+        }
+    }
+
+    fn read_volume(e: &IAudioEndpointVolume) -> Result<Volume> {
+        unsafe {
             Ok(Volume {
                 level: (e.GetMasterVolumeLevelScalar()? * 100.).round() as u32,
                 muted: e.GetMute()?.as_bool(),
             })
         }
     }
-    fn volume_op(
-        &mut self,
-        change: Option<i32>,
-        absolute: Option<u8>,
-    ) -> std::result::Result<Volume, String> {
-        if self.endpoint.is_none() {
-            self.bind();
-        }
-        if let Some(e) = &self.endpoint {
-            if let Ok(v) = Self::apply_volume(e, change, absolute) {
-                return Ok(v);
+
+    fn unsupported(err: &windows::core::Error) -> bool {
+        matches!(err.code(), E_HANDLE | E_NOTIMPL)
+    }
+
+    // Stop on reaching or crossing the target. Never queue blind media keys
+    // when Windows is slow to process input or another app changes volume.
+    fn step_to(
+        mut level: f32,
+        target: f32,
+        mut step: impl FnMut(bool) -> Result<f32>,
+        mut key: impl FnMut(bool, f32) -> Result<f32>,
+    ) -> Result<()> {
+        let up = target > level;
+        let mut keys = false;
+        for _ in 0..128 {
+            if (target - level).abs() < 0.005 || (target > level) != up {
+                break;
             }
+            if !keys {
+                match step(up) {
+                    Ok(next) if next != level => {
+                        if (next > level) != up {
+                            break;
+                        }
+                        level = next;
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(err) if Self::unsupported(&err) => {}
+                    Err(err) => return Err(err),
+                }
+                keys = true;
+            }
+            let next = key(up, level)?;
+            if next == level || (next > level) != up {
+                break;
+            }
+            level = next;
         }
-        // Retry once after re-acquiring the active default render endpoint (recovers from
-        // E_HANDLE 0x80070006 / AUDCLNT_E_DEVICE_INVALIDATED across device or driver resets).
-        self.bind();
-        let e = self.endpoint.as_ref().ok_or("No default audio output")?;
-        Self::apply_volume(e, change, absolute).map_err(|err| err.to_string())
+        Ok(())
+    }
+
+    fn send_key<T: PartialEq>(
+        key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY,
+        previous: T,
+        read: impl Fn() -> Result<T>,
+    ) -> Result<T> {
+        if !super::media_sessions::media_key(key) {
+            return Err(windows::core::Error::from_thread());
+        }
+        for _ in 0..12 {
+            let value = read()?;
+            if value != previous {
+                return Ok(value);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        read()
+    }
+
+    fn set_scalar(e: &IAudioEndpointVolume, scalar: f32) -> Result<()> {
+        let ctx = GUID::zeroed();
+        unsafe {
+            match e.SetMasterVolumeLevelScalar(scalar, &ctx) {
+                Err(err) if Self::unsupported(&err) => {}
+                result => return result,
+            }
+            // Endpoint steps preserve stereo balance on drivers without scalar writes.
+            Self::step_to(
+                e.GetMasterVolumeLevelScalar()?,
+                scalar,
+                |up| {
+                    if up {
+                        e.VolumeStepUp(&ctx)?;
+                    } else {
+                        e.VolumeStepDown(&ctx)?;
+                    }
+                    e.GetMasterVolumeLevelScalar()
+                },
+                |up, previous| {
+                    Self::send_key(
+                        if up { VK_VOLUME_UP } else { VK_VOLUME_DOWN },
+                        previous,
+                        || e.GetMasterVolumeLevelScalar(),
+                    )
+                },
+            )
+        }
+    }
+
+    fn set_muted(e: &IAudioEndpointVolume, muted: bool) -> Result<()> {
+        unsafe {
+            match e.SetMute(muted, &GUID::zeroed()) {
+                Err(err) if Self::unsupported(&err) => {}
+                result => return result,
+            }
+            let read = || e.GetMute().map(|v| v.as_bool());
+            if read()? != muted {
+                Self::send_key(VK_VOLUME_MUTE, !muted, read)?;
+            }
+            Ok(())
+        }
+    }
+
+    fn volume_op(&mut self, change: Option<i32>, absolute: Option<u8>) -> Result<Volume> {
+        if change.is_none() && absolute.is_none() {
+            if let Some(e) = &self.endpoint {
+                if let Ok(value) = Self::read_volume(e) {
+                    return Ok(value);
+                }
+            }
+            self.bind();
+            return Self::read_volume(&Self::console()?);
+        }
+
+        // Resolve the requested state once so retrying after a device reset
+        // cannot apply a relative change twice.
+        let mut endpoint = Self::console().or_else(|_| Self::console())?;
+        let apply = match (absolute, change) {
+            (Some(level), _) => VolumeTarget::Level(f32::from(level.min(100)) / 100.),
+            (_, Some(0)) => VolumeTarget::Muted(unsafe { !endpoint.GetMute()?.as_bool() }),
+            (_, Some(delta)) => VolumeTarget::Level(
+                (unsafe { endpoint.GetMasterVolumeLevelScalar()? } + delta as f32 / 100.)
+                    .clamp(0., 1.),
+            ),
+            _ => unreachable!(),
+        };
+        if let Err(err) = apply.write(&endpoint) {
+            if err.code() != AUDCLNT_E_DEVICE_INVALIDATED {
+                return Err(err);
+            }
+            self.bind();
+            endpoint = Self::console()?;
+            apply.write(&endpoint)?;
+        }
+        Self::read_volume(&endpoint).or_else(|_| Self::read_volume(&Self::console()?))
     }
     fn default_id(&self, role: ERole) -> Result<String> {
         unsafe {
@@ -211,10 +336,10 @@ impl Audio for Devices {
         self.list().map_err(|e| e.to_string())
     }
     fn volume(&mut self, change: Option<i32>) -> std::result::Result<Volume, String> {
-        self.volume_op(change, None)
+        self.volume_op(change, None).map_err(|e| e.to_string())
     }
     fn set_volume(&mut self, level: u8) -> std::result::Result<Volume, String> {
-        self.volume_op(None, Some(level))
+        self.volume_op(None, Some(level)).map_err(|e| e.to_string())
     }
     fn switch(&self, id: &str, all: bool) -> std::result::Result<(), String> {
         if !self.outputs()?.iter().any(|r| r.id == id) {
@@ -274,5 +399,61 @@ impl Policy {
             let wide = windows::core::HSTRING::from(id);
             call(raw, PCWSTR(wide.as_ptr()), role).ok()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::core::Error;
+
+    #[test]
+    fn endpoint_steps_stop_on_crossing_without_keys() {
+        let mut levels = [0.48, 0.46].into_iter();
+        Devices::step_to(
+            0.50,
+            0.47,
+            |up| {
+                assert!(!up);
+                Ok(levels.next().unwrap())
+            },
+            |_, _| panic!("unexpected key"),
+        )
+        .unwrap();
+        assert!(levels.next().is_none());
+    }
+
+    #[test]
+    fn unsupported_steps_fall_back_once_and_stop_on_stall() {
+        for code in [E_HANDLE, E_NOTIMPL] {
+            let (mut steps, mut keys) = (0, 0);
+            Devices::step_to(
+                0.4,
+                0.8,
+                |_| {
+                    steps += 1;
+                    Err(Error::from_hresult(code))
+                },
+                |up, level| {
+                    assert!(up);
+                    keys += 1;
+                    Ok(if keys == 1 { level + 0.02 } else { level })
+                },
+            )
+            .unwrap();
+            assert_eq!((steps, keys), (1, 2));
+        }
+    }
+
+    #[test]
+    fn invalidated_device_does_not_inject_keys() {
+        let error = Devices::step_to(
+            0.4,
+            0.8,
+            |_| Err(Error::from_hresult(AUDCLNT_E_DEVICE_INVALIDATED)),
+            |_, _| panic!("unexpected key"),
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), AUDCLNT_E_DEVICE_INVALIDATED);
     }
 }

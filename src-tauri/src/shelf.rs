@@ -47,10 +47,13 @@ pub struct Shelf {
     path: PathBuf,
     rows: Mutex<Vec<Item>>,
 }
+fn local_size(p: &Path) -> Option<u64> {
+    crate::conversion::pickers::local_path(p).ok()?;
+    let metadata = p.symlink_metadata().ok()?;
+    (metadata.is_file() && !crate::platform::storage::linked(&metadata)).then_some(metadata.len())
+}
 fn valid(p: &Path) -> bool {
-    crate::conversion::pickers::local_path(p).is_ok()
-        && p.symlink_metadata()
-            .is_ok_and(|m| m.is_file() && !crate::platform::storage::linked(&m))
+    local_size(p).is_some()
 }
 pub fn finished(p: &Path) -> bool {
     let name = p
@@ -308,7 +311,11 @@ pub async fn shelf_action(
             "list" => {
                 let mut items = shelf.rows.lock().map_err(error)?.clone();
                 for row in &mut items {
-                    row.missing = !valid(&row.path);
+                    let size = local_size(&row.path);
+                    row.missing = size.is_none();
+                    if let Some(bytes) = size {
+                        row.bytes = bytes;
+                    }
                 }
                 return serde_json::to_value(items).map_err(error);
             }

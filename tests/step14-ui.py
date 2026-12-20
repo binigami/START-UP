@@ -32,7 +32,7 @@ window.__TAURI__.core.invoke=async(cmd,args={})=>{
  const item=list.find(i=>i.id===id);
  switch(args.action){
  case 'list':return structuredClone(list);
- case 'thumb':return null;
+ case 'thumb':return 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
  case 'pin':item.pinned=!item.pinned;list.sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned));break;
  case 'bookmark':item.bookmark=!item.bookmark;break;
  case 'remove':list.splice(list.indexOf(item),1);break;
@@ -58,7 +58,7 @@ def shot(p,name):
 
 def ready(p,kind):
     s9.ready(p,url,('dock' if kind=='dock' else 'index')+'.html?shell')
-    p.evaluate("""slots=>qa.publish({bar_enabled:true,dock_enabled:true,bar_slots:slots,wheel_slots:slots,media_enabled:true,
+    p.evaluate("""slots=>qa.publish({bar_enabled:true,dock_enabled:true,shelf_show_thumbnails:true,bar_slots:slots,wheel_slots:slots,media_enabled:true,
       shelf_enabled:true,shelf_auto_open_on_output:true,shelf_auto_close_ms:2500,clipboard_enabled:true,
       telemetry_enabled:true,telemetry_cpu:true,bar_expanded_height:172,bar_expanded_width:430,
       wheel_anim_speed:'instant',reduce_motion_mode:'on',bar_pin_open:false,auto_collapse_delay_ms:6000})""",slots)
@@ -156,8 +156,15 @@ def shelf(p):
     click(p,'Bookmarks')
     expect(items).to_have_count(1)
     click(p,'All')
+    expect(items.first.locator('img')).to_be_visible()
+    reads = "ops.filter(([k,a])=>k==='shelf_action'&&a.action==='thumb'&&a.ids[0]==='2').length"
+    before = p.evaluate(reads)
+    p.evaluate("files[0].bytes=4096;qa.emit('shelf:changed',null)")
+    s9.baseline.wait_js(p, f"{reads}==={before+1}")
     shot(p,'shelf')
     click(p.locator('.dt-foot'),'Merge into PDF')
+    expect(p.locator('.dt-tile img').first).to_be_visible()
+    p.evaluate("window.originalTile=document.querySelector('.dt-tile img')")
     click(p,'Select All')
     expect(p.locator('.dt-number')).to_have_count(8)
     click(p,'Deselect All')
@@ -166,11 +173,15 @@ def shelf(p):
         tiles.nth(i).click()
     expect(tiles.nth(2)).to_contain_text('1')
     expect(tiles.nth(1)).to_contain_text('2')
+    expect(p.locator('.dt-tile[aria-pressed=true][data-selected=true]')).to_have_count(2)
+    assert p.evaluate("originalTile===document.querySelector('.dt-tile img')")
+    assert p.evaluate(reads) == before+1
     shot(p,'merge')
     click(p,'Merge into PDF (2)')
     expect(items).to_have_count(9)
     assert p.evaluate("ops.find(([k,a])=>a.action==='merge')[1].ids")==['1','0']
-    click(items.first,'Remove from Shelf')
+    expect(p.locator('.dt-media-grid .dt-item')).to_have_count(8)
+    click(p.locator('.dt-items > .dt-item'),'Remove from Shelf')
     expect(items).to_have_count(8)
     click(p,'Clear All')
     click(p,'Clear all items')

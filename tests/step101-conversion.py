@@ -30,7 +30,10 @@ def use(page,host,kind,token,missing):
         art=host.locator(".s9-wheel-art").bounding_box();x=art["x"]+art["width"]/2;y=art["y"]+art["height"]*.16
     else:
         box=host.locator('.cv-target[data-target="webm"]').bounding_box();x=box["x"]+box["width"]/2;y=box["y"]+box["height"]/2
-        expect(host.locator('.cv-target[data-target="webm"]')).to_contain_text("Needs Media Engine" if missing else "Ready")
+        pill=host.locator('.cv-format-zone [data-target="webm"]')
+        expect(pill).to_have_text("WEBM")
+        assert pill.get_attribute("title").startswith("Needs Media Engine" if missing else "Ready")
+        expect(host.locator('.cv-primary-zone [data-target="compress"]')).to_have_count(1)
     s10.emit(page,"conversion:drag",dict(ev,phase="over",x=x,y=y))
     s10.emit(page,"conversion:drag",dict(ev,phase="drop",x=x,y=y))
     page.wait_for_function("([t])=>qa.requests.some(([c,p])=>c==='conversion_drop'&&p.target==='webm'&&p.token===t)",arg=[token])

@@ -107,7 +107,9 @@ def drag(page,url,kind,source,shots):
     else:
         # Let the original width/height spring settle; native Over supplies CSS px.
         page.wait_for_timeout(900)
-        item=host.locator(".cv-target").first
+        item=host.locator(".cv-format-zone .cv-target").first
+        expect(item).to_have_attribute("data-target",rows[0]["id"])
+        expect(host.locator(".cv-primary-zone [data-target=compress]")).to_have_count(1)
         box=item.bounding_box();x,y=box["x"]+box["width"]/2,box["y"]+box["height"]/2
         target=item.get_attribute("data-target")
     emit(page,"conversion:drag",dict(event,phase="over",x=x,y=y))
