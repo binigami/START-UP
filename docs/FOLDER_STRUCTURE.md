@@ -45,8 +45,8 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ menus/                    bar-menu.js/.css, wheel-menu.js/.css
 │  ├─ media/                    media-panel.js/.css, media-wheel.js
 │  ├─ tools/                    shelf.js, clipboard.js, desktop-tools.js/.css,
-│  │                            focus-panel.js/.css, conversion-shell.js/.css,
-│  │                            compression-panel.js/.css
+│  │                            focus-panel.js/.css, phone-panel.js/.css,
+│  │                            conversion-shell.js/.css, compression-panel.js/.css
 │  ├─ surface/                  shell-glass.css, surface-themes.css, shell-motion.css,
 │  │                            living-glass.js/.css, desktop-effects.js/.css,
 │  │                            dock-skins.js/.css, live-video.js/.css, pets.js/.css
@@ -55,7 +55,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ features/settings/   the live React Settings app (components, hooks, css, types)
 │  └─ services/            thin TS wrappers over the Rust IPC bridge
 │     ├─ media.ts   loads /media/media-panel.css + /media/media-wheel.js
-│     ├─ shelf.ts  clipboards.ts  focus.ts  conversion.ts  tauri.ts  studio101.ts  events.ts
+│     ├─ shelf.ts  clipboards.ts  focus.ts  phone.ts  conversion.ts  tauri.ts  studio101.ts  events.ts
 ├─ src-tauri/
 │  ├─ Cargo.toml
 │  ├─ tauri.conf.json         window/CSP/security/build config (frontendDist = ../dist)
@@ -64,6 +64,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  └─ fixtures/               sample media files the tests load
 ├─ docs/                      project documentation (single home for all docs)
 │  ├─ FOLDER_STRUCTURE.md     this file — layout + rationale + where-X-goes cheat sheet
+│  ├─ PHONE_BRIDGE_PROTOCOL.md zero-cloud Phone Bridge v1 wire protocol & 3-tier failover spec
 │  ├─ PROGRESS.md             dated changelog — append an entry after every step/fix
 │  ├─ RUN_STEPS.md            step-by-step build/patch instructions
 │  ├─ Work.md                 intended team layout / responsibilities (reference)
@@ -145,9 +146,11 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 │     ├─ focus_fields.rs      focus timer defaults/deserializers
 │     ├─ media_fields.rs      media (surface finish) settings
 │     ├─ menu.rs              bar/wheel/menu enums + settings
+│     ├─ phone_fields.rs      phone bridge defaults/deserializers
 │     └─ shelf_fields.rs     shelf (watch downloads, auto-close) settings
 ├─ preferences.rs Tauri commands for settings + monitor helpers
 ├─ focus.rs       event-driven Focus / Pomodoro timer state machine + commands
+├─ phone_bridge/  zero-cloud Phone Bridge (pairing, offline SVG QR, wire protocol, 3-tier failover)
 ├─ media.rs       live video / album-art source commands
 ├─ media_hud/     native GSMTC media HUD (loop/shuffle/output, session switching)
 ├─ shells.rs      Bar + Dock desktop windows + placement + lifecycle
@@ -175,7 +178,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ## `tests/`
 
 - **Geometry (Node, `node` directly):** `step9-wheel-math.mjs`, `step13-media-ring.mjs`.
-- **Browser (Chromium + Playwright):** `step82/step9/step10/step10-shells/step101-*/step11-*/step12-*/step13-media-ui/step14-ui/step15-focus-motion/reliability_browser.py`.
+- **Browser (Chromium + Playwright):** `step82/step9/step10/step10-shells/step101-*/step11-*/step12-*/step13-media-ui/step14-ui/step15-focus-motion/step16-phone-focus/reliability_browser.py`.
 - **`fixtures/`** — sample media the suites load.
 - Convention: `stepNN-*.py` (browser) / `stepNN-*.mjs` (geometry).
 

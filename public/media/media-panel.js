@@ -230,6 +230,7 @@
  if(s.shelf_enabled!==false)tab('shelf','Shelf',()=>navigate('shelf'));
  if(s.clipboard_enabled!==false)tab('clipboard','Clipboard',()=>navigate('clipboard'));
  if(s.focus_enabled!==false)tab('focus','Focus',()=>navigate('focus'));
+ if(s.phone_bridge_enabled!==false)tab('phone','Phone',()=>navigate('phone'));
  tab('settings','Settings',()=>navigate('settings'));
  const palette=tab('palette','Surface finish',()=>popover(['adaptive','liquid','frosted'].map(value=>[value,async()=>{
  if(preview)root.dispatchEvent(new CustomEvent('media-finish',{bubbles:true,detail:value}));

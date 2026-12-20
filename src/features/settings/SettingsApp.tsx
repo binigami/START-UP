@@ -12,6 +12,7 @@ import { BarMenuControls, WheelControls } from "./components/MenuControls";
 import { ShelfFeatures } from "./components/ShelfFeatures";
 import { ClipboardFeatures } from "./components/ClipboardFeatures";
 import { FocusFeatures } from "./components/FocusFeatures";
+import { PhoneFeatures } from "./components/PhoneFeatures";
 import { MediaFeatures } from "./components/MediaFeatures";
 import { CompressionFeatures } from "./components/CompressionFeatures";
 import { FeaturesIndex, ConversionFeatures } from "./components/ConversionFeatures";
@@ -39,7 +40,7 @@ export default function SettingsApp() {
   const p = useSettings(),
     s = p.value,
     [tab, setTab] = useState<StudioTab>("bar"),
-    [conversion, showConversion] = useState<false|"conversion"|"compression"|"media"|"shelf"|"clipboard"|"focus">(false),
+    [conversion, showConversion] = useState<false|"conversion"|"compression"|"media"|"shelf"|"clipboard"|"focus"|"phone">(false),
     [route, routeTo] = useState<{engine:Engine;seq:number}|null>(null),
     [about,setAbout]=useState(false), [studioShown,setShown]=useState(true),
     [unfocused,setUnfocused]=useState(false),
@@ -147,8 +148,8 @@ export default function SettingsApp() {
                 <span className="eyebrow">
                   <i className="short-line" /> STUDIO <b>/</b> PREFERENCES
                 </span>
-                <h1>{tab==="features"&&conversion?(conversion==="shelf"?"Shelf":conversion==="clipboard"?"Clipboard":conversion==="focus"?"Focus":conversion==="media"?"Media":conversion==="compression"?"Compression":"Conversion"):title}</h1>
-                <p>{tab==="features"&&conversion?(conversion==="shelf"?"Stage files, collect downloads and merge images.":conversion==="clipboard"?"Choose what to remember when you copy.":conversion==="focus"?"Living Pomodoro countdown and gentle break timer for the Notch.":conversion==="media"?"Playback and sound output for both desktop shells.":conversion==="compression"?"Choose how to make a smaller, verified copy.":"Convert files locally by dropping them on your desktop shells."):sub}</p>
+                <h1>{tab==="features"&&conversion?(conversion==="shelf"?"Shelf":conversion==="clipboard"?"Clipboard":conversion==="focus"?"Focus":conversion==="phone"?"Phone Bridge":conversion==="media"?"Media":conversion==="compression"?"Compression":"Conversion"):title}</h1>
+                <p>{tab==="features"&&conversion?(conversion==="shelf"?"Stage files, collect downloads and merge images.":conversion==="clipboard"?"Choose what to remember when you copy.":conversion==="focus"?"Living Pomodoro countdown and gentle break timer for the Notch.":conversion==="phone"?"Zero-cloud Android companion bridge with Wi-Fi, Bluetooth and USB failover.":conversion==="media"?"Playback and sound output for both desktop shells.":conversion==="compression"?"Choose how to make a smaller, verified copy.":"Convert files locally by dropping them on your desktop shells."):sub}</p>
               </div>
               <span className="v-counter" aria-hidden="true">
                 {code} <i>/ 07</i>
@@ -225,7 +226,7 @@ export default function SettingsApp() {
                       <BarMenuControls s={s} change={p.update}/>
                     ) : tab==="wheel" ? (
                       <WheelControls s={s} change={p.update}/>
-                    ) : tab==="features" ? (conversion==="shelf"?<ShelfFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="clipboard"?<ClipboardFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="focus"?<FocusFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="media"?<MediaFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="compression"?<CompressionFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion?<ConversionFeatures route={route} s={s} applied={p.applied} change={p.update} back={()=>showConversion(false)}/>:<FeaturesIndex shelf={()=>showConversion("shelf")} clipboard={()=>showConversion("clipboard")} focus={()=>showConversion("focus")} media={()=>showConversion("media")} open={()=>showConversion("conversion")} compression={()=>showConversion("compression")}/>)
+                    ) : tab==="features" ? (conversion==="shelf"?<ShelfFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="clipboard"?<ClipboardFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="focus"?<FocusFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="phone"?<PhoneFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="media"?<MediaFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="compression"?<CompressionFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion?<ConversionFeatures route={route} s={s} applied={p.applied} change={p.update} back={()=>showConversion(false)}/>:<FeaturesIndex shelf={()=>showConversion("shelf")} clipboard={()=>showConversion("clipboard")} focus={()=>showConversion("focus")} phone={()=>showConversion("phone")} media={()=>showConversion("media")} open={()=>showConversion("conversion")} compression={()=>showConversion("compression")}/>)
                     : tab==="about" ? <><Footprint s={s} visible={studioShown}/><Details tab="about" s={p.applied} path={p.path} action={p.action}/></>
                     : (
                       <>

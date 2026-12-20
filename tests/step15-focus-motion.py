@@ -81,9 +81,9 @@ def test_quick_menu_and_focus_hud(page):
     island.click()
     expect(island).to_have_attribute("data-s", "expanded")
 
-    # 1. Focus wired into default Quick Menu (5 balanced slots)
+    # 1. Focus & Phone wired into default Quick Menu (6 slots)
     slots = island.locator(".sb9-slot")
-    expect(slots).to_have_text(["Shelf", "Clipboard", "Media", "Focus", "Settings"])
+    expect(slots).to_have_text(["Shelf", "Clipboard", "Media", "Focus", "Phone", "Settings"])
 
     # 2. Pointer-tracking spotlight sets --mx / --my on Quick Menu tile
     focus_slot = slots.nth(3)
@@ -171,7 +171,7 @@ def test_reduced_motion(page):
 def test_settings_focus_toggles(page):
     s9.ready(page, url, "settings.html?shell")
     s9.tab(page, "Features")
-    expect(page.get_by_text("06 AVAILABLE")).to_be_visible()
+    expect(page.get_by_text("07 AVAILABLE")).to_be_visible()
     page.locator(".cv-feature-row").filter(has_text="Focus").first.click()
     focus_toggle = page.get_by_role("switch", name="Focus Timer")
     chime_toggle = page.get_by_role("switch", name="Completion chime")

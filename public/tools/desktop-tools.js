@@ -49,6 +49,7 @@
  if(k==='settings'){stop();settings();return}
  if(k==='media'){close();media.open();return}
  if(k==='focus'){close();host.dispatchEvent(new CustomEvent('tool-tab',{bubbles:true,detail:'focus'}));return}
+ if(k==='phone'){close();host.dispatchEvent(new CustomEvent('tool-tab',{bubbles:true,detail:'phone'}));return}
  if(!['shelf','clipboard'].includes(k))return;
  if(!auto){stop();highlight='';peek=false}
  media.close();view=k;rows=[];index=0;filter='All';search='';selected=[];confirm=false;
@@ -108,7 +109,7 @@
  }
  const header=node('div','dt-header');root.append(header);
  header.append(button('Back',back,'grid'));
- for(const [k,title,glyph] of [['media','Media','music'],['shelf','Shelf','shelf'],['clipboard','Clipboard','clipboard'],...(get()?.focus_enabled!==false?[['focus','Focus','focus']]:[]),['settings','Settings','settings']]){
+ for(const [k,title,glyph] of [['media','Media','music'],['shelf','Shelf','shelf'],['clipboard','Clipboard','clipboard'],...(get()?.focus_enabled!==false?[['focus','Focus','focus']]:[]),...(get()?.phone_bridge_enabled!==false?[['phone','Phone','phone']]:[]),['settings','Settings','settings']]){
  const b=button(title,()=>open(k),glyph);b.dataset.active=String(current()===k);header.append(b)
  }
  header.append(node('b','dt-caption',view==='merge'?'Merge PDF':view==='shelf'?'Shelf':'Clipboard'));

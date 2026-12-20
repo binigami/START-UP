@@ -4,8 +4,8 @@
   'use strict';
   const NS='http://www.w3.org/2000/svg';
   const icons=['square','diamond','circle','triangle','hexagon','layers','more','settings','hide','grid','star','plus'];
-  const defaults=['Shelf','Clipboard','Media','Focus','Settings'].map((label,i)=>({
-    id:i<3?'placeholder_'+(i+2):label.toLowerCase(),label,icon:['diamond','circle','circle','circle','settings'][i],
+  const defaults=['Shelf','Clipboard','Media','Focus','Phone','Settings'].map((label,i)=>({
+    id:i<3?'placeholder_'+(i+2):label.toLowerCase(),label,icon:['diamond','circle','circle','circle','circle','settings'][i],
     kind:label.toLowerCase(),enabled:true
   }));
   function node(tag,cls,txt){const n=document.createElement(tag);n.className=cls;if(txt!==undefined)n.textContent=txt;return n}
@@ -58,6 +58,7 @@
       if(['shelf','clipboard'].includes(s.kind)){options.onTool?.(s.kind);return}
       if(s.kind==='media'){options.onMedia?.();return;}
       if(s.kind==='focus'){options.onFocus?.();return;}
+      if(s.kind==='phone'){options.onPhone?.();return;}
       if(s.kind==='settings'){options.onSettings?.();return;}
       if(s.kind==='more'){switchView(s.id,true);return;}
       status.textContent='Placeholder slot — feature coming soon';root.dataset.status='true';
@@ -75,7 +76,7 @@
           label.classList.add('sb9-numbered');label.replaceChildren(node('span','sb9-word','Placeholder'),document.createTextNode(' '),node('span','sb9-index',numbered[1]));
         }
         b.type='button';b.dataset.slot=s.id;b.dataset.kind=s.kind;b.title=s.label;b.setAttribute('aria-label',s.label);
-        b.append(['shelf','clipboard','media','focus'].includes(s.kind)&&window.MediaHUD?MediaHUD.icon(s.kind==='media'?'music':s.kind):glyph(s.icon),label);b.addEventListener('click',()=>activate(s,b));
+        b.append(['shelf','clipboard','media','focus','phone'].includes(s.kind)&&window.MediaHUD?MediaHUD.icon(s.kind==='media'?'music':s.kind):glyph(s.icon),label);b.addEventListener('click',()=>activate(s,b));
         b.addEventListener('focus',()=>select(s.id));toolbar.append(b);
       }
       root.style.setProperty('--sb9-n',String(Math.max(1,enabled.length)));
@@ -86,7 +87,7 @@
     function update(s) {
       settings=s||{};
       const slots=Array.isArray(s?.bar_slots)?s.bar_slots:defaults;
-      const list=slots.slice(0,8).filter(v=>v&&!(v.kind==='media'&&s?.media_enabled===false)&&!(v.kind==='focus'&&s?.focus_enabled===false)&&v.enabled!==false&&typeof v.id==='string'&&typeof v.label==='string'&&['clipboard','shelf','media','focus','placeholder','more','settings'].includes(v.kind));
+      const list=slots.slice(0,8).filter(v=>v&&!(v.kind==='media'&&s?.media_enabled===false)&&!(v.kind==='focus'&&s?.focus_enabled===false)&&!(v.kind==='phone'&&s?.phone_bridge_enabled===false)&&v.enabled!==false&&typeof v.id==='string'&&typeof v.label==='string'&&['clipboard','shelf','media','focus','phone','placeholder','more','settings'].includes(v.kind));
       root.dataset.layout=['grid_cards','split_panel'].includes(s?.bar_menu_layout)?s.bar_menu_layout:'compact_row';
       root.dataset.labels=String(s?.bar_show_labels!==false);
       root.dataset.quiet=String(s?.motion_profile==='battery'||s?.reduce_motion_mode==='on');

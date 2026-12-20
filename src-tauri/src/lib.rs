@@ -6,6 +6,7 @@ mod focus;
 mod media;
 mod media_hud;
 mod clipboard;
+mod phone_bridge;
 mod shelf;
 mod platform;
 mod preferences;
@@ -31,9 +32,12 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
         path,
         current: std::sync::Mutex::new(saved.clone()),
     });
-    app.manage(shelf::Shelf::load(&app.path().app_config_dir().map_err(shelf::error)?));
+    let config_dir = app.path().app_config_dir().map_err(shelf::error)?;
+    app.manage(shelf::Shelf::load(&config_dir));
     app.manage(clipboard::Vault::default());
     app.manage(focus::FocusTimer::default());
+    app.manage(phone_bridge::PhoneBridge::load(&config_dir));
+    phone_bridge::configure(app, &saved);
     #[cfg(windows)]{
         app.manage(platform::windows::watchers::Watchers::default());
         platform::windows::watchers::configure(app,&saved);
@@ -92,6 +96,8 @@ pub fn run() {
             shelf::shelf_action,
             clipboard::clipboard_action,
             focus::focus_action,
+            phone_bridge::phone_bridge_state,
+            phone_bridge::phone_bridge_action,
             media_hud::media_finish,
             media_hud::media_action,
             media::pick_live_video,
@@ -133,6 +139,7 @@ pub fn run() {
                 #[cfg(windows)] platform::windows::watchers::stop(app);
                 clipboard::clear_session(app);
                 focus::stop(app);
+                phone_bridge::stop(app);
                 media_hud::stop(app);
                 if let Some(monitor) = app.try_state::<shells::Desktop>() {
                     monitor.stop();

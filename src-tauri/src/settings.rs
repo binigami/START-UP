@@ -78,6 +78,7 @@ mod conv;
 mod focus_fields;
 mod media_fields;
 mod menu;
+mod phone_fields;
 mod shelf_fields;
 pub use menu::{
     BarAnimSpeed, BarMenuLayout, BarOpenTrigger, BarTabTransition, MenuSlot, WheelAnimSpeed,
@@ -105,6 +106,12 @@ pub struct Settings {
     pub focus_enabled: bool,
     #[serde(deserialize_with = "focus_fields::focus_chime_enabled")]
     pub focus_chime_enabled: bool,
+    #[serde(deserialize_with = "phone_fields::phone_bridge_enabled")]
+    pub phone_bridge_enabled: bool,
+    #[serde(deserialize_with = "phone_fields::phone_auto_clipboard")]
+    pub phone_auto_clipboard: bool,
+    #[serde(deserialize_with = "phone_fields::phone_notifications_enabled")]
+    pub phone_notifications_enabled: bool,
     #[serde(deserialize_with = "shelf_fields::shelf_enabled")]
     pub shelf_enabled: bool,
     #[serde(deserialize_with = "shelf_fields::shelf_watch_downloads")]
@@ -329,6 +336,9 @@ impl Default for Settings {
         Self {
             focus_enabled: true,
             focus_chime_enabled: true,
+            phone_bridge_enabled: true,
+            phone_auto_clipboard: false,
+            phone_notifications_enabled: true,
             shelf_enabled: true,
             shelf_watch_downloads: true,
             shelf_downloads_path: "".into(),
@@ -728,6 +738,9 @@ mod tests {
         let new_fields:serde_json::Value=serde_json::from_str(r#"{
           "focus_enabled": true,
           "focus_chime_enabled": true,
+          "phone_bridge_enabled": true,
+          "phone_auto_clipboard": false,
+          "phone_notifications_enabled": true,
           "bar_menu_layout": "compact_row",
           "bar_open_trigger": "both",
           "bar_pin_open": false,
@@ -745,6 +758,7 @@ mod tests {
             {"id":"placeholder_3","label":"Clipboard","icon":"circle","kind":"clipboard","enabled":true},
             {"id":"placeholder_4","label":"Media","icon":"circle","kind":"media","enabled":true},
             {"id":"focus","label":"Focus","icon":"circle","kind":"focus","enabled":true},
+            {"id":"phone","label":"Phone","icon":"circle","kind":"phone","enabled":true},
             {"id":"settings","label":"Settings","icon":"settings","kind":"settings","enabled":true}
           ],
           "wheel_shape": "segmented_ring",

@@ -1,0 +1,225 @@
+//! 3-Tier Automatic Transport Failover state machine:
+//! Priority 1: Wi-Fi / Phone Hotspot LAN (TCP)
+//! Priority 2: Bluetooth RFCOMM (Windows Winsock AF_BTH)
+//! Priority 3: USB Cable (silent ADB forward to 127.0.0.1)
+
+use super::{
+    pairing::{PairedDevice, PairingConfig, STARTUP_SPP_UUID},
+    protocol::{authenticate_outbound, TransportKind},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
+    time::Duration,
+};
+
+pub const DISCOVERY_PROBE: &[u8] = b"STARTUP_DISCOVER_V1";
+pub const DISCONNECTED_MESSAGE: &str = "Phone disconnected — no way to reach phone";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TransportAttempts {
+    pub wifi: String,
+    pub bluetooth: String,
+    pub usb: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ConnectionState {
+    Unpaired,
+    Connecting {
+        attempt: u32,
+    },
+    Connected {
+        transport: TransportKind,
+        phone_name: String,
+        battery_pct: u8,
+        charging: bool,
+    },
+    Disconnected {
+        reason: String,
+        tried: TransportAttempts,
+    },
+}
+
+/// Calm exponential backoff schedule when paired and disconnected: 3s -> 8s -> 15s cap.
+pub fn backoff_duration(attempt: u32) -> Duration {
+    match attempt {
+        0 => Duration::from_secs(3),
+        1 => Duration::from_secs(8),
+        _ => Duration::from_secs(15),
+    }
+}
+
+pub trait BridgeStream: Read + Write + Send + 'static {}
+impl<T: Read + Write + Send + 'static> BridgeStream for T {}
+
+pub struct ConnectedStream {
+    pub transport: TransportKind,
+    pub stream: Box<dyn BridgeStream>,
+}
+
+/// Pluggable transport connector so unit tests can exercise the 3-tier failover
+/// deterministically without physical Wi-Fi, Bluetooth, or USB hardware.
+pub trait TransportConnector {
+    fn try_wifi(&self, cfg: &PairingConfig, paired: &PairedDevice) -> Result<Box<dyn BridgeStream>, String>;
+    fn try_bluetooth(&self, cfg: &PairingConfig, paired: &PairedDevice) -> Result<Box<dyn BridgeStream>, String>;
+    fn try_usb(&self, cfg: &PairingConfig, paired: &PairedDevice) -> Result<Box<dyn BridgeStream>, String>;
+}
+
+/// Runs the strict Priority 1 (Wi-Fi) -> Priority 2 (Bluetooth) -> Priority 3 (USB) failover.
+pub fn try_connect_failover(
+    connector: &dyn TransportConnector,
+    cfg: &PairingConfig,
+    paired: &PairedDevice,
+) -> Result<(ConnectedStream, TransportAttempts), TransportAttempts> {
+    let mut tried = TransportAttempts::default();
+
+    // Priority 1: Wi-Fi / Phone Hotspot LAN
+    match connector.try_wifi(cfg, paired) {
+        Ok(stream) => {
+            tried.wifi = "connected".into();
+            return Ok((
+                ConnectedStream {
+                    transport: TransportKind::Wifi,
+                    stream,
+                },
+                tried,
+            ));
+        }
+        Err(reason) => {
+            tried.wifi = reason;
+        }
+    }
+
+    // Priority 2: Bluetooth RFCOMM Backup
+    match connector.try_bluetooth(cfg, paired) {
+        Ok(stream) => {
+            tried.bluetooth = "connected".into();
+            return Ok((
+                ConnectedStream {
+                    transport: TransportKind::Bluetooth,
+                    stream,
+                },
+                tried,
+            ));
+        }
+        Err(reason) => {
+            tried.bluetooth = reason;
+        }
+    }
+
+    // Priority 3: USB Cable Backup (ADB)
+    match connector.try_usb(cfg, paired) {
+        Ok(stream) => {
+            tried.usb = "connected".into();
+            return Ok((
+                ConnectedStream {
+                    transport: TransportKind::Usb,
+                    stream,
+                },
+                tried,
+            ));
+        }
+        Err(reason) => {
+            tried.usb = reason;
+        }
+    }
+
+    Err(tried)
+}
+
+pub struct SystemConnector {
+    pub pc_name: String,
+    pub timeout: Duration,
+}
+
+impl SystemConnector {
+    pub fn new(pc_name: String) -> Self {
+        Self {
+            pc_name,
+            timeout: Duration::from_millis(1800),
+        }
+    }
+}
+
+impl TransportConnector for SystemConnector {
+    fn try_wifi(
+        &self,
+        cfg: &PairingConfig,
+        paired: &PairedDevice,
+    ) -> Result<Box<dyn BridgeStream>, String> {
+        let ip = paired
+            .last_ip
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "No LAN/hotspot IP cached".to_string())?;
+        let addr: SocketAddr = format!("{ip}:{}", cfg.port)
+            .parse()
+            .map_err(|_| "Invalid phone IP".to_string())?;
+        let mut stream = TcpStream::connect_timeout(&addr, self.timeout)
+            .map_err(|_| "Wi-Fi / hotspot unreachable".to_string())?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        authenticate_outbound(&mut stream, &cfg.token, &self.pc_name)?;
+        Ok(Box::new(stream))
+    }
+
+    fn try_bluetooth(
+        &self,
+        cfg: &PairingConfig,
+        paired: &PairedDevice,
+    ) -> Result<Box<dyn BridgeStream>, String> {
+        let mac = paired
+            .phone_bt_mac
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "No Bluetooth MAC paired".to_string())?;
+        #[cfg(windows)]
+        {
+            let mut stream =
+                crate::platform::windows::bluetooth::connect_rfcomm(mac, STARTUP_SPP_UUID, self.timeout)?;
+            authenticate_outbound(&mut stream, &cfg.token, &self.pc_name)?;
+            Ok(Box::new(stream))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (cfg, mac);
+            Err("Bluetooth RFCOMM requires Windows".into())
+        }
+    }
+
+    fn try_usb(
+        &self,
+        cfg: &PairingConfig,
+        _paired: &PairedDevice,
+    ) -> Result<Box<dyn BridgeStream>, String> {
+        #[cfg(windows)]
+        {
+            let addr = crate::platform::windows::adb::probe_and_forward(cfg.adb_port)?;
+            let mut stream = TcpStream::connect_timeout(&addr, self.timeout)
+                .map_err(|_| "USB bridge port unreachable".to_string())?;
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+            authenticate_outbound(&mut stream, &cfg.token, &self.pc_name)?;
+            Ok(Box::new(stream))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = cfg;
+            Err("USB ADB bridge requires Windows".into())
+        }
+    }
+}
+
+/// Builds a discovery reply payload for UDP LAN/hotspot beacons. Never includes the secret token.
+pub fn discovery_reply_json(pc_name: &str, device_id: &str, port: u16) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "v": 1,
+        "pc_name": pc_name,
+        "device_id": device_id,
+        "port": port,
+    }))
+    .unwrap_or_default()
+}

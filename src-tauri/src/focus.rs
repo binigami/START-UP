@@ -11,6 +11,9 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 pub const MIN_CUSTOM_MINUTES: u32 = 1;
 pub const MAX_CUSTOM_MINUTES: u32 = 180;
+pub const MIN_CUSTOM_SECS: u32 = 5;
+pub const MAX_CUSTOM_SECONDS_PART: u32 = 59;
+pub const MAX_CUSTOM_SECS: u32 = MAX_CUSTOM_MINUTES * 60 + MAX_CUSTOM_SECONDS_PART;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -108,6 +111,22 @@ impl Engine {
         self.is_break = is_break;
         self.generation = self.generation.wrapping_add(1);
         Ok(())
+    }
+
+    fn apply_custom(&mut self, minutes: u32, seconds: u32) {
+        let clamped_min = minutes.min(MAX_CUSTOM_MINUTES);
+        let clamped_sec = seconds.min(MAX_CUSTOM_SECONDS_PART);
+        let total = clamped_min
+            .saturating_mul(60)
+            .saturating_add(clamped_sec)
+            .clamp(MIN_CUSTOM_SECS, MAX_CUSTOM_SECS);
+        self.phase = Phase::Idle;
+        self.preset = "custom".to_string();
+        self.total_secs = total;
+        self.base_remaining_secs = total;
+        self.started_at = None;
+        self.is_break = false;
+        self.generation = self.generation.wrapping_add(1);
     }
 
     fn start_at(&mut self, now: Instant) {
@@ -268,6 +287,7 @@ pub fn focus_action(
     action: String,
     preset: Option<String>,
     minutes: Option<u32>,
+    seconds: Option<u32>,
 ) -> Result<FocusSnapshot, String> {
     if !matches!(window.label(), "notch" | "dock" | "settings") {
         return Err("local shell or settings window required".into());
@@ -292,6 +312,9 @@ pub fn focus_action(
             "preset" => {
                 let p = preset.as_deref().ok_or("Preset name required")?;
                 guard.apply_preset(p, minutes)?;
+            }
+            "set_custom" => {
+                guard.apply_custom(minutes.unwrap_or(0), seconds.unwrap_or(0));
             }
             "start" => {
                 if let Some(p) = preset.as_deref() {
@@ -429,5 +452,39 @@ mod tests {
         assert_eq!(engine.phase, Phase::Idle);
         assert_eq!(engine.remaining_at(t0 + Duration::from_secs(50)), 1500);
         assert!(!engine.needs_tick());
+    }
+
+    #[test]
+    fn custom_mm_ss_clamping_and_state_reset() {
+        let mut engine = Engine::default();
+        let t0 = Instant::now();
+        engine.start_at(t0);
+        assert!(engine.needs_tick());
+
+        // Normal custom MM:SS (02:15 -> 135s)
+        engine.apply_custom(2, 15);
+        assert_eq!(engine.phase, Phase::Idle);
+        assert_eq!(engine.preset, "custom");
+        assert_eq!(engine.total_secs, 135);
+        assert_eq!(engine.base_remaining_secs, 135);
+        assert!(!engine.is_break);
+        assert!(!engine.needs_tick());
+
+        // Lower clamp: 00:00 and 00:04 -> 5s
+        engine.apply_custom(0, 0);
+        assert_eq!(engine.total_secs, MIN_CUSTOM_SECS);
+        engine.apply_custom(0, 4);
+        assert_eq!(engine.total_secs, MIN_CUSTOM_SECS);
+        engine.apply_custom(0, 5);
+        assert_eq!(engine.total_secs, 5);
+
+        // Upper clamp: minutes > 180 and seconds > 59 -> 180:59 (10859s)
+        engine.apply_custom(999, 99);
+        assert_eq!(engine.total_secs, MAX_CUSTOM_SECS);
+        assert_eq!(engine.total_secs, 180 * 60 + 59);
+
+        // Seconds part clamps independently to 59
+        engine.apply_custom(10, 85);
+        assert_eq!(engine.total_secs, 10 * 60 + 59);
     }
 }

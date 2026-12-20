@@ -220,11 +220,58 @@
   pointer-events: none;
 }
 .fc-time {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: clamp(16px, 5.2cqi, 21px);
   font-weight: 620;
   letter-spacing: -0.02em;
   color: #ffffff;
   font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+}
+.fc-colon {
+  opacity: 0.72;
+  padding: 0 0.5px;
+  pointer-events: none;
+}
+.fc-digit {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  padding: 1px 2px;
+  margin: -1px -1px;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1.05;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+.fc-digit:hover,
+.fc-digit:focus-visible {
+  background: rgb(var(--shell-rgb, 150 175 255) / 0.22);
+  box-shadow: inset 0 0 0 1px rgb(var(--shell-rgb, 150 175 255) / 0.45);
+  outline: none;
+}
+.fc-digit-input {
+  width: 2.15ch;
+  padding: 1px 2px;
+  margin: -1px 0;
+  border: 1px solid rgb(var(--shell-rgb, 150 175 255) / 0.7);
+  border-radius: 6px;
+  background: rgba(8, 11, 20, 0.85);
+  color: #ffffff;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: center;
+  line-height: 1.05;
+  outline: none;
+  box-shadow: 0 0 0 2px rgb(var(--shell-rgb, 150 175 255) / 0.24);
+}
+.fc-digit-input[data-focus-input="min"] {
+  width: 2.5ch;
 }
 .fc-state {
   font-size: 8.5px;

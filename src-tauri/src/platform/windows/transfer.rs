@@ -201,6 +201,34 @@ fn read(cfg: &crate::settings::Settings) -> Option<Capture> {
         .collect::<Vec<_>>();
     Some(Capture::Text(String::from_utf16_lossy(&words)))
 }
+
+pub fn read_text() -> Option<String> {
+    unsafe {
+        let hwnd = hidden();
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut out = None;
+        if open(hwnd) {
+            if let Some(b) = bytes(13, 262_144) {
+                let words = b
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|x| u16::from_le_bytes([x[0], x[1]]))
+                    .take_while(|n| *n != 0)
+                    .collect::<Vec<_>>();
+                let text = String::from_utf16_lossy(&words);
+                if !text.trim().is_empty() {
+                    out = Some(text);
+                }
+            }
+            CloseClipboard();
+        }
+        DestroyWindow(hwnd);
+        out
+    }
+}
 static OWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn listen(app: tauri::AppHandle, ready: std::sync::mpsc::Sender<u32>) {
     unsafe {

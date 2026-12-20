@@ -2,7 +2,7 @@
 export const ICON_IDS = ['square','diamond','circle','triangle','hexagon','layers','more','settings','hide','grid','star','plus'] as const;
 export type MenuIcon = typeof ICON_IDS[number];
 export const launcherActions={this_pc:"This PC",browser:"Default Browser",task_manager:"Task Manager",downloads:"Downloads",conversions:"Conversions Folder",custom:"Custom app or folder"} as const;
-export type MenuSlotKind = 'shelf'|'clipboard'|'media'|'focus'|'placeholder'|'more'|'settings'|'hide_dock'|keyof typeof launcherActions;
+export type MenuSlotKind = 'shelf'|'clipboard'|'media'|'focus'|'phone'|'placeholder'|'more'|'settings'|'hide_dock'|keyof typeof launcherActions;
 export interface MenuSlot { id:string; label:string; icon:MenuIcon; kind:MenuSlotKind; enabled:boolean }
 export type WheelSectorCount=4|6|8;
 export type BarMenuLayout = "compact_row" | "grid_cards" | "split_panel";
@@ -62,6 +62,7 @@ export const defaultBarSlots=():MenuSlot[]=>[
   {...placeholder(3),label:'Clipboard',kind:'clipboard'},
   {...placeholder(4),label:'Media',kind:'media',icon:'circle'},
   {id:'focus',label:'Focus',icon:'circle',kind:'focus',enabled:true},
+  {id:'phone',label:'Phone',icon:'circle',kind:'phone',enabled:true},
   systemSlot('settings','Settings','settings'),
 ];
 export const menuDefaults:MenuSettings={

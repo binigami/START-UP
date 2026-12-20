@@ -73,6 +73,10 @@
     let unlisten = null;
     let localTimer = null;
     let lastPhase = 'idle';
+    let editing = null; // null | 'min' | 'sec'
+    let draftMin = '25';
+    let draftSec = '00';
+    let switchingField = false;
 
     let state = {
       phase: 'idle',
@@ -117,7 +121,7 @@
         window.LivingGlass?.sweep?.(document.getElementById('island'));
       }
       updateRestingPill();
-      if (active) render();
+      if (active && !editing) render();
     }
 
     function updateRestingPill() {
@@ -159,13 +163,14 @@
       if (timeNode) timeNode.textContent = formatClock(state.remaining_secs);
     }
 
-    async function dispatch(action, preset, minutes) {
+    async function dispatch(action, preset, minutes, seconds) {
       if (native?.core?.invoke) {
         try {
           const snap = await native.core.invoke('focus_action', {
             action,
             preset: preset ?? null,
             minutes: minutes ?? null,
+            seconds: seconds ?? null,
           });
           applySnapshot(snap);
         } catch {
@@ -175,7 +180,17 @@
       }
       // In-memory browser preview fallback
       const next = { ...state };
-      if (action === 'preset' && preset) {
+      if (action === 'set_custom') {
+        stopLocalTick();
+        const cm = Math.max(0, Math.min(180, Math.floor(Number(minutes) || 0)));
+        const cs = Math.max(0, Math.min(59, Math.floor(Number(seconds) || 0)));
+        const total = Math.max(5, Math.min(180 * 60 + 59, cm * 60 + cs));
+        next.phase = 'idle';
+        next.preset = 'custom';
+        next.total_secs = total;
+        next.remaining_secs = total;
+        next.is_break = false;
+      } else if (action === 'preset' && preset) {
         const found = PRESETS.find(p => p[0] === preset);
         if (found) {
           stopLocalTick();
@@ -215,6 +230,45 @@
       applySnapshot(next);
     }
 
+    function beginEdit(part) {
+      const clamped = Math.max(0, Math.floor(Number(state.remaining_secs) || 0));
+      const m = Math.floor(clamped / 60);
+      const s = clamped % 60;
+      if (!editing) {
+        draftMin = String(m).padStart(2, '0');
+        draftSec = String(s).padStart(2, '0');
+      }
+      editing = part;
+      if (state.phase === 'running') {
+        void dispatch('pause');
+      }
+      render();
+      const inp = root.querySelector(`.fc-digit-input[data-focus-input="${part}"]`);
+      if (inp) {
+        inp.focus({ preventScroll: true });
+        inp.select();
+      }
+    }
+
+    function cancelEdit() {
+      if (!editing) return;
+      editing = null;
+      switchingField = false;
+      render();
+    }
+
+    function commitEdit() {
+      if (!editing) return;
+      const cm = Math.max(0, Math.min(180, parseInt(draftMin, 10) || 0));
+      const cs = Math.max(0, Math.min(59, parseInt(draftSec, 10) || 0));
+      const total = Math.max(5, Math.min(180 * 60 + 59, cm * 60 + cs));
+      const finalMin = Math.floor(total / 60);
+      const finalSec = total % 60;
+      editing = null;
+      switchingField = false;
+      void dispatch('set_custom', null, finalMin, finalSec);
+    }
+
     function navIcon(name) {
       return window.MediaHUD?.icon ? window.MediaHUD.icon(name) : el('span', '', name[0].toUpperCase());
     }
@@ -244,6 +298,7 @@
       if (s.shelf_enabled !== false) addTab('shelf', 'Shelf', () => hooks.onTab?.('shelf'));
       if (s.clipboard_enabled !== false) addTab('clipboard', 'Clipboard', () => hooks.onTab?.('clipboard'));
       addTab('focus', 'Focus', () => {}, true);
+      if (s.phone_bridge_enabled !== false) addTab('phone', 'Phone', () => hooks.onTab?.('phone'));
       addTab('settings', 'Settings', () => hooks.onSettings?.());
 
       const badgeText = state.phase === 'complete'
@@ -299,9 +354,87 @@
       ringWrap.append(svg);
 
       const readout = el('div', 'fc-readout');
+      const timeBox = el('strong', 'fc-time');
+      if (editing) timeBox.dataset.editing = editing;
+      const clampedSecs = Math.max(0, Math.floor(Number(state.remaining_secs) || 0));
+      const mmText = String(Math.floor(clampedSecs / 60)).padStart(2, '0');
+      const ssText = String(clampedSecs % 60).padStart(2, '0');
+
+      const makeDigitNode = (part, displayText, draftVal, maxLen) => {
+        if (editing === part) {
+          const inp = el('input', 'fc-digit-input');
+          inp.type = 'text';
+          inp.inputMode = 'numeric';
+          inp.maxLength = maxLen;
+          inp.value = draftVal;
+          inp.dataset.focusInput = part;
+          inp.setAttribute('aria-label', part === 'min' ? 'Custom minutes' : 'Custom seconds');
+          inp.addEventListener('input', () => {
+            const clean = inp.value.replace(/\D+/g, '').slice(0, maxLen);
+            if (inp.value !== clean) inp.value = clean;
+            if (part === 'min') draftMin = clean;
+            else draftSec = clean;
+          });
+          inp.addEventListener('keydown', e => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              e.stopPropagation();
+              commitEdit();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              cancelEdit();
+            } else if (e.key === 'Tab') {
+              if (part === 'min' && !e.shiftKey) {
+                e.preventDefault();
+                e.stopPropagation();
+                switchingField = true;
+                beginEdit('sec');
+                switchingField = false;
+              } else if (part === 'sec' && e.shiftKey) {
+                e.preventDefault();
+                e.stopPropagation();
+                switchingField = true;
+                beginEdit('min');
+                switchingField = false;
+              }
+            }
+          });
+          inp.addEventListener('blur', e => {
+            if (switchingField || !editing) return;
+            const nextFocus = e.relatedTarget;
+            if (nextFocus && timeBox.contains(nextFocus)) return;
+            commitEdit();
+          });
+          return inp;
+        }
+        const btn = el('button', `fc-digit fc-${part}`, editing ? (part === 'min' ? draftMin.padStart(2, '0') : draftSec.padStart(2, '0')) : displayText);
+        btn.type = 'button';
+        btn.dataset.focusEdit = part;
+        btn.title = part === 'min' ? 'Click to edit minutes' : 'Click to edit seconds';
+        btn.setAttribute('aria-label', part === 'min' ? 'Edit minutes' : 'Edit seconds');
+        btn.onpointerdown = e => {
+          if (editing) {
+            e.preventDefault();
+            switchingField = true;
+            beginEdit(part);
+            switchingField = false;
+          }
+        };
+        btn.onclick = () => {
+          if (!editing) beginEdit(part);
+        };
+        return btn;
+      };
+
+      timeBox.append(
+        makeDigitNode('min', mmText, draftMin, 3),
+        el('span', 'fc-colon', ':'),
+        makeDigitNode('sec', ssText, draftSec, 2)
+      );
       readout.append(
-        el('strong', 'fc-time', formatClock(state.remaining_secs)),
-        el('span', 'fc-state', state.phase === 'complete' ? 'Complete' : state.is_break ? 'Break' : state.phase === 'paused' ? 'Paused' : state.phase === 'running' ? 'Focusing' : 'Ready')
+        timeBox,
+        el('span', 'fc-state', editing ? 'Enter · Esc' : state.phase === 'complete' ? 'Complete' : state.is_break ? 'Break' : state.phase === 'paused' ? 'Paused' : state.phase === 'running' ? 'Focusing' : 'Ready')
       );
       ringWrap.append(readout);
 
@@ -357,6 +490,8 @@
 
     function close() {
       if (!active) return;
+      editing = null;
+      switchingField = false;
       active = false;
       root.hidden = true;
       root.replaceChildren();
@@ -370,14 +505,15 @@
 
     function sync() {
       updateRestingPill();
-      if (active) render();
+      if (active && !editing) render();
     }
 
     window.addEventListener('keydown', e => {
       if (active && e.key === 'Escape') {
         e.preventDefault();
         e.stopImmediatePropagation();
-        back();
+        if (editing) cancelEdit();
+        else back();
       }
     }, { capture: true, signal });
 

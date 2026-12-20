@@ -559,3 +559,31 @@ Nothing committed or pushed. Branch `dev/notch-tray-fixes` has all changes in th
   - `cargo clippy --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --all-targets -- -D warnings`: PASS (0 warnings)
   - `cargo build --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup`: PASS (`D:\Caches\cargo-target\debug\startup.exe`, 22,838,784 bytes @ 2026-12-20 10:37:34 PM)
 - **Remaining live Windows 11 checks:** verify live Focus resting pill + DWM transparency, Web Audio chime playback through system audio endpoints, and pointer-tracking spotlight smoothness at mixed DPI.
+
+
+---
+
+## 2026-12-20 — Step 16A · Inline Custom Focus Timer + Zero-Cloud Phone Bridge Backend, 3-Tier Failover & Living-Glass Phone UI
+
+- **Part 1 — Inline Click-to-Type Custom Focus Timer (`src-tauri/src/focus.rs`, `public/tools/focus-panel.js`, `public/tools/focus-panel.css`):**
+  - Made the `MM` and `SS` digits inside the Focus ring directly clickable inline numeric editors (`data-focus-edit="min"|"sec"`, `data-focus-input="min"|"sec"`).
+  - Supports `Enter` / blur to commit, `Escape` to cancel without closing Focus, `Tab` / `Shift+Tab` between minutes and seconds, and clamping (`0..=180` min, `0..=59` sec, minimum total `5` seconds -> `5..=10859` s).
+  - Clicking a digit while running smoothly pauses first so the user can adjust duration cleanly; extended `focus_action` with `set_custom { minutes, seconds }` emitting `focus:updated` immediately while keeping presets (`15m`, `25m`, `50m`, `Break`) identical.
+- **Part 2 — Zero-Cloud Phone Bridge & 3-Tier Failover (`src-tauri/src/phone_bridge/{mod,pairing,protocol,qr,transport}.rs`, `src-tauri/src/platform/windows/{bluetooth,adb,net,transfer,mod}.rs`, `src-tauri/src/settings/phone_fields.rs`, `settings.rs`, `settings/menu.rs`, `preferences.rs`, `lib.rs`, `docs/PHONE_BRIDGE_PROTOCOL.md`):**
+  - Persistent local PC identity + 256-bit shared secret token stored in `app_config_dir/phone_bridge.json` (never logged), with a pure-Rust, zero-dependency, 100% offline ISO/IEC 18004 SVG QR generator (`qr.rs`) encoding `{ v: 1, pc_name, ips, port, bt_mac, bt_uuid, token, adb_port }` plus base64url manual code fallback.
+  - Length-prefixed big-endian JSON (`0x01`) + binary (`0x02`) wire framing with mandatory constant-time token `Auth` handshake before any command or data is accepted.
+  - Strict 3-tier automatic transport failover: Priority 1 Wi-Fi / Phone Hotspot LAN (TCP + UDP `STARTUP_DISCOVER_V1` responder) → Priority 2 native Windows Winsock `AF_BTH` / `BTHPROTO_RFCOMM` (`platform/windows/bluetooth.rs`) → Priority 3 silent USB ADB forward (`platform/windows/adb.rs`, `CREATE_NO_WINDOW`) → `Disconnected` (`"Phone disconnected — no way to reach phone"`) with per-transport status reasons and calm exponential backoff (`3s → 8s → 15s` cap). Spawns **zero** background threads/sockets when unpaired or disabled.
+  - First-wave handlers for live heartbeat/battery, bidirectional shared clipboard (`PC ↔ Phone`), live phone notifications + dismiss, and bounded recent photo gallery thumbnails with 1-click **Save to File Shelf** (`shelf::land`).
+  - Added window-authorized Tauri commands (`phone_bridge_state`, `phone_bridge_action`), `phone_bridge_enabled` (default `true`), `phone_auto_clipboard` (default `false`), `phone_notifications_enabled` (default `true`), and `MenuSlotKind::Phone` with exact-preset bar migration.
+- **Part 3 — Living-Glass Phone Tab & Settings Pairing UI (`public/tools/phone-panel.{js,css}`, `public/index.html`, `public/shells/notch.js`, `public/menus/bar-menu.js`, `public/tools/desktop-tools.js`, `public/media/media-panel.js`, `public/icons/shell-icons.svg`, `public/surface/living-glass.js`, `src/services/phone.ts`, `src/features/settings/components/PhoneFeatures.tsx`, `ConversionFeatures.tsx`, `MenuControls.tsx`, `Icon.tsx`, `menuSettings.ts`, `types.ts`, `SettingsApp.tsx`):**
+  - Added Phone slot to Quick Menu and top icon strips across all Notch panels, preserving all living-glass pointer spotlights (`--mx`, `--my`), rim sweeps, themes, and media finishes.
+  - Implemented Unpaired offline SVG QR view, Connected view (phone name, glowing `Wi-Fi` / `BT` / `USB` badge, live battery %, Send Clipboard, Copy Phone, Notifications feed + dismiss, Recent Photos grid + Save to Shelf), Disconnected card (`Wi-Fi / BT / USB` status pills + Retry), collapsed translucent notification/clipboard peek banner, and Settings › Features › Phone Bridge pairing & toggle controls.
+- **Verification (2026-12-20):**
+  - `npm run typecheck`: PASS
+  - `npm run build` (473 modules) + CSP & local `dist/` asset check: PASS (`82/82` local refs, `0` missing, `0` external)
+  - Node geometry tests: `step9-wheel-math.mjs` 5/5 PASS; `step13-media-ring.mjs` PASS
+  - All 17 Chromium suites sequentially: **166/166 PASS** (`reliability_browser.py` 4/4, `step101-conversion.py` 6/6, `step101-settings.py` 10/10, `step101-shell-effects.py` 4/4, `step101-wheel.py` 6/6, `step10-browser.py` 6/6, `step10-shells.py` 18/18, `step11-compression-ui.py` 14/14, `step11-motion.py` 6/6, `step12-inline.py` 28/28, `step12-motion.py` 10/10, `step13-media-ui.py` 6/6, `step14-ui.py` 16/16, `step15-focus-motion.py` 3/3, `step16-phone-focus.py` 3/3, `step82-browser.py` 10/10, `step9-browser.py` 16/16)
+  - `cargo test --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --lib`: **155/155 PASS**
+  - `cargo clippy --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --all-targets -- -D warnings`: PASS (0 warnings)
+  - `cargo build --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup`: PASS (`D:\Caches\cargo-target\debug\startup.exe`, 23,306,240 bytes @ 2026-12-20 11:21:07 PM)
+- **Remaining live Windows 11 checks:** end-to-end live pairing with the upcoming Android Companion app over Wi-Fi/Hotspot TCP, native Windows Bluetooth RFCOMM (`AF_BTH`), and USB `adb forward` without console flash; live clipboard & File Shelf photo staging on Windows 11.

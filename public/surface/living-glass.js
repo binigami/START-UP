@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const SELECTOR =
-    '.sb9-slot, .cv-primary-card, .cv-primary-zone .cv-target, .dt-media-tile, .dt-media-grid .dt-item, .dt-media-grid .dt-tile';
+    '.sb9-slot, .cv-primary-card, .cv-primary-zone .cv-target, .dt-media-tile, .dt-media-grid .dt-item, .dt-media-grid .dt-tile, .ph-card, .ph-notif-item, .ph-btn';
   const prefers = matchMedia('(prefers-reduced-motion: reduce)');
   const ac = new AbortController();
   const signal = ac.signal;

@@ -52,4 +52,5 @@
   <symbol id="mh-reveal" viewBox="0 0 24 24"><path d="M9 4H3v17h17v-6M13 3h8v8M10 14 21 3" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/></symbol>
   <symbol id="mh-merge" viewBox="0 0 24 24"><path d="M4 5h6v14H4Zm10 0h6v14h-6ZM7 12h10" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/></symbol>
   <symbol id="mh-focus" viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5" stroke="currentColor" fill="none" stroke-width="1.8"/><path d="M12 9v4l2.8 1.8M9.5 3.2h5M12 3.2v2.3" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/></symbol>
+  <symbol id="mh-phone" viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.4" stroke="currentColor" fill="none" stroke-width="1.8"/><path d="M10.5 5.5h3M11 18.2h2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-width="1.8"/></symbol>
 </svg>
