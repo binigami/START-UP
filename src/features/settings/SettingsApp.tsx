@@ -17,7 +17,7 @@ import { MediaFeatures } from "./components/MediaFeatures";
 import { CompressionFeatures } from "./components/CompressionFeatures";
 import { FeaturesIndex, ConversionFeatures } from "./components/ConversionFeatures";
 import { Details } from "./components/Details";
-import { GlassButton, QuietContext, ToolButton, SegmentedPill } from "./components/Glass";
+import { GlassButton, GlassToggle, QuietContext, ToolButton, SegmentedPill } from "./components/Glass";
 import { Icon } from "./components/Icon";
 import { colors } from "./types";
 import { browserPreview } from "../../services/tauri";
@@ -230,6 +230,15 @@ export default function SettingsApp() {
                     : tab==="about" ? <><Footprint s={s} visible={studioShown}/><Details tab="about" s={p.applied} path={p.path} action={p.action}/></>
                     : (
                       <>
+                        <section className="cv-section">
+                          <div className="cv-kicker">GENERAL / SYSTEM</div>
+                          <GlassToggle
+                            label="Start with Windows"
+                            hint="Launch quietly in the top edge when you sign in"
+                            on={s.start_with_windows}
+                            change={(v) => p.update({ start_with_windows: v })}
+                          />
+                        </section>
                         <PerformanceControls s={s} change={p.update}/><MotionControls s={s} change={p.update}/>
                         <section className="cv-section"><div className="cv-kicker">FINISH / ALL SHELLS</div>
                           <SegmentedPill label="Chrome intensity" options={[{id:"minimal",label:"Minimal hairline"},{id:"crisp",label:"Crisp"},{id:"off",label:"Off"}]} value={s.chrome_intensity} change={v=>p.update({chrome_intensity:v})}/>

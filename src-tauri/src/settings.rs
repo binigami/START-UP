@@ -192,6 +192,8 @@ pub struct Settings {
     pub conversion_auto_resume: bool,
     pub conversion_ready_only: bool,
     pub destroy_settings_on_close: bool,
+    #[serde(deserialize_with = "start_with_windows_field")]
+    pub start_with_windows: bool,
     #[serde(deserialize_with = "conv::performance_tier")]
     pub performance_tier: String,
     #[serde(deserialize_with = "conv::shell_preset")]
@@ -387,6 +389,7 @@ impl Default for Settings {
             conversion_auto_resume: true,
             conversion_ready_only: false,
             destroy_settings_on_close: true,
+            start_with_windows: false,
             performance_tier: "auto".into(),
             bar_shell_preset: None,
             dock_shell_preset: None,
@@ -490,6 +493,10 @@ impl Default for Settings {
             dock_y: None,
         }
     }
+}
+fn start_with_windows_field<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_bool().unwrap_or(false))
 }
 fn optional_video_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     // A damaged optional media field should not erase unrelated Step 8 preferences.
@@ -879,7 +886,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .extend(media.as_object().unwrap().clone());
-        let added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false});
+        let added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false,"start_with_windows":false});
         expected
             .as_object_mut()
             .unwrap()
@@ -896,6 +903,36 @@ mod tests {
             assert_eq!(serde_json::to_value(recovered).unwrap()[key], expected[key]);
         }
         assert_eq!(serde_json::to_value(Settings::default()).unwrap(), expected);
+    }
+    #[test]
+    fn start_with_windows_defaults_false_and_deserializes_leniently() {
+        assert!(!Settings::default().start_with_windows);
+        let from_missing = decode_disk(serde_json::Map::new());
+        assert!(!from_missing.start_with_windows);
+
+        let from_true = decode_disk(
+            json!({ "start_with_windows": true })
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        assert!(from_true.start_with_windows);
+
+        for bad in [json!("yes"), json!(1), json!(null), json!({})] {
+            let recovered = decode_disk(
+                json!({ "start_with_windows": bad, "bar_enabled": false })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+            assert!(!recovered.start_with_windows);
+            assert!(!recovered.bar_enabled);
+        }
+
+        let patched = Settings::default()
+            .patch(json!({ "start_with_windows": true }))
+            .unwrap();
+        assert!(patched.start_with_windows);
     }
     #[test]
     fn conversion_disk_fields_fail_independently_and_renderer_cannot_replace_engine_paths() {

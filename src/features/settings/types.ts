@@ -77,6 +77,7 @@ export interface Settings extends MenuSettings,ShelfSettings,ClipboardSettings,M
   telemetry_detail:"compact"|"detailed";
   performance_tier:"auto"|"modern"|"standard"|"legacy";
   destroy_settings_on_close:boolean;
+  start_with_windows:boolean;
   conversion_engine_autopopup:boolean;
   conversion_auto_resume:boolean;
   conversion_ready_only:boolean;
@@ -158,7 +159,7 @@ export const defaults: Settings = {
   ...menuDefaults,
   bar_shell_preset:null,dock_shell_preset:null,surface_crossfade_ms:300,
   telemetry_enabled:false,telemetry_cpu:true,telemetry_ram:true,telemetry_gpu:true,telemetry_net:true,telemetry_detail:"compact",
-  performance_tier:"auto",destroy_settings_on_close:true,conversion_engine_autopopup:true,
+  performance_tier:"auto",destroy_settings_on_close:true,start_with_windows:false,conversion_engine_autopopup:true,
   conversion_auto_resume:true,conversion_ready_only:false,engines_dir:"",wheel_safe_padding_px:8,
   compression_output_dir:"",compression_save_duplicates:false,compression_mode:"safe_recommended",
   compression_allow_aggressive:false,compression_custom_target_bytes:1_000_000,compression_notify_optimized:true,

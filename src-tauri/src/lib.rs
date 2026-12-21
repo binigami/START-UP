@@ -98,6 +98,7 @@ pub fn run() {
             focus::focus_action,
             phone_bridge::phone_bridge_state,
             phone_bridge::phone_bridge_action,
+            phone_bridge::phone_bridge_qr_svg,
             media_hud::media_finish,
             media_hud::media_action,
             media::pick_live_video,

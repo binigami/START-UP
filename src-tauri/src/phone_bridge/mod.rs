@@ -1319,6 +1319,16 @@ pub async fn phone_bridge_action(
     Ok(snap)
 }
 
+#[tauri::command]
+pub fn phone_bridge_qr_svg(window: WebviewWindow, payload: String) -> Result<String, String> {
+    check_window(&window)?;
+    let trimmed = payload.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return Err("QR payload must be between 1 and 512 bytes".into());
+    }
+    qr::render_svg(trimmed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -60,6 +60,9 @@ const handlePhoneMock = async (cmd, args = {}, fallback) => {
   if (cmd === 'phone_bridge_state') {
     return structuredClone(window.phoneState);
   }
+  if (cmd === 'phone_bridge_qr_svg') {
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" shape-rendering="crispEdges"><rect width="21" height="21" fill="#ffffff"/><path fill="#0b0e16" d="M2,2h5v5h-5zM14,2h5v5h-5zM2,14h5v5h-5zM8,8h5v5h-5z"/></svg>';
+  }
   if (cmd === 'phone_bridge_action') {
     window.phoneOps.push(args);
     if (args.action === 'dismiss_notification' && args.id) {
@@ -452,6 +455,17 @@ def test_settings_phone_bridge(page):
     expect(clip_toggle).to_have_attribute("aria-checked", "false")
     expect(notif_toggle).to_have_attribute("aria-checked", "true")
     expect(pc_notif_toggle).to_have_attribute("aria-checked", "true")
+    expect(page.locator("[data-companion-step='1']")).to_be_visible()
+    expect(page.locator("[data-companion-step='2']")).to_be_visible()
+    expect(page.locator("[aria-label='Android Companion download QR code'] svg")).to_be_visible()
+    page.get_by_role("button", name="Open Download Page").click()
+    assert page.evaluate(
+        "window.phoneOps.some(o => o.action === 'open_handoff_url' && o.text === 'https://startupnotch.app/companion')"
+    ), "Expected Open Download Page to invoke safe OS URL launcher"
+    page.get_by_role("button", name="Already installed").click()
+    expect(page.locator("[aria-label='Android Companion download QR code'] svg")).to_have_count(0)
+    page.get_by_role("button", name="Show download QR").click()
+    expect(page.locator("[aria-label='Android Companion download QR code'] svg")).to_be_visible()
     expect(page.locator("[aria-label='Offline pairing QR code'] svg")).to_be_visible()
     expect(page.get_by_role("button", name="Show 6-digit code")).to_be_visible()
 

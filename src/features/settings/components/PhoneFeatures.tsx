@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Patch, Settings } from "../types";
 import { browserPreview } from "../../../services/tauri";
 import {
+  COMPANION_DOWNLOAD_URL,
+  PREVIEW_COMPANION_QR_SVG,
   phoneBridgeApi,
   previewPhoneSnapshot,
   type PhoneBridgeSnapshot,
@@ -9,7 +11,15 @@ import {
 import { GlassButton, GlassToggle } from "./Glass";
 import "./media.css";
 
-function SafeQrBox({ svg, size = 168 }: { svg: string; size?: number }) {
+function SafeQrBox({
+  svg,
+  size = 168,
+  ariaLabel = "Offline pairing QR code",
+}: {
+  svg: string;
+  size?: number;
+  ariaLabel?: string;
+}) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = host.current;
@@ -47,12 +57,12 @@ function SafeQrBox({ svg, size = 168 }: { svg: string; size?: number }) {
   return (
     <div
       ref={host}
-      aria-label="Offline pairing QR code"
+      aria-label={ariaLabel}
       style={{
         width: size,
         height: size,
-        padding: 10,
-        borderRadius: 16,
+        padding: size <= 120 ? 8 : 10,
+        borderRadius: size <= 120 ? 12 : 16,
         background: "#ffffff",
         flex: "none",
         boxShadow: "0 8px 24px rgba(0, 0, 0, 0.3)",
@@ -95,6 +105,18 @@ export function PhoneFeatures({
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmForget, setConfirmForget] = useState(false);
+  const [companionInstalled, setCompanionInstalled] = useState(false);
+  const [companionQrSvg, setCompanionQrSvg] = useState<string>(PREVIEW_COMPANION_QR_SVG);
+
+  useEffect(() => {
+    let live = true;
+    void phoneBridgeApi.renderQr(COMPANION_DOWNLOAD_URL).then((svg) => {
+      if (live && svg) setCompanionQrSvg(svg);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const loadAndLease = useCallback(async () => {
     setLoadError(null);
@@ -178,6 +200,18 @@ export function PhoneFeatures({
       setConfirmForget(false);
       setSnap(next);
       setNotice("Phone forgotten — ready to pair a new phone.");
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openCompanionDownload() {
+    setBusy(true);
+    try {
+      await phoneBridgeApi.openExternalUrl(COMPANION_DOWNLOAD_URL);
+      setNotice("Opened Android Companion download page.");
     } catch (e) {
       setNotice(e instanceof Error ? e.message : String(e));
     } finally {
@@ -437,60 +471,131 @@ export function PhoneFeatures({
             </div>
           </div>
         ) : (
-          <div style={{ display: "flex", gap: 18, alignItems: "center", flexWrap: "wrap" }}>
-            <SafeQrBox svg={snap.qr_svg} size={168} />
-            <div style={{ display: "grid", gap: 10, flex: "1 1 220px" }}>
-              <div>
-                <strong>Scan with Start Up Companion</strong>
-                <p style={{ margin: "4px 0 0", opacity: 0.72, fontSize: 12.5 }}>
-                  100% offline local QR for <b>{snap.pc_name}</b> (TCP :{snap.port}, ADB :{snap.adb_port}).
-                  Supports Wi-Fi, phone Hotspot, Bluetooth RFCOMM, and USB cable.
-                </p>
-              </div>
-              {snap.otp?.formatted && (
+          <div style={{ display: "grid", gap: 14 }}>
+            <div
+              data-companion-step="1"
+              style={{
+                padding: companionInstalled ? "10px 14px" : "14px",
+                borderRadius: 14,
+                background: "rgba(255, 255, 255, 0.04)",
+                border: "1px solid rgba(255, 255, 255, 0.12)",
+              }}
+            >
+              {companionInstalled ? (
                 <div
                   style={{
-                    display: "inline-flex",
+                    display: "flex",
                     alignItems: "center",
+                    justifyContent: "space-between",
                     gap: 10,
-                    padding: "8px 12px",
-                    borderRadius: 12,
-                    background: "rgba(255, 255, 255, 0.06)",
-                    border: "1px solid rgba(255, 255, 255, 0.14)",
-                    width: "fit-content",
+                    flexWrap: "wrap",
                   }}
                 >
-                  <span style={{ fontSize: 11, opacity: 0.7 }}>6-digit code</span>
-                  <strong
-                    style={{
-                      fontFamily: "'Cascadia Mono', Consolas, ui-monospace, monospace",
-                      fontSize: 20,
-                      letterSpacing: "0.14em",
-                      fontVariantNumeric: "tabular-nums",
-                    }}
+                  <span style={{ fontSize: 12.5, opacity: 0.8 }}>
+                    <b>Step 1 · Android Companion</b> installed
+                  </span>
+                  <GlassButton
+                    disabled={busy}
+                    onClick={() => setCompanionInstalled(false)}
                   >
-                    {snap.otp.formatted}
-                  </strong>
+                    Show download QR
+                  </GlassButton>
+                </div>
+              ) : (
+                <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
+                  <SafeQrBox
+                    svg={companionQrSvg}
+                    size={112}
+                    ariaLabel="Android Companion download QR code"
+                  />
+                  <div style={{ display: "grid", gap: 8, flex: "1 1 220px" }}>
+                    <div>
+                      <strong>Step 1 · Get Android Companion</strong>
+                      <p style={{ margin: "4px 0 0", opacity: 0.72, fontSize: 12.5 }}>
+                        Scan with your phone camera or open{" "}
+                        <span style={{ opacity: 0.92 }}>
+                          {COMPANION_DOWNLOAD_URL.replace(/^https?:\/\//, "")}
+                        </span>{" "}
+                        to install the free local companion app.
+                      </p>
+                    </div>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <GlassButton
+                        disabled={busy}
+                        onClick={() => void openCompanionDownload()}
+                      >
+                        Open Download Page
+                      </GlassButton>
+                      <GlassButton
+                        disabled={busy}
+                        onClick={() => setCompanionInstalled(true)}
+                      >
+                        Already installed
+                      </GlassButton>
+                    </div>
+                  </div>
                 </div>
               )}
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <GlassButton
-                  disabled={busy || !s.phone_bridge_enabled}
-                  onClick={() =>
-                    void runAction("generate_otp", "6-digit pairing code active for 120 seconds.")
-                  }
-                >
-                  {snap.otp ? "New 6-digit code" : "Show 6-digit code"}
-                </GlassButton>
-                <GlassButton disabled={busy} onClick={() => void copyManualCode()}>
-                  Copy payload
-                </GlassButton>
-                <GlassButton
-                  disabled={busy}
-                  onClick={() => void runAction("regenerate_pairing", "Pairing QR rotated.")}
-                >
-                  Rotate QR
-                </GlassButton>
+            </div>
+
+            <div
+              data-companion-step="2"
+              style={{ display: "flex", gap: 18, alignItems: "center", flexWrap: "wrap" }}
+            >
+              <SafeQrBox svg={snap.qr_svg} size={168} />
+              <div style={{ display: "grid", gap: 10, flex: "1 1 220px" }}>
+                <div>
+                  <strong>Step 2 · Scan QR or Enter 6-Digit Code</strong>
+                  <p style={{ margin: "4px 0 0", opacity: 0.72, fontSize: 12.5 }}>
+                    100% offline local QR for <b>{snap.pc_name}</b> (TCP :{snap.port}, ADB :{snap.adb_port}).
+                    Supports Wi-Fi, phone Hotspot, Bluetooth RFCOMM, and USB cable.
+                  </p>
+                </div>
+                {snap.otp?.formatted && (
+                  <div
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 10,
+                      padding: "8px 12px",
+                      borderRadius: 12,
+                      background: "rgba(255, 255, 255, 0.06)",
+                      border: "1px solid rgba(255, 255, 255, 0.14)",
+                      width: "fit-content",
+                    }}
+                  >
+                    <span style={{ fontSize: 11, opacity: 0.7 }}>6-digit code</span>
+                    <strong
+                      style={{
+                        fontFamily: "'Cascadia Mono', Consolas, ui-monospace, monospace",
+                        fontSize: 20,
+                        letterSpacing: "0.14em",
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {snap.otp.formatted}
+                    </strong>
+                  </div>
+                )}
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <GlassButton
+                    disabled={busy || !s.phone_bridge_enabled}
+                    onClick={() =>
+                      void runAction("generate_otp", "6-digit pairing code active for 120 seconds.")
+                    }
+                  >
+                    {snap.otp ? "New 6-digit code" : "Show 6-digit code"}
+                  </GlassButton>
+                  <GlassButton disabled={busy} onClick={() => void copyManualCode()}>
+                    Copy payload
+                  </GlassButton>
+                  <GlassButton
+                    disabled={busy}
+                    onClick={() => void runAction("regenerate_pairing", "Pairing QR rotated.")}
+                  >
+                    Rotate QR
+                  </GlassButton>
+                </div>
               </div>
             </div>
           </div>

@@ -49,6 +49,10 @@ pub(crate) fn change_on_main(
             .map_err(|_| "settings lock unavailable")?;
         let next = update(&old)?.normalize();
         let previous = old.live_video_cache_key.clone();
+        if next.start_with_windows != old.start_with_windows {
+            #[cfg(windows)]
+            crate::platform::windows::autostart::set_enabled(next.start_with_windows)?;
+        }
         if next != *old {
             store
                 .save(next.clone())
@@ -77,11 +81,16 @@ pub fn settings_get(
     if !matches!(window.label(), "notch" | "dock" | "settings") {
         return Err("local shell or settings window required".into());
     }
-    Ok(store
+    let mut snapshot = store
         .current
         .lock()
         .map_err(|_| "settings lock unavailable")?
-        .clone())
+        .clone();
+    #[cfg(windows)]
+    if snapshot.start_with_windows && !crate::platform::windows::autostart::is_enabled() {
+        snapshot.start_with_windows = false;
+    }
+    Ok(snapshot)
 }
 #[tauri::command]
 pub fn settings_recovery(
