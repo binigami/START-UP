@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Start Up · Live Wallpaper</title>
+<link rel="stylesheet" href="surface/wallpaper.css">
+</head>
+<body>
+<main id="wallpaper-stage" data-preset="default" data-source="css" data-fit="cover" data-paused="false" data-pause-reason="active">
+  <div id="wp-css-scene" class="wp-css-scene" aria-hidden="true">
+    <div class="wp-layer-aura"></div>
+    <div class="wp-layer-grid"></div>
+    <div class="wp-layer-beam"></div>
+  </div>
+  <video id="wp-video" class="wp-media" autoplay loop muted playsinline hidden></video>
+  <img id="wp-image" class="wp-media wp-image-drift" alt="" hidden>
+  <div id="wp-scrim" class="wp-scrim" aria-hidden="true"></div>
+</main>
+<script src="surface/wallpaper.js"></script>
+</body>
+</html>

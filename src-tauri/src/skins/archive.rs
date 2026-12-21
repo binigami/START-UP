@@ -11,10 +11,11 @@ use std::{
 };
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
-pub const MAX_ARCHIVE_BYTES: u64 = 25 * 1024 * 1024;
-pub const MAX_UNCOMPRESSED_BYTES: u64 = 40 * 1024 * 1024;
+pub const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_UNCOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 48;
 pub const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_VIDEO_ASSET_BYTES: u64 = 50 * 1024 * 1024;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -72,9 +73,12 @@ fn validate_entry_path(raw_name: &str) -> Result<Option<String>, String> {
                 "Blocked executable or active content '{raw_name}' (.{ext} files are strictly forbidden in .startskin packs)."
             ));
         }
-        if !matches!(ext.as_str(), "png" | "webp" | "jpg" | "jpeg" | "json") {
+        if !matches!(
+            ext.as_str(),
+            "png" | "webp" | "jpg" | "jpeg" | "gif" | "mp4" | "webm" | "json"
+        ) {
             return Err(format!(
-                "Unsupported file '{raw_name}' in .startskin archive (allowed: png, webp, jpg, jpeg, json)."
+                "Unsupported file '{raw_name}' in .startskin archive (allowed: png, webp, jpg, jpeg, gif, mp4, webm, json)."
             ));
         }
         return Ok(Some(raw_name.to_string()));
@@ -98,6 +102,38 @@ fn validate_entry_path(raw_name: &str) -> Result<Option<String>, String> {
     ))
 }
 
+fn is_video_asset(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".mp4") || lower.ends_with(".webm")
+}
+
+pub(crate) fn verify_video_magic(name: &str, bytes: &[u8]) -> Result<(), String> {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let ok = match ext.as_str() {
+        "mp4" => {
+            bytes.len() >= 16 && bytes[4..8] == *b"ftyp" && {
+                let n = u32::from_be_bytes(bytes[0..4].try_into().unwrap_or([0; 4]));
+                n == 1 || n >= 16
+            }
+        }
+        "webm" => {
+            let head = &bytes[..bytes.len().min(4096)];
+            head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+                && head.windows(4).any(|w| w.eq_ignore_ascii_case(b"webm"))
+        }
+        _ => false,
+    };
+    if !ok {
+        return Err(format!(
+            "Asset '{name}' magic bytes do not match a valid .{ext} video container."
+        ));
+    }
+    Ok(())
+}
+
 fn verify_raster_magic(name: &str, bytes: &[u8]) -> Result<(), String> {
     let ext = name
         .rsplit_once('.')
@@ -107,6 +143,7 @@ fn verify_raster_magic(name: &str, bytes: &[u8]) -> Result<(), String> {
         "png" => ImageFormat::Png,
         "webp" => ImageFormat::WebP,
         "jpg" | "jpeg" => ImageFormat::Jpeg,
+        "gif" => ImageFormat::Gif,
         _ => return Ok(()),
     };
     let actual = image::guess_format(bytes)
@@ -231,11 +268,16 @@ pub fn validate_and_install(
             ));
         }
 
+        let entry_cap = if is_video_asset(&clean_name) {
+            MAX_VIDEO_ASSET_BYTES
+        } else {
+            MAX_ASSET_BYTES
+        };
         let declared_size = entry.size();
-        if declared_size > MAX_ASSET_BYTES {
+        if declared_size > entry_cap {
             return Err(format!(
                 "Entry '{clean_name}' exceeds the {} MiB per-asset limit.",
-                MAX_ASSET_BYTES / (1024 * 1024)
+                entry_cap / (1024 * 1024)
             ));
         }
         if total_uncompressed.saturating_add(declared_size) > MAX_UNCOMPRESSED_BYTES {
@@ -247,11 +289,11 @@ pub fn validate_and_install(
 
         let mut buf = Vec::with_capacity(declared_size.min(64 * 1024) as usize);
         (&mut entry)
-            .take(MAX_ASSET_BYTES + 1)
+            .take(entry_cap + 1)
             .read_to_end(&mut buf)
             .map_err(|e| format!("Failed reading '{clean_name}': {e}"))?;
 
-        if buf.len() as u64 > MAX_ASSET_BYTES || buf.len() as u64 != declared_size {
+        if buf.len() as u64 > entry_cap || buf.len() as u64 != declared_size {
             return Err(format!(
                 "Entry '{clean_name}' size mismatch or limit exceeded."
             ));
@@ -267,6 +309,8 @@ pub fn validate_and_install(
         if clean_name.starts_with("assets/") {
             if clean_name.to_ascii_lowercase().ends_with(".json") {
                 verify_lottie_json(&clean_name, &buf)?;
+            } else if is_video_asset(&clean_name) {
+                verify_video_magic(&clean_name, &buf)?;
             } else {
                 verify_raster_magic(&clean_name, &buf)?;
             }

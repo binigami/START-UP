@@ -18,3 +18,4 @@ pub(crate) mod net;
 pub(crate) mod autostart;
 pub(crate) mod phone_hotkeys;
 pub(crate) mod pc_notifications;
+pub(crate) mod wallpaper_host;

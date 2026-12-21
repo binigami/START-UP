@@ -81,6 +81,7 @@ mod menu;
 mod phone_fields;
 mod shelf_fields;
 mod skin_fields;
+pub mod wallpaper_fields;
 pub use skin_fields::SkinSlots;
 pub use menu::{
     BarAnimSpeed, BarMenuLayout, BarOpenTrigger, BarTabTransition, MenuSlot, WheelAnimSpeed,
@@ -122,6 +123,26 @@ pub struct Settings {
     pub phone_auto_open_links: bool,
     #[serde(deserialize_with = "skin_fields::skin_slots")]
     pub skin_slots: SkinSlots,
+    #[serde(deserialize_with = "wallpaper_fields::bool_default_false")]
+    pub wallpaper_enabled: bool,
+    #[serde(deserialize_with = "wallpaper_fields::wallpaper_mode")]
+    pub wallpaper_mode: String,
+    #[serde(deserialize_with = "wallpaper_fields::wallpaper_custom_path")]
+    pub wallpaper_custom_path: Option<String>,
+    #[serde(deserialize_with = "wallpaper_fields::wallpaper_fit")]
+    pub wallpaper_fit: String,
+    #[serde(deserialize_with = "wallpaper_fields::bool_default_true")]
+    pub wallpaper_pause_fullscreen: bool,
+    #[serde(deserialize_with = "wallpaper_fields::bool_default_true")]
+    pub wallpaper_pause_maximized: bool,
+    #[serde(deserialize_with = "wallpaper_fields::bool_default_true")]
+    pub wallpaper_pause_battery: bool,
+    #[serde(deserialize_with = "wallpaper_fields::wallpaper_dim")]
+    pub wallpaper_dim: f32,
+    #[serde(deserialize_with = "wallpaper_fields::bool_default_true")]
+    pub wallpaper_muted: bool,
+    #[serde(deserialize_with = "wallpaper_fields::wallpaper_monitor")]
+    pub wallpaper_monitor: String,
     #[serde(deserialize_with = "shelf_fields::shelf_enabled")]
     pub shelf_enabled: bool,
     #[serde(deserialize_with = "shelf_fields::shelf_watch_downloads")]
@@ -355,6 +376,16 @@ impl Default for Settings {
             phone_call_autopause: true,
             phone_auto_open_links: false,
             skin_slots: SkinSlots::default(),
+            wallpaper_enabled: false,
+            wallpaper_mode: "skin".into(),
+            wallpaper_custom_path: None,
+            wallpaper_fit: "cover".into(),
+            wallpaper_pause_fullscreen: true,
+            wallpaper_pause_maximized: true,
+            wallpaper_pause_battery: true,
+            wallpaper_dim: 0.0,
+            wallpaper_muted: true,
+            wallpaper_monitor: "primary".into(),
             shelf_enabled: true,
             shelf_watch_downloads: true,
             shelf_downloads_path: "".into(),
@@ -540,6 +571,19 @@ impl Settings {
         self.live_video_cache_key = self
             .live_video_cache_key
             .filter(|v| self.live_video_path.is_some() && crate::media::valid_key(v));
+        self.wallpaper_custom_path = self
+            .wallpaper_custom_path
+            .filter(|v| wallpaper_fields::valid_wallpaper_path(v));
+        self.wallpaper_dim = wallpaper_fields::clamp_wallpaper_dim(self.wallpaper_dim);
+        if !matches!(self.wallpaper_mode.as_str(), "skin" | "custom") {
+            self.wallpaper_mode = "skin".into();
+        }
+        if !matches!(self.wallpaper_fit.as_str(), "cover" | "contain" | "fill") {
+            self.wallpaper_fit = "cover".into();
+        }
+        if self.wallpaper_monitor.trim().is_empty() || self.wallpaper_monitor.len() > 256 {
+            self.wallpaper_monitor = "primary".into();
+        }
         if self.bar_monitor.trim().is_empty() || self.bar_monitor.len() > 256 {
             self.bar_monitor = "primary".into();
         }
@@ -553,8 +597,14 @@ impl Settings {
         let change = patch.as_object().ok_or("expected a settings object")?;
         let obj = v.as_object_mut().ok_or("settings serialization error")?;
         for (k, x) in change {
-            if matches!(k.as_str(), "live_video_path" | "live_video_cache_key") {
-                return Err("Use the local video picker to replace or clear a file.".into());
+            if matches!(
+                k.as_str(),
+                "live_video_path" | "live_video_cache_key" | "wallpaper_custom_path"
+            ) {
+                if obj.get(k) != Some(x) {
+                    return Err("Use the local media picker to replace or clear a file.".into());
+                }
+                continue;
             }
             if matches!(
                 k.as_str(),
@@ -891,7 +941,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .extend(media.as_object().unwrap().clone());
-        let added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false,"start_with_windows":false,"skin_slots":{"notch":"default","dock":"default","settings":"default","wallpaper":"default","widgets":"default","taskbar":"default"}});
+        let added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false,"start_with_windows":false,"skin_slots":{"notch":"default","dock":"default","settings":"default","wallpaper":"default","widgets":"default","taskbar":"default"},"wallpaper_enabled":false,"wallpaper_mode":"skin","wallpaper_custom_path":null,"wallpaper_fit":"cover","wallpaper_pause_fullscreen":true,"wallpaper_pause_maximized":true,"wallpaper_pause_battery":true,"wallpaper_dim":0.0,"wallpaper_muted":true,"wallpaper_monitor":"primary"});
         expected
             .as_object_mut()
             .unwrap()

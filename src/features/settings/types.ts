@@ -4,6 +4,7 @@ import {mediaDefaults,type MediaSettings} from "../../services/media";
 import {focusDefaults,type FocusSettings} from "../../services/focus";
 import {phoneDefaults,type PhoneSettings} from "../../services/phone";
 import {skinDefaults,type SkinSettings} from "../../services/skins";
+import {wallpaperDefaults,type WallpaperSettings} from "../../services/wallpaper";
 import { menuDefaults, type MenuSettings } from "./menuSettings";
 export * from "./menuSettings";
 // Mirrors the serialized Rust schema. Coordinates are fractions of available monitor travel.
@@ -64,9 +65,9 @@ export const accentNames = {
   white: "White",
 } as const;
 export type Accent = keyof typeof accentNames;
-export type Tab = "bar" | "bar_menu" | "dock" | "wheel" | "skins" | "system" | "about" | "shortcuts" | "features";
+export type Tab = "bar" | "bar_menu" | "dock" | "wheel" | "skins" | "wallpaper" | "system" | "about" | "shortcuts" | "features";
 export type ShellPreset = "clr"|"pil"|"spl"|"shf"|"prm";
-export interface Settings extends MenuSettings,ShelfSettings,ClipboardSettings,MediaSettings,FocusSettings,PhoneSettings,SkinSettings {
+export interface Settings extends MenuSettings,ShelfSettings,ClipboardSettings,MediaSettings,FocusSettings,PhoneSettings,SkinSettings,WallpaperSettings {
   bar_shell_preset:ShellPreset|null;
   dock_shell_preset:ShellPreset|null;
   surface_crossfade_ms:number;
@@ -156,7 +157,7 @@ export interface Display {
   scale: number;
 }
 export const defaults: Settings = {
-  ...mediaDefaults,...shelfDefaults,...clipboardDefaults,...focusDefaults,...phoneDefaults,...skinDefaults,
+  ...mediaDefaults,...shelfDefaults,...clipboardDefaults,...focusDefaults,...phoneDefaults,...skinDefaults,...wallpaperDefaults,
   ...menuDefaults,
   bar_shell_preset:null,dock_shell_preset:null,surface_crossfade_ms:300,
   telemetry_enabled:false,telemetry_cpu:true,telemetry_ram:true,telemetry_gpu:true,telemetry_net:true,telemetry_detail:"compact",

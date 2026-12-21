@@ -1,8 +1,8 @@
 import { browserPreview } from "./tauri";
 import { call, sub } from "./studio101";
 
-export type ActiveSkinSurface = "notch" | "dock" | "settings";
-export type SkinSurface = ActiveSkinSurface | "wallpaper" | "widgets" | "taskbar";
+export type ActiveSkinSurface = "notch" | "dock" | "settings" | "wallpaper";
+export type SkinSurface = ActiveSkinSurface | "widgets" | "taskbar";
 
 export interface SkinSlots {
   notch: string;
@@ -68,6 +68,13 @@ export interface SkinSummary {
     card_tint?: string;
     backdrop_style?: string;
   } | null;
+  wallpaper?: {
+    media_asset?: string;
+    media_kind?: string;
+    builtin_preset?: string;
+    fit?: string;
+    label?: string;
+  } | null;
 }
 
 export interface ResolvedSurfaceSkin {
@@ -98,7 +105,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     version: "1.0.0",
     category: "Studio",
     description: "Signature dark living glass with the original sleeping cat mascot.",
-    surfaces: ["notch", "dock", "settings"],
+    surfaces: ["notch", "dock", "settings", "wallpaper"],
     builtin: true,
     tokens: {
       accent: "#96afff",
@@ -111,6 +118,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     notch: { label: "Sleeping Cat" },
     dock: { wheel_style: "studio-glass", rim_accent: "#96afff" },
     settings: { card_tint: "rgba(150, 175, 255, 0.06)", backdrop_style: "obsidian-studio" },
+    wallpaper: { media_kind: "css", builtin_preset: "default", fit: "cover", label: "Obsidian Horizon" },
   },
   {
     id: "apex-gt",
@@ -119,7 +127,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     version: "1.0.0",
     category: "Motorsport",
     description: "Carbon-crimson tachometer notch, alloy-spoke caliper wheel, and dark cockpit glass.",
-    surfaces: ["notch", "dock", "settings"],
+    surfaces: ["notch", "dock", "settings", "wallpaper"],
     builtin: true,
     tokens: {
       accent: "#ff3b4e",
@@ -132,6 +140,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     notch: { label: "RPM Tachometer", builtin_mascot: "apex-gt" },
     dock: { wheel_style: "alloy-caliper", rim_accent: "#ff3b4e", builtin_emblem: "apex-gt" },
     settings: { card_tint: "rgba(255, 59, 78, 0.08)", backdrop_style: "carbon-cockpit" },
+    wallpaper: { media_kind: "css", builtin_preset: "apex-gt", fit: "cover", label: "Carbon Horizon Grid" },
   },
   {
     id: "solar-ki",
@@ -140,7 +149,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     version: "1.0.0",
     category: "Anime Energy",
     description: "Radiant amber-gold Ki energy orb, luminous star-core radial wheel, and twilight aura.",
-    surfaces: ["notch", "dock", "settings"],
+    surfaces: ["notch", "dock", "settings", "wallpaper"],
     builtin: true,
     tokens: {
       accent: "#ffb326",
@@ -153,6 +162,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     notch: { label: "Ki Energy Orb", builtin_mascot: "solar-ki" },
     dock: { wheel_style: "star-core", rim_accent: "#ffb326", builtin_emblem: "solar-ki" },
     settings: { card_tint: "rgba(255, 179, 38, 0.09)", backdrop_style: "twilight-aura" },
+    wallpaper: { media_kind: "css", builtin_preset: "solar-ki", fit: "cover", label: "Twilight Ki Aura" },
   },
   {
     id: "chrono-core",
@@ -161,7 +171,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     version: "1.0.0",
     category: "Sci-Fi Dial",
     description: "Emerald-core reactor emblem, sci-fi chronometer radial dial, and laboratory glass.",
-    surfaces: ["notch", "dock", "settings"],
+    surfaces: ["notch", "dock", "settings", "wallpaper"],
     builtin: true,
     tokens: {
       accent: "#3df58a",
@@ -174,6 +184,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     notch: { label: "Reactor Core", builtin_mascot: "chrono-core" },
     dock: { wheel_style: "chrono-dial", rim_accent: "#3df58a", builtin_emblem: "chrono-core" },
     settings: { card_tint: "rgba(61, 245, 138, 0.08)", backdrop_style: "emerald-lab" },
+    wallpaper: { media_kind: "css", builtin_preset: "chrono-core", fit: "cover", label: "Emerald Reactor Grid" },
   },
 ];
 
@@ -223,7 +234,7 @@ export const skinsApi = {
     if (browserPreview) {
       return skinId === "default"
         ? { ...defaultSkinSlots }
-        : { ...defaultSkinSlots, notch: skinId, dock: skinId, settings: skinId };
+        : { ...defaultSkinSlots, notch: skinId, dock: skinId, settings: skinId, wallpaper: skinId };
     }
     return call<SkinSlots>("skins_apply_pack", { skinId });
   },

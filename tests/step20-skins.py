@@ -29,13 +29,13 @@ const MOCK_PACKS = [
   {
     id: 'default', name: 'Obsidian Studio', author: 'Start Up Studio', version: '1.0.0',
     category: 'Studio', description: 'Signature dark living glass with the original sleeping cat mascot.',
-    surfaces: ['notch', 'dock', 'settings'], builtin: true,
+    surfaces: ['notch', 'dock', 'settings', 'wallpaper'], builtin: true,
     tokens: { accent: '#96afff', accent_soft: 'rgba(150, 175, 255, 0.20)', surface_bg: '#0b0d14', surface_border: 'rgba(255, 255, 255, 0.14)', glow: 'rgba(150, 175, 255, 0.36)', radius_scale: 1.0 }
   },
   {
     id: 'apex-gt', name: 'Apex GT', author: 'Start Up Studio', version: '1.0.0',
     category: 'Motorsport', description: 'Carbon-crimson tachometer notch, alloy-spoke caliper wheel, and dark cockpit glass.',
-    surfaces: ['notch', 'dock', 'settings'], builtin: true,
+    surfaces: ['notch', 'dock', 'settings', 'wallpaper'], builtin: true,
     tokens: { accent: '#ff3b4e', accent_soft: 'rgba(255, 59, 78, 0.22)', surface_bg: '#121015', surface_border: 'rgba(255, 72, 92, 0.36)', glow: 'rgba(255, 59, 78, 0.48)', radius_scale: 0.92 },
     notch: { label: 'RPM Tachometer', builtin_mascot: 'apex-gt' },
     dock: { wheel_style: 'alloy-caliper', rim_accent: '#ff3b4e', builtin_emblem: 'apex-gt' },
@@ -44,7 +44,7 @@ const MOCK_PACKS = [
   {
     id: 'solar-ki', name: 'Solar Ki', author: 'Start Up Studio', version: '1.0.0',
     category: 'Anime Energy', description: 'Radiant amber-gold Ki energy orb, luminous star-core radial wheel, and twilight aura.',
-    surfaces: ['notch', 'dock', 'settings'], builtin: true,
+    surfaces: ['notch', 'dock', 'settings', 'wallpaper'], builtin: true,
     tokens: { accent: '#ffb326', accent_soft: 'rgba(255, 179, 38, 0.24)', surface_bg: '#131022', surface_border: 'rgba(255, 190, 64, 0.38)', glow: 'rgba(255, 146, 24, 0.52)', radius_scale: 1.05 },
     notch: { label: 'Ki Energy Orb', builtin_mascot: 'solar-ki' },
     dock: { wheel_style: 'star-core', rim_accent: '#ffb326', builtin_emblem: 'solar-ki' },
@@ -53,7 +53,7 @@ const MOCK_PACKS = [
   {
     id: 'chrono-core', name: 'Chrono Core', author: 'Start Up Studio', version: '1.0.0',
     category: 'Sci-Fi Dial', description: 'Emerald-core reactor emblem, sci-fi chronometer radial dial, and laboratory glass.',
-    surfaces: ['notch', 'dock', 'settings'], builtin: true,
+    surfaces: ['notch', 'dock', 'settings', 'wallpaper'], builtin: true,
     tokens: { accent: '#3df58a', accent_soft: 'rgba(61, 245, 138, 0.22)', surface_bg: '#08140e', surface_border: 'rgba(74, 248, 148, 0.36)', glow: 'rgba(61, 245, 138, 0.48)', radius_scale: 1.0 },
     notch: { label: 'Reactor Core', builtin_mascot: 'chrono-core' },
     dock: { wheel_style: 'chrono-dial', rim_accent: '#3df58a', builtin_emblem: 'chrono-core' },
@@ -80,6 +80,7 @@ const handleSkinsMock = async (cmd, args = {}, fallback) => {
       window.mockSkinSlots.notch = id;
       window.mockSkinSlots.dock = id;
       window.mockSkinSlots.settings = id;
+      window.mockSkinSlots.wallpaper = id;
     }
     qa.emit('skins:updated', structuredClone(window.mockSkinSlots));
     return structuredClone(window.mockSkinSlots);
@@ -126,8 +127,8 @@ def test_settings_skins_studio_mix_and_match_and_import_error(page):
     for pack_id in ("default", "apex-gt", "solar-ki", "chrono-core"):
         expect(page.locator(f"[data-skin-card='{pack_id}']")).to_be_visible()
 
-    # Future Coming Soon pills visible
-    expect(page.get_by_text("Wallpaper Coming Soon")).to_be_visible()
+    # Future Coming Soon pills visible (Wallpaper unlocked in Step 21)
+    expect(page.locator("[data-surface-slot='wallpaper']")).to_be_visible()
     expect(page.get_by_text("Widgets Coming Soon")).to_be_visible()
     expect(page.get_by_text("Taskbar Coming Soon")).to_be_visible()
 

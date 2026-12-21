@@ -14,6 +14,7 @@ mod settings;
 mod shells;
 mod skins;
 mod studio;
+mod wallpaper;
 #[cfg(windows)]
 mod tray;
 
@@ -52,8 +53,12 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     app.manage(conversion::engines::EngineManager::default());
     app.manage(platform::power_tier::Meter::default());
     app.manage(studio::Studio::default());
+    app.manage(wallpaper::WallpaperManager::default());
     app.manage(media_hud::start(app,&saved));
     media::on_start(app, &saved, loaded.allow_cache_sweep);
+    if saved.wallpaper_enabled {
+        wallpaper::configure(app, &saved);
+    }
     let desktop = shells::Desktop::start(app, &saved)?;
     app.manage(desktop);
     #[cfg(windows)]
@@ -111,6 +116,11 @@ pub fn run() {
             skins::skins_apply_slot,
             skins::skins_apply_pack,
             skins::skins_resolved_surface,
+            wallpaper::wallpaper_state,
+            wallpaper::wallpaper_pick_media,
+            wallpaper::wallpaper_clear_media,
+            wallpaper::wallpaper_set_paused,
+            wallpaper::wallpaper_report_error,
             media_hud::media_finish,
             media_hud::media_action,
             media::pick_live_video,
@@ -153,6 +163,7 @@ pub fn run() {
                 clipboard::clear_session(app);
                 focus::stop(app);
                 phone_bridge::stop(app);
+                wallpaper::stop(app);
                 media_hud::stop(app);
                 if let Some(monitor) = app.try_state::<shells::Desktop>() {
                     monitor.stop();

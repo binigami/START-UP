@@ -1,6 +1,6 @@
 # `.startskin` Package Specification (Schema v1)
 
-A `.startskin` file is a standard ZIP archive containing a **100% declarative** skin pack for Start Up Notch. Skins may style one or more desktop surfaces independently (`notch`, `dock`, `settings`, plus forward-compatible metadata slots `wallpaper`, `widgets`, `taskbar`).
+A `.startskin` file is a standard ZIP archive containing a **100% declarative** skin pack for Start Up Notch. Skins may style one or more desktop surfaces independently (`notch`, `dock`, `settings`, `wallpaper`, plus forward-compatible metadata slots `widgets`, `taskbar`).
 
 ## Zero-Executable Security Contract
 
@@ -9,20 +9,22 @@ A `.startskin` file is a standard ZIP archive containing a **100% declarative** 
 ### Hard Archive Limits
 | Limit | Value |
 |---|---|
-| Max compressed `.startskin` size | **25 MiB** |
-| Max total uncompressed bytes | **40 MiB** |
+| Max compressed `.startskin` size | **64 MiB** |
+| Max total uncompressed bytes | **64 MiB** |
 | Max archive entries | **48** |
-| Max single asset size | **8 MiB** |
+| Max standard asset size (image / Lottie JSON) | **8 MiB** |
+| Max wallpaper video asset size (`.mp4` / `.webm`) | **50 MiB** |
 
 ### Strict Path & File Allowlist
 - **Allowed entries:**
   - `manifest.json` at archive root
-  - `assets/<filename>.{png,webp,jpg,jpeg,json}` (single directory level under `assets/`)
+  - `assets/<filename>.{png,webp,jpg,jpeg,gif,mp4,webm,json}` (single directory level under `assets/`)
 - **Strictly rejected:**
   - Zip-Slip / path traversal (`..`, absolute `/`, backslashes `\`, drive prefixes `:`, null bytes, duplicate case-folded paths)
   - Unix symlinks (`S_IFLNK` mode bits)
   - Any executable or active file extension: `.js`, `.mjs`, `.cjs`, `.html`, `.htm`, `.css`, `.svg`, `.exe`, `.bat`, `.ps1`, `.cmd`, `.dll`, `.vbs`, `.sh`
   - Raster files whose magic bytes do not match their extension (verified via `image::guess_format`)
+  - Video files whose container header does not match their extension (`.mp4` ISO BMFF `ftyp`, `.webm` EBML + `webm`)
   - Lottie `.json` files containing JavaScript expression keys (`"x"` strings) or script-like payloads (`<script`, `javascript:`, `foreignObject`)
   - Any pack attempting to overwrite a built-in pack ID (`default`, `apex-gt`, `solar-ki`, `chrono-core`)
 
@@ -44,7 +46,7 @@ Any token containing `;`, `{`, `}`, `@`, `url(`, `expression(`, `javascript:`, `
   "version": "1.0.0",
   "category": "Custom",
   "description": "Short description of the pack.",
-  "surfaces": ["notch", "dock", "settings"],
+  "surfaces": ["notch", "dock", "settings", "wallpaper"],
   "tokens": {
     "accent": "#00e5ff",
     "accent_soft": "rgba(0, 229, 255, 0.22)",
@@ -67,7 +69,12 @@ Any token containing `;`, `{`, `}`, `@`, `url(`, `expression(`, `javascript:`, `
   "settings": {
     "card_tint": "rgba(0, 229, 255, 0.08)"
   },
-  "wallpaper": null,
+  "wallpaper": {
+    "media_asset": "assets/loop.mp4",
+    "media_kind": "video",
+    "fit": "cover",
+    "label": "Neon Horizon"
+  },
   "widgets": null,
   "taskbar": null
 }

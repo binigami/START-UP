@@ -1,6 +1,7 @@
 //! Built-in showcase packs: Default Obsidian Studio + 3 original fandom-inspired packs.
 use super::manifest::{
-    DockSkinConfig, NotchSkinConfig, SettingsSkinConfig, SkinManifest, SkinTokens, SUPPORTED_SCHEMA,
+    DockSkinConfig, NotchSkinConfig, SettingsSkinConfig, SkinManifest, SkinTokens,
+    WallpaperSkinConfig, SUPPORTED_SCHEMA,
 };
 
 pub const BUILTIN_IDS: &[&str] = &["default", "apex-gt", "solar-ki", "chrono-core"];
@@ -19,7 +20,12 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
             version: "1.0.0".into(),
             category: "Studio".into(),
             description: "Signature dark living glass with the original sleeping cat mascot.".into(),
-            surfaces: vec!["notch".into(), "dock".into(), "settings".into()],
+            surfaces: vec![
+                "notch".into(),
+                "dock".into(),
+                "settings".into(),
+                "wallpaper".into(),
+            ],
             tokens: SkinTokens {
                 accent: "#96afff".into(),
                 accent_soft: "rgba(150, 175, 255, 0.20)".into(),
@@ -47,7 +53,13 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
                 card_tint: Some("rgba(150, 175, 255, 0.06)".into()),
                 backdrop_style: Some("obsidian-studio".into()),
             }),
-            wallpaper: None,
+            wallpaper: Some(WallpaperSkinConfig {
+                media_asset: None,
+                media_kind: Some("css".into()),
+                builtin_preset: Some("default".into()),
+                fit: Some("cover".into()),
+                label: Some("Obsidian Horizon".into()),
+            }),
             widgets: None,
             taskbar: None,
         },
@@ -59,7 +71,12 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
             version: "1.0.0".into(),
             category: "Motorsport".into(),
             description: "Carbon-crimson tachometer notch, alloy-spoke caliper wheel, and dark cockpit glass.".into(),
-            surfaces: vec!["notch".into(), "dock".into(), "settings".into()],
+            surfaces: vec![
+                "notch".into(),
+                "dock".into(),
+                "settings".into(),
+                "wallpaper".into(),
+            ],
             tokens: SkinTokens {
                 accent: "#ff3b4e".into(),
                 accent_soft: "rgba(255, 59, 78, 0.22)".into(),
@@ -87,7 +104,13 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
                 card_tint: Some("rgba(255, 59, 78, 0.08)".into()),
                 backdrop_style: Some("carbon-cockpit".into()),
             }),
-            wallpaper: None,
+            wallpaper: Some(WallpaperSkinConfig {
+                media_asset: None,
+                media_kind: Some("css".into()),
+                builtin_preset: Some("apex-gt".into()),
+                fit: Some("cover".into()),
+                label: Some("Carbon Horizon Grid".into()),
+            }),
             widgets: None,
             taskbar: None,
         },
@@ -99,7 +122,12 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
             version: "1.0.0".into(),
             category: "Anime Energy".into(),
             description: "Radiant amber-gold Ki energy orb, luminous star-core radial wheel, and twilight aura.".into(),
-            surfaces: vec!["notch".into(), "dock".into(), "settings".into()],
+            surfaces: vec![
+                "notch".into(),
+                "dock".into(),
+                "settings".into(),
+                "wallpaper".into(),
+            ],
             tokens: SkinTokens {
                 accent: "#ffb326".into(),
                 accent_soft: "rgba(255, 179, 38, 0.24)".into(),
@@ -127,7 +155,13 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
                 card_tint: Some("rgba(255, 179, 38, 0.09)".into()),
                 backdrop_style: Some("twilight-aura".into()),
             }),
-            wallpaper: None,
+            wallpaper: Some(WallpaperSkinConfig {
+                media_asset: None,
+                media_kind: Some("css".into()),
+                builtin_preset: Some("solar-ki".into()),
+                fit: Some("cover".into()),
+                label: Some("Twilight Ki Aura".into()),
+            }),
             widgets: None,
             taskbar: None,
         },
@@ -139,7 +173,12 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
             version: "1.0.0".into(),
             category: "Sci-Fi Dial".into(),
             description: "Emerald-core reactor emblem, sci-fi chronometer radial dial, and laboratory glass.".into(),
-            surfaces: vec!["notch".into(), "dock".into(), "settings".into()],
+            surfaces: vec![
+                "notch".into(),
+                "dock".into(),
+                "settings".into(),
+                "wallpaper".into(),
+            ],
             tokens: SkinTokens {
                 accent: "#3df58a".into(),
                 accent_soft: "rgba(61, 245, 138, 0.22)".into(),
@@ -167,7 +206,13 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
                 card_tint: Some("rgba(61, 245, 138, 0.08)".into()),
                 backdrop_style: Some("emerald-lab".into()),
             }),
-            wallpaper: None,
+            wallpaper: Some(WallpaperSkinConfig {
+                media_asset: None,
+                media_kind: Some("css".into()),
+                builtin_preset: Some("chrono-core".into()),
+                fit: Some("cover".into()),
+                label: Some("Emerald Reactor Grid".into()),
+            }),
             widgets: None,
             taskbar: None,
         },

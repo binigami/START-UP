@@ -1,0 +1,308 @@
+/* Dedicated lightweight Live Wallpaper surface — zero WebGL, hardware-calm CSS. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #080a10;
+  user-select: none;
+  pointer-events: none;
+}
+
+#wallpaper-stage {
+  --wallpaper-dim: 0;
+  --wp-accent: #96afff;
+  --wp-glow: rgba(150, 175, 255, 0.36);
+  --wp-bg: #0b0d14;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--wp-bg);
+}
+
+.wp-css-scene,
+.wp-media,
+.wp-scrim {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.wp-media[hidden],
+.wp-css-scene[hidden] {
+  display: none !important;
+}
+
+.wp-media {
+  object-fit: cover;
+  object-position: center;
+  background: #080a10;
+}
+
+#wallpaper-stage[data-fit="contain"] .wp-media {
+  object-fit: contain;
+}
+
+#wallpaper-stage[data-fit="fill"] .wp-media {
+  object-fit: fill;
+}
+
+.wp-image-drift {
+  transform-origin: center;
+  animation: wp-gentle-drift 26s ease-in-out infinite alternate;
+}
+
+@keyframes wp-gentle-drift {
+  0% {
+    transform: scale(1.01) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.045) translate3d(-0.8%, -0.5%, 0);
+  }
+}
+
+.wp-scrim {
+  background: rgba(4, 6, 12, var(--wallpaper-dim, 0));
+  transition: background 240ms ease;
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* ========================================================
+   BUILT-IN LIVING PRESETS (PURE CSS, COMPOSITE-ONLY MOTION)
+   ======================================================== */
+.wp-css-scene {
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.wp-layer-aura,
+.wp-layer-grid,
+.wp-layer-beam {
+  position: absolute;
+  inset: -12%;
+  pointer-events: none;
+}
+
+/* Default: Obsidian Horizon */
+#wallpaper-stage[data-preset="default"] .wp-css-scene {
+  background:
+    radial-gradient(ellipse at 72% 16%, rgba(150, 175, 255, 0.22), transparent 56%),
+    radial-gradient(ellipse at 22% 88%, rgba(62, 92, 168, 0.24), transparent 58%),
+    linear-gradient(150deg, #090b12 0%, #101526 52%, #070910 100%);
+}
+
+#wallpaper-stage[data-preset="default"] .wp-layer-aura {
+  background: radial-gradient(circle at 54% 40%, rgba(150, 175, 255, 0.16), transparent 58%);
+  animation: wp-aura-breathe 14s ease-in-out infinite alternate;
+}
+
+#wallpaper-stage[data-preset="default"] .wp-layer-grid {
+  opacity: 0.22;
+  background-image:
+    linear-gradient(rgba(176, 198, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(176, 198, 255, 0.08) 1px, transparent 1px);
+  background-size: 64px 64px;
+  mask-image: radial-gradient(ellipse at 50% 55%, #000 18%, transparent 78%);
+}
+
+#wallpaper-stage[data-preset="default"] .wp-layer-beam {
+  background: conic-gradient(
+    from 180deg at 50% 0%,
+    transparent 0deg,
+    rgba(150, 175, 255, 0.14) 24deg,
+    transparent 68deg
+  );
+  animation: wp-beam-sway 16s ease-in-out infinite alternate;
+}
+
+/* Apex GT: Carbon-Crimson Horizon Grid */
+#wallpaper-stage[data-preset="apex-gt"] .wp-css-scene {
+  background:
+    repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.02) 0 2px, transparent 2px 8px),
+    radial-gradient(ellipse at 50% 78%, rgba(255, 59, 78, 0.26), transparent 56%),
+    linear-gradient(180deg, #0b090d 0%, #160c12 58%, #0a080c 100%);
+}
+
+#wallpaper-stage[data-preset="apex-gt"] .wp-layer-aura {
+  background:
+    radial-gradient(ellipse at 50% 62%, rgba(255, 59, 78, 0.28), transparent 50%),
+    radial-gradient(circle at 82% 22%, rgba(255, 96, 72, 0.16), transparent 44%);
+  animation: wp-aura-breathe 9s ease-in-out infinite alternate;
+}
+
+#wallpaper-stage[data-preset="apex-gt"] .wp-layer-grid {
+  inset: 38% -24% -24% -24%;
+  opacity: 0.44;
+  background-image:
+    linear-gradient(rgba(255, 59, 78, 0.34) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 59, 78, 0.28) 1px, transparent 1px);
+  background-size: 56px 56px;
+  transform: perspective(520px) rotateX(62deg);
+  transform-origin: 50% 10%;
+  animation: wp-horizon-scroll 14s linear infinite;
+}
+
+#wallpaper-stage[data-preset="apex-gt"] .wp-layer-beam {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 59, 78, 0.06) 35%,
+    rgba(255, 88, 102, 0.2) 50%,
+    rgba(255, 59, 78, 0.06) 65%,
+    transparent 100%
+  );
+  animation: wp-crimson-sweep 11s ease-in-out infinite alternate;
+}
+
+/* Solar Ki: Radiant Twilight Ki Aura */
+#wallpaper-stage[data-preset="solar-ki"] .wp-css-scene {
+  background:
+    radial-gradient(ellipse at 50% 42%, rgba(255, 179, 38, 0.24), transparent 52%),
+    radial-gradient(ellipse at 24% 84%, rgba(114, 58, 212, 0.32), transparent 58%),
+    radial-gradient(ellipse at 82% 20%, rgba(255, 132, 34, 0.2), transparent 50%),
+    linear-gradient(160deg, #0d0a1c 0%, #1a1130 52%, #0c0918 100%);
+}
+
+#wallpaper-stage[data-preset="solar-ki"] .wp-layer-aura {
+  background:
+    radial-gradient(circle at 50% 48%, rgba(255, 194, 72, 0.28), rgba(255, 130, 32, 0.1) 34%, transparent 62%);
+  animation: wp-ki-pulse 8.5s ease-in-out infinite alternate;
+}
+
+#wallpaper-stage[data-preset="solar-ki"] .wp-layer-grid {
+  opacity: 0.26;
+  background-image: radial-gradient(rgba(255, 224, 150, 0.6) 1px, transparent 1.5px);
+  background-size: 72px 72px;
+  animation: wp-aura-breathe 16s ease-in-out infinite alternate;
+}
+
+#wallpaper-stage[data-preset="solar-ki"] .wp-layer-beam {
+  background: conic-gradient(
+    from 0deg at 50% 48%,
+    transparent 0deg,
+    rgba(255, 179, 38, 0.14) 24deg,
+    transparent 64deg,
+    rgba(164, 98, 255, 0.14) 180deg,
+    transparent 230deg
+  );
+  animation: wp-orbit-spin 28s linear infinite;
+}
+
+/* Chrono Core: Obsidian-Emerald Reactor Grid */
+#wallpaper-stage[data-preset="chrono-core"] .wp-css-scene {
+  background:
+    radial-gradient(circle at 50% 50%, rgba(61, 245, 138, 0.18), transparent 46%),
+    radial-gradient(ellipse at 18% 82%, rgba(18, 92, 58, 0.26), transparent 54%),
+    linear-gradient(155deg, #050d09 0%, #0a1b12 52%, #040a07 100%);
+}
+
+#wallpaper-stage[data-preset="chrono-core"] .wp-layer-aura {
+  background:
+    radial-gradient(circle at 50% 50%, rgba(61, 245, 138, 0.24) 0%, transparent 28%),
+    radial-gradient(circle at 50% 50%, transparent 32%, rgba(61, 245, 138, 0.12) 33%, transparent 35%);
+  animation: wp-aura-breathe 10s ease-in-out infinite alternate;
+}
+
+#wallpaper-stage[data-preset="chrono-core"] .wp-layer-grid {
+  opacity: 0.34;
+  background-image:
+    linear-gradient(rgba(61, 245, 138, 0.18) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(61, 245, 138, 0.18) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(circle at 50% 50%, #000 22%, transparent 74%);
+}
+
+#wallpaper-stage[data-preset="chrono-core"] .wp-layer-beam {
+  background: conic-gradient(
+    from 0deg at 50% 50%,
+    transparent 0deg,
+    rgba(61, 245, 138, 0.2) 18deg,
+    transparent 52deg
+  );
+  animation: wp-orbit-spin 18s linear infinite;
+}
+
+@keyframes wp-aura-breathe {
+  0% {
+    opacity: 0.68;
+    transform: scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes wp-beam-sway {
+  0% {
+    transform: translateX(-3%) rotate(-4deg);
+  }
+  100% {
+    transform: translateX(3%) rotate(4deg);
+  }
+}
+
+@keyframes wp-crimson-sweep {
+  0% {
+    transform: translateX(-18%) skewX(-12deg);
+    opacity: 0.55;
+  }
+  100% {
+    transform: translateX(18%) skewX(-12deg);
+    opacity: 0.92;
+  }
+}
+
+@keyframes wp-horizon-scroll {
+  0% {
+    transform: perspective(520px) rotateX(62deg) translateY(0);
+  }
+  100% {
+    transform: perspective(520px) rotateX(62deg) translateY(56px);
+  }
+}
+
+@keyframes wp-ki-pulse {
+  0% {
+    opacity: 0.66;
+    transform: scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1.07);
+  }
+}
+
+@keyframes wp-orbit-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Auto-pause and reduced motion freeze all animations cleanly (0% GPU/CPU) */
+#wallpaper-stage[data-paused="true"],
+#wallpaper-stage[data-paused="true"] * {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #wallpaper-stage,
+  #wallpaper-stage * {
+    animation-play-state: paused !important;
+  }
+}

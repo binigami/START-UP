@@ -64,6 +64,20 @@ pub struct SettingsSkinConfig {
     pub backdrop_style: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct WallpaperSkinConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_asset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkinManifest {
     pub schema: u32,
@@ -81,9 +95,9 @@ pub struct SkinManifest {
     pub dock: Option<DockSkinConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SettingsSkinConfig>,
-    // Forward-compatible future surface metadata preserved declaratively.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wallpaper: Option<serde_json::Value>,
+    pub wallpaper: Option<WallpaperSkinConfig>,
+    // Forward-compatible future surface metadata preserved declaratively.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub widgets: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -220,9 +234,12 @@ pub fn validate_asset_path(field: &str, raw: &str) -> Result<String, String> {
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
         .unwrap_or_default();
-    if !matches!(ext.as_str(), "png" | "webp" | "jpg" | "jpeg" | "json") {
+    if !matches!(
+        ext.as_str(),
+        "png" | "webp" | "jpg" | "jpeg" | "gif" | "mp4" | "webm" | "json"
+    ) {
         return Err(format!(
-            "Asset '{trimmed}' has unsupported extension '.{ext}' (allowed: png, webp, jpg, jpeg, json)."
+            "Asset '{trimmed}' has unsupported extension '.{ext}' (allowed: png, webp, jpg, jpeg, gif, mp4, webm, json)."
         ));
     }
     Ok(trimmed.to_string())
@@ -345,6 +362,32 @@ pub fn parse_and_validate(bytes: &[u8], allow_builtin_fields: bool) -> Result<Sk
         }
     }
 
+    if let Some(wp) = &mut m.wallpaper {
+        if let Some(asset) = &wp.media_asset {
+            wp.media_asset = Some(validate_asset_path("wallpaper.media_asset", asset)?);
+        }
+        if let Some(kind) = &wp.media_kind {
+            let k = kind.trim().to_ascii_lowercase();
+            if !matches!(k.as_str(), "video" | "image" | "css") {
+                return Err("wallpaper.media_kind must be 'video', 'image', or 'css'.".into());
+            }
+            wp.media_kind = Some(k);
+        }
+        if let Some(fit) = &wp.fit {
+            let f = fit.trim().to_ascii_lowercase();
+            if !matches!(f.as_str(), "cover" | "contain" | "fill") {
+                return Err("wallpaper.fit must be 'cover', 'contain', or 'fill'.".into());
+            }
+            wp.fit = Some(f);
+        }
+        if let Some(label) = &wp.label {
+            wp.label = Some(validate_text("wallpaper.label", label, 48)?);
+        }
+        if !allow_builtin_fields {
+            wp.builtin_preset = None;
+        }
+    }
+
     Ok(m)
 }
 
@@ -357,6 +400,7 @@ impl SkinManifest {
             self.dock.as_ref().and_then(|d| d.center_asset.as_deref()),
             self.dock.as_ref().and_then(|d| d.backdrop_asset.as_deref()),
             self.settings.as_ref().and_then(|s| s.backdrop_asset.as_deref()),
+            self.wallpaper.as_ref().and_then(|w| w.media_asset.as_deref()),
         ];
         for asset in candidates.into_iter().flatten() {
             if !out.contains(&asset) {

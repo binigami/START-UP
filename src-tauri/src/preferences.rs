@@ -65,6 +65,7 @@ pub(crate) fn change_on_main(
     crate::media_hud::configure(app,&value);
     crate::focus::configure(app,&value);
     crate::phone_bridge::configure(app,&value);
+    crate::wallpaper::configure(app, &value);
     crate::media::after_commit(app, previous.as_deref(), &value);
     // Do not hold the JSON store lock across desktop/WebView calls.
     let result = app.state::<Desktop>().refresh(app, &value, glide);
@@ -122,6 +123,9 @@ fn keep_native_selections(mut incoming: Settings, old: &Settings) -> Settings {
     incoming
         .live_video_cache_key
         .clone_from(&old.live_video_cache_key);
+    incoming
+        .wallpaper_custom_path
+        .clone_from(&old.wallpaper_custom_path);
     incoming
         .conversion_ffmpeg_path
         .clone_from(&old.conversion_ffmpeg_path);
@@ -268,6 +272,29 @@ mod conversion_save_tests {
                 conversion_save_duplicates: true,
                 ..old
             }
+        );
+    }
+
+    #[test]
+    fn settings_save_after_wallpaper_pick_preserves_custom_path_on_mode_switch() {
+        let after_pick = Settings {
+            wallpaper_mode: "custom".into(),
+            wallpaper_custom_path: Some(r"D:\Wallpapers\neon.mp4".into()),
+            ..Default::default()
+        };
+        // Frontend saves mode switch back to "skin" with a stale/empty wallpaper_custom_path
+        let incoming = Settings {
+            wallpaper_mode: "skin".into(),
+            wallpaper_custom_path: None,
+            wallpaper_dim: 0.2,
+            ..Default::default()
+        };
+        let result = keep_native_selections(incoming, &after_pick);
+        assert_eq!(result.wallpaper_mode, "skin");
+        assert!((result.wallpaper_dim - 0.2).abs() < 1e-6);
+        assert_eq!(
+            result.wallpaper_custom_path.as_deref(),
+            Some(r"D:\Wallpapers\neon.mp4")
         );
     }
 }

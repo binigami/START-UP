@@ -9,7 +9,10 @@ use crate::{
     settings::{self, SkinSlots},
 };
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use manifest::{DockSkinConfig, NotchSkinConfig, SettingsSkinConfig, SkinManifest, SkinTokens};
+use manifest::{
+    DockSkinConfig, NotchSkinConfig, SettingsSkinConfig, SkinManifest, SkinTokens,
+    WallpaperSkinConfig,
+};
 use serde::Serialize;
 use std::{
     fs,
@@ -120,6 +123,11 @@ impl SkinStore {
             builtin_emblem: None,
             card_tint: None,
             backdrop_style: None,
+            wallpaper_preset: None,
+            wallpaper_kind: None,
+            wallpaper_media_path: None,
+            wallpaper_data_url: None,
+            wallpaper_fit: None,
         };
 
         match surface {
@@ -166,6 +174,29 @@ impl SkinStore {
                     }
                 }
             }
+            "wallpaper" => {
+                if let Some(w) = &manifest.wallpaper {
+                    resolved.wallpaper_preset = w.builtin_preset.clone();
+                    resolved.wallpaper_kind = w.media_kind.clone();
+                    resolved.wallpaper_fit = w.fit.clone();
+                    resolved.label = w.label.clone();
+                    if let (Some(base), Some(asset)) = (&dir, &w.media_asset) {
+                        let lower = asset.to_ascii_lowercase();
+                        if lower.ends_with(".mp4") || lower.ends_with(".webm") {
+                            if let Ok(clean) = manifest::validate_asset_path("wallpaper.media_asset", asset) {
+                                let full = base.join(&clean);
+                                if full.is_file() {
+                                    resolved.wallpaper_kind = Some("video".into());
+                                    resolved.wallpaper_media_path = Some(full.to_string_lossy().into_owned());
+                                }
+                            }
+                        } else if let Some(url) = read_safe_image_data_url(base, asset) {
+                            resolved.wallpaper_kind = Some("image".into());
+                            resolved.wallpaper_data_url = Some(url);
+                        }
+                    }
+                }
+            }
             _ => {}
         }
 
@@ -187,6 +218,7 @@ fn read_safe_image_data_url(base: &Path, rel: &str) -> Option<String> {
         "png" => "image/png",
         "webp" => "image/webp",
         "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
         _ => return None,
     };
     Some(format!("data:{mime};base64,{}", B64.encode(&bytes)))
@@ -215,6 +247,7 @@ pub struct SkinSummary {
     pub notch: Option<NotchSkinConfig>,
     pub dock: Option<DockSkinConfig>,
     pub settings: Option<SettingsSkinConfig>,
+    pub wallpaper: Option<WallpaperSkinConfig>,
 }
 
 impl SkinSummary {
@@ -232,6 +265,7 @@ impl SkinSummary {
             notch: m.notch,
             dock: m.dock,
             settings: m.settings,
+            wallpaper: m.wallpaper,
         }
     }
 }
@@ -255,10 +289,15 @@ pub struct ResolvedSurfaceSkin {
     pub builtin_emblem: Option<String>,
     pub card_tint: Option<String>,
     pub backdrop_style: Option<String>,
+    pub wallpaper_preset: Option<String>,
+    pub wallpaper_kind: Option<String>,
+    pub wallpaper_media_path: Option<String>,
+    pub wallpaper_data_url: Option<String>,
+    pub wallpaper_fit: Option<String>,
 }
 
 fn shell_or_settings(win: &WebviewWindow) -> Result<(), String> {
-    if matches!(win.label(), "notch" | "dock" | "settings") {
+    if matches!(win.label(), "notch" | "dock" | "settings" | "wallpaper") {
         Ok(())
     } else {
         Err("local shell or settings window required".into())
@@ -325,6 +364,7 @@ pub fn skins_delete(
         None,
     )?;
     emit_skins_updated(&app, &updated.skin_slots);
+    crate::wallpaper::configure(&app, &updated);
     Ok(updated.skin_slots)
 }
 
@@ -363,6 +403,7 @@ pub fn skins_apply_slot(
         None,
     )?;
     emit_skins_updated(&app, &updated.skin_slots);
+    crate::wallpaper::configure(&app, &updated);
     Ok(updated.skin_slots)
 }
 
@@ -394,6 +435,7 @@ pub fn skins_apply_pack(
         None,
     )?;
     emit_skins_updated(&app, &updated.skin_slots);
+    crate::wallpaper::configure(&app, &updated);
     Ok(updated.skin_slots)
 }
 
@@ -406,7 +448,10 @@ pub fn skins_resolved_surface(
 ) -> Result<ResolvedSurfaceSkin, String> {
     shell_or_settings(&window)?;
     let surface_norm = surface.trim().to_ascii_lowercase();
-    if !matches!(surface_norm.as_str(), "notch" | "dock" | "settings") {
+    if !matches!(
+        surface_norm.as_str(),
+        "notch" | "dock" | "settings" | "wallpaper"
+    ) {
         return Err(format!("Unsupported live skin surface '{surface}'."));
     }
     let slots = settings_store
@@ -632,5 +677,113 @@ mod tests {
         );
         let err = archive::validate_and_install(&big, &store.root).unwrap_err();
         assert!(err.contains("limit"));
+    }
+
+    #[test]
+    fn wallpaper_startskin_accepts_valid_mp4_webm_and_rejects_spoofed_or_forbidden() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SkinStore::new(tmp.path());
+
+        let mp4_manifest = serde_json::json!({
+            "schema": 1,
+            "id": "cyber-horizon",
+            "name": "Cyber Horizon",
+            "author": "Test Creator",
+            "version": "1.0.0",
+            "category": "Wallpaper",
+            "description": "Animated MP4 wallpaper skin pack.",
+            "surfaces": ["wallpaper"],
+            "tokens": {
+                "accent": "#00e5ff",
+                "accent_soft": "rgba(0, 229, 255, 0.22)",
+                "surface_bg": "#0b1018",
+                "surface_border": "rgba(0, 229, 255, 0.35)",
+                "glow": "rgba(0, 229, 255, 0.45)",
+                "radius_scale": 1.0
+            },
+            "wallpaper": {
+                "media_asset": "assets/loop.mp4",
+                "media_kind": "video",
+                "fit": "cover",
+                "label": "Cyber Loop"
+            }
+        })
+        .to_string();
+
+        // 1. Valid MP4 container succeeds
+        let mp4_bytes = b"\0\0\0\x18ftypisom\0\0\0\0isommp42";
+        let valid_mp4 = tmp.path().join("valid-mp4.startskin");
+        write_zip(
+            &valid_mp4,
+            &[
+                ("manifest.json", mp4_manifest.as_bytes()),
+                ("assets/loop.mp4", mp4_bytes),
+            ],
+        );
+        let installed = archive::validate_and_install(&valid_mp4, &store.root).unwrap();
+        assert_eq!(installed.manifest.id, "cyber-horizon");
+        let mut slots = SkinSlots::default();
+        slots.set("wallpaper", "cyber-horizon".into());
+        let resolved = store.resolve_surface("wallpaper", &slots);
+        assert_eq!(resolved.skin_id, "cyber-horizon");
+        assert_eq!(resolved.wallpaper_kind.as_deref(), Some("video"));
+        assert!(resolved
+            .wallpaper_media_path
+            .as_deref()
+            .unwrap()
+            .ends_with("loop.mp4"));
+
+        // 2. Valid WebM container succeeds
+        let webm_manifest = mp4_manifest
+            .replace("cyber-horizon", "cyber-webm")
+            .replace("loop.mp4", "loop.webm");
+        let webm_bytes = b"\x1a\x45\xdf\xa3\x93\x42\x82\x84webm\0\0\0\0";
+        let valid_webm = tmp.path().join("valid-webm.startskin");
+        write_zip(
+            &valid_webm,
+            &[
+                ("manifest.json", webm_manifest.as_bytes()),
+                ("assets/loop.webm", webm_bytes),
+            ],
+        );
+        let installed_w = archive::validate_and_install(&valid_webm, &store.root).unwrap();
+        assert_eq!(installed_w.manifest.id, "cyber-webm");
+
+        // 3. Spoofed MP4 magic bytes rejected
+        let spoof_mp4 = tmp.path().join("spoof-mp4.startskin");
+        write_zip(
+            &spoof_mp4,
+            &[
+                ("manifest.json", mp4_manifest.as_bytes()),
+                ("assets/loop.mp4", b"<script>alert(1)</script>"),
+            ],
+        );
+        let err = archive::validate_and_install(&spoof_mp4, &store.root).unwrap_err();
+        assert!(err.to_lowercase().contains("magic") || err.to_lowercase().contains("valid"));
+
+        // 4. Spoofed WebM magic bytes rejected
+        let spoof_webm = tmp.path().join("spoof-webm.startskin");
+        write_zip(
+            &spoof_webm,
+            &[
+                ("manifest.json", webm_manifest.as_bytes()),
+                ("assets/loop.webm", b"\x1a\x45\xdf\xa3matroska"),
+            ],
+        );
+        let err = archive::validate_and_install(&spoof_webm, &store.root).unwrap_err();
+        assert!(err.to_lowercase().contains("magic") || err.to_lowercase().contains("valid"));
+
+        // 5. Forbidden .js / .html alongside wallpaper rejected
+        let bad_js = tmp.path().join("bad-js.startskin");
+        write_zip(
+            &bad_js,
+            &[
+                ("manifest.json", mp4_manifest.as_bytes()),
+                ("assets/loop.mp4", mp4_bytes),
+                ("assets/evil.js", b"evil()"),
+            ],
+        );
+        let err = archive::validate_and_install(&bad_js, &store.root).unwrap_err();
+        assert!(err.to_lowercase().contains("forbidden") || err.to_lowercase().contains("blocked"));
     }
 }

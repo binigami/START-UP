@@ -16,10 +16,10 @@ const ACTIVE_SURFACES: { id: ActiveSkinSurface; label: string }[] = [
   { id: "notch", label: "Notch" },
   { id: "dock", label: "Dock" },
   { id: "settings", label: "Settings" },
+  { id: "wallpaper", label: "Wallpaper" },
 ];
 
 const FUTURE_SURFACES: { id: string; label: string }[] = [
-  { id: "wallpaper", label: "Wallpaper" },
   { id: "widgets", label: "Widgets" },
   { id: "taskbar", label: "Taskbar" },
 ];
@@ -106,6 +106,7 @@ export function SkinsStudio({ s, change }: { s: Settings; change: Patch }) {
             notch: pack?.surfaces.includes("notch") ? skinId : slots.notch,
             dock: pack?.surfaces.includes("dock") ? skinId : slots.dock,
             settings: pack?.surfaces.includes("settings") ? skinId : slots.settings,
+            wallpaper: pack?.surfaces.includes("wallpaper") ? skinId : slots.wallpaper,
           };
     if (browserPreview) {
       change({ skin_slots: nextSlots });
@@ -190,7 +191,7 @@ export function SkinsStudio({ s, change }: { s: Settings; change: Patch }) {
         <div className="skins-mix-head">
           <div className="cv-kicker">MIX &amp; MATCH SURFACE SLOTS</div>
           <span className="skins-mix-summary" data-testid="skins-mix-summary">
-            Notch: <b>{nameOf(slots.notch)}</b> · Dock: <b>{nameOf(slots.dock)}</b> · Settings: <b>{nameOf(slots.settings)}</b>
+            Notch: <b>{nameOf(slots.notch)}</b> · Dock: <b>{nameOf(slots.dock)}</b> · Settings: <b>{nameOf(slots.settings)}</b> · Wallpaper: <b>{nameOf(slots.wallpaper)}</b>
           </span>
         </div>
         <div className="skins-slot-row">
@@ -230,7 +231,8 @@ export function SkinsStudio({ s, change }: { s: Settings; change: Patch }) {
             const allActive =
               slots.notch === pack.id &&
               slots.dock === pack.id &&
-              slots.settings === pack.id;
+              slots.settings === pack.id &&
+              slots.wallpaper === pack.id;
             return (
               <article
                 key={pack.id}

@@ -198,6 +198,9 @@ export function useSettings() {
           if (disposed) return;
           z.evt++;
           z.acked = snapshot;
+          delete z.queue.wallpaper_custom_path;
+          delete z.queue.live_video_path;
+          delete z.queue.live_video_cache_key;
           render();
         });
         if (disposed) { un(); return; }
@@ -285,6 +288,22 @@ export function useSettings() {
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [flush, ready]);
+  const sync = useCallback(
+    (snapshot: Partial<Settings>) => {
+      const z = state.current;
+      if (!z.live) return;
+      z.evt++;
+      z.acked = { ...z.acked, ...snapshot };
+      for (const k of Object.keys(snapshot) as (keyof Settings)[]) {
+        delete z.queue[k];
+      }
+      delete z.queue.wallpaper_custom_path;
+      delete z.queue.live_video_path;
+      delete z.queue.live_video_cache_key;
+      render();
+    },
+    [render],
+  );
   return {
     value,
     applied,
@@ -298,6 +317,7 @@ export function useSettings() {
     path,
     ping,
     update,
+    sync,
     flush,
     action,
     reload: init,
