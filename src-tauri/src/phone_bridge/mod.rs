@@ -2,6 +2,7 @@
 //! Spawns ZERO background threads or sockets when unpaired or disabled.
 
 pub mod clipboard_vault;
+pub mod continuity;
 pub mod gallery_store;
 pub mod pairing;
 pub mod protocol;
@@ -14,6 +15,9 @@ use base64::{engine::general_purpose::STANDARD as B64_STD, Engine};
 use clipboard_vault::{
     looks_sensitive_clip, validate_clipboard_image, ClipboardVault, CLIPBOARD_ACK_TIMEOUT,
     MAX_CLIPBOARD_BYTES,
+};
+use continuity::{
+    is_privileged_phone_window, validate_handoff_url, CallAutopauseTracker, FileBeamQueue,
 };
 use gallery_store::{validate_image_magic, PendingGalleryFetches, MAX_GALLERY_TOTAL};
 use pairing::{build_qr_svg, OtpChallenge, PairedDevice, PairingConfig};
@@ -56,6 +60,7 @@ pub struct PhoneBridgeSnapshot {
     pub pc_name: String,
     pub port: u16,
     pub adb_port: u16,
+    pub ringing: bool,
 }
 
 #[derive(Debug)]
@@ -77,6 +82,10 @@ pub(crate) struct InnerState {
     pub(crate) otp_cooldown_until: u64,
     pub(crate) outbound_tx: Option<Sender<BridgeMessage>>,
     pub(crate) pending_gallery_fetches: PendingGalleryFetches,
+    pub(crate) file_beams: FileBeamQueue,
+    pub(crate) call_tracker: CallAutopauseTracker,
+    pub(crate) ringing: bool,
+    pub(crate) continuity_op_seq: u64,
     pub(crate) worker_generation: u64,
     pub(crate) session_generation: u64,
     pub(crate) worker_running: bool,
@@ -204,10 +213,16 @@ impl InnerState {
             pc_name: self.pc_name.clone(),
             port: self.config.port,
             adb_port: self.config.adb_port,
+            ringing: self.ringing,
         }
     }
 
-    fn connected_phone_name(&self) -> String {
+    pub(crate) fn next_continuity_op_id(&mut self, prefix: &str) -> String {
+        self.continuity_op_seq = self.continuity_op_seq.wrapping_add(1).max(1);
+        format!("{prefix}-{}", self.continuity_op_seq)
+    }
+
+    pub(crate) fn connected_phone_name(&self) -> String {
         if let ConnectionState::Connected { ref phone_name, .. } = self.connection {
             return phone_name.clone();
         }
@@ -225,6 +240,7 @@ impl InnerState {
         self.clipboard.clear_all();
         self.pending_gallery_fetches.clear_all();
         self.bt_verified = false;
+        self.ringing = false;
         self.transports.active = "none".into();
     }
 
@@ -484,6 +500,79 @@ impl InnerState {
                     },
                 }
             }
+            BridgeMessage::FileBeamAck {
+                transfer_id,
+                ok,
+                saved_path,
+                reason,
+            } => {
+                let phone_name = self.connected_phone_name();
+                if let Some(progress) =
+                    self.file_beams
+                        .handle_ack(&transfer_id, ok, saved_path, reason, &phone_name)
+                {
+                    IncomingEffect::BeamProgress(progress)
+                } else {
+                    IncomingEffect::None
+                }
+            }
+            BridgeMessage::FileBeamCancel {
+                transfer_id,
+                reason,
+            } => {
+                let phone_name = self.connected_phone_name();
+                let why = reason.as_deref().unwrap_or("Cancelled by phone");
+                if let Some((_tid, progress)) =
+                    self.file_beams
+                        .cancel_transfer(Some(&transfer_id), why, &phone_name)
+                {
+                    IncomingEffect::BeamProgress(progress)
+                } else {
+                    IncomingEffect::None
+                }
+            }
+            BridgeMessage::HandoffOpen {
+                op_id,
+                url,
+                title,
+                source_app,
+                timestamp_sec,
+            } => match validate_handoff_url(&url) {
+                Ok(clean_url) => {
+                    let phone_name = self.connected_phone_name();
+                    IncomingEffect::HandoffOpen {
+                        op_id,
+                        url: clean_url,
+                        title: title
+                            .map(|s| s.trim().chars().take(180).collect::<String>())
+                            .filter(|s| !s.is_empty()),
+                        source_app: source_app
+                            .map(|s| s.trim().chars().take(64).collect::<String>())
+                            .filter(|s| !s.is_empty()),
+                        timestamp_sec,
+                        phone_name,
+                    }
+                }
+                Err(reason) => IncomingEffect::HandoffRejected {
+                    op_id,
+                    reason: reason.to_string(),
+                },
+            },
+            BridgeMessage::CallState {
+                state,
+                caller_name,
+                number_hint,
+                timestamp,
+            } => IncomingEffect::CallState {
+                state,
+                caller_name,
+                number_hint,
+                timestamp: if timestamp == 0 { unix_now() } else { timestamp },
+            },
+            BridgeMessage::RingPhoneAck { ringing, .. } => {
+                self.ringing = ringing;
+                IncomingEffect::Updated
+            }
             BridgeMessage::Unpair => {
                 self.config.paired = None;
                 self.config.rotate_token();
@@ -537,6 +626,10 @@ impl PhoneBridge {
                 otp_cooldown_until: 0,
                 outbound_tx: None,
                 pending_gallery_fetches: PendingGalleryFetches::default(),
+                file_beams: FileBeamQueue::default(),
+                call_tracker: CallAutopauseTracker::default(),
+                ringing: false,
+                continuity_op_seq: 0,
                 worker_generation: 0,
                 session_generation: 0,
                 worker_running: false,
@@ -750,11 +843,72 @@ fn check_window(window: &WebviewWindow) -> Result<(), String> {
 }
 
 fn check_pairing_window(window: &WebviewWindow) -> Result<(), String> {
-    if matches!(window.label(), "notch" | "settings") {
+    if is_privileged_phone_window(window.label()) {
         Ok(())
     } else {
-        Err("pairing and unpair actions are only allowed from Notch or Settings".into())
+        Err("pairing, unpair, and ring actions are only allowed from Notch or Settings".into())
     }
+}
+
+/// Returns `(phone_name, transport_label)` if Phone Bridge is enabled and currently connected.
+pub fn connected_phone_info(app: &AppHandle) -> Option<(String, String)> {
+    if !crate::shelf::config(app).phone_bridge_enabled {
+        return None;
+    }
+    let bridge = app.try_state::<PhoneBridge>()?;
+    let guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+    match &guard.connection {
+        ConnectionState::Connected {
+            transport,
+            phone_name,
+            ..
+        } => {
+            let link = match transport {
+                TransportKind::Wifi => "Wi-Fi",
+                TransportKind::Bluetooth => "Bluetooth",
+                TransportKind::Usb => "USB",
+            };
+            Some((phone_name.clone(), link.to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// Validates and enqueues local dropped files to stream to the connected phone in 256 KiB chunks.
+pub fn enqueue_file_beams(app: &AppHandle, paths: Vec<PathBuf>) -> Result<(), String> {
+    if !crate::shelf::config(app).phone_bridge_enabled {
+        return Err("Phone Bridge is disabled in Settings".into());
+    }
+    let bridge = app
+        .try_state::<PhoneBridge>()
+        .ok_or_else(|| "Phone Bridge unavailable".to_string())?;
+    let (queued, phone_name) = {
+        let mut guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.outbound_tx.is_none()
+            || !matches!(guard.connection, ConnectionState::Connected { .. })
+        {
+            return Err("Phone is not connected".into());
+        }
+        let queued = guard.file_beams.enqueue_paths(&paths)?;
+        (queued, guard.connected_phone_name())
+    };
+    if let Some(first) = queued.first() {
+        let _ = app.emit(
+            "phone:beam_progress",
+            continuity::FileBeamProgress {
+                transfer_id: first.transfer_id.clone(),
+                name: first.name.clone(),
+                sent_bytes: 0,
+                total_bytes: first.total_bytes,
+                pct: 0,
+                state: "sending".into(),
+                phone_name: Some(phone_name),
+                saved_path: None,
+                reason: None,
+            },
+        );
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1089,6 +1243,73 @@ pub async fn phone_bridge_action(
                 guard.pending_gallery_fetches.remove(sgen, &target_id);
                 return Err("Failed to request photo".to_string());
             }
+        }
+        "cancel_file_beam" => {
+            let cancel_res = {
+                let mut guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let phone_name = guard.connected_phone_name();
+                let cancelled =
+                    guard
+                        .file_beams
+                        .cancel_transfer(id.as_deref(), "Cancelled by user", &phone_name);
+                if let Some((ref tid, _)) = cancelled {
+                    if let Some(tx) = guard.outbound_tx.as_ref() {
+                        let _ = tx.send(BridgeMessage::FileBeamCancel {
+                            transfer_id: tid.clone(),
+                            reason: Some("Cancelled by user".into()),
+                        });
+                    }
+                }
+                cancelled
+            };
+            if let Some((_tid, progress)) = cancel_res {
+                let _ = app.emit("phone:beam_progress", &progress);
+            }
+        }
+        "open_handoff_url" => {
+            let raw_url = text.ok_or_else(|| "URL is required".to_string())?;
+            crate::platform::launcher::open_url(&raw_url)?;
+        }
+        "copy_handoff_url" => {
+            let raw_url = text.ok_or_else(|| "URL is required".to_string())?;
+            let clean = validate_handoff_url(&raw_url)
+                .map_err(|r| format!("Blocked unsafe URL ({r})"))?;
+            #[cfg(windows)]
+            {
+                crate::platform::windows::transfer::copy(&crate::clipboard::Content::Text(clean))?;
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = clean;
+            }
+        }
+        "ring_start" => {
+            check_pairing_window(&window)?;
+            let mut guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let tx = guard
+                .outbound_tx
+                .as_ref()
+                .cloned()
+                .ok_or_else(|| "Phone is not connected".to_string())?;
+            let op_id = guard.next_continuity_op_id("ring");
+            tx.send(BridgeMessage::RingPhone {
+                op_id,
+                action: "start".into(),
+            })
+            .map_err(|_| "Failed to send ring command".to_string())?;
+            guard.ringing = true;
+        }
+        "ring_stop" => {
+            check_pairing_window(&window)?;
+            let mut guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(tx) = guard.outbound_tx.as_ref().cloned() {
+                let op_id = guard.next_continuity_op_id("ring");
+                let _ = tx.send(BridgeMessage::RingPhone {
+                    op_id,
+                    action: "stop".into(),
+                });
+            }
+            guard.ringing = false;
         }
         _ => return Err(format!("Unsupported phone_bridge action: {action}")),
     }

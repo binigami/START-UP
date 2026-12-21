@@ -219,11 +219,23 @@ Both Rust (`phone_bridge::session_crypto::tests::golden_v2_session_crypto_vector
 | `gallery_list_response` | Phone → PC | `items`, `has_more`, `offset` |
 | `gallery_fetch_request` | PC → Phone | `id` *(bound to active session generation)* |
 | `gallery_fetch_response` | Phone → PC | `id`, `name`, `mime`, `data_b64` *(or binary `kind = 0x02` `gallery_file`; magic-validated, 16 MiB file cap, no-clobber write, 256 MiB managed `phone_gallery/` cap, auto-cleaned on Shelf eviction/removal)* |
+| `file_beam_start` | PC → Phone | `transfer_id`, `name`, `mime`, `total_bytes` *(u64, `1..=104857600` — 100 MiB hard cap)*, `total_chunks` *(u32)* |
+| `file_beam_chunk` *(binary `kind = 0x02`)* | PC → Phone | JSON header `{ "type": "file_beam_chunk", "transfer_id": "<id>", "index": <u32>, "total_chunks": <u32> }` + raw chunk bytes (`<= 256 KiB` / `262144` bytes). Interleaved with `ping`/`pong` liveness so large transfers never trip the 7 s timeout. |
+| `file_beam_ack` | Phone → PC | `transfer_id`, `ok` (`bool`), `saved_path?` *(string, e.g. `Downloads/StartUp/<name>`)*, `reason?` |
+| `file_beam_cancel` | PC ↔ Phone | `transfer_id`, `reason?` |
+| `handoff_open` | Phone ↔ PC | `op_id`, `url` *(strictly `http://` or `https://`, `<= 2048` chars, zero control/whitespace chars)*, `title?`, `source_app?`, `timestamp_sec?` *(u64)* |
+| `handoff_ack` | Phone ↔ PC | `op_id`, `ok` (`bool`), `reason?` *(e.g. `"unsupported_scheme"`, `"url_too_long"`, `"invalid_url"`)* |
+| `call_state` | Phone → PC | `state` (`"ringing" \| "active" \| "ended"`), `caller_name?`, `number_hint?`, `timestamp` *(Unix seconds)* |
+| `ring_phone` | PC → Phone | `op_id`, `action` (`"start" \| "stop"`) |
+| `ring_phone_ack` | Phone → PC | `op_id`, `ringing` (`bool`), `reason?` |
 | `unpair` | PC ↔ Phone | *(clears paired device, clipboard, notifications, gallery, and rotates DPAPI-sealed token)* |
 
 ### PC UI Events (Tauri Internal)
-- `phone:updated`: routine status snapshot with pairing secrets (`qr_svg`, `manual_code`, `otp`) **always redacted**; skipped on unchanged steady 3s heartbeats.
+- `phone:updated`: routine status snapshot with pairing secrets (`qr_svg`, `manual_code`, `otp`) **always redacted**; includes `ringing: bool`; skipped on unchanged steady 3s heartbeats.
 - `notch:notification`: unified notification payload `{ id, source: "pc" | "phone", app, title, text, timestamp, icon_b64?, accent_hex? }`.
 - `phone:toast`: compact Notch confirmation toast.
 - `phone:open_clipboard_vault`: triggered by `Ctrl+Alt+V` global hotkey.
 - `phone:gallery_save_result`: `{ "id": "<photo_id>", "ok": true | false, "reason"?: "<string>" }`.
+- `phone:beam_progress`: `{ "transfer_id", "name", "sent_bytes", "total_bytes", "pct", "state": "sending" | "sent" | "failed" | "cancelled", "phone_name"?, "saved_path"?, "reason"? }`.
+- `phone:handoff`: `{ "op_id", "url", "title"?, "source_app"?, "domain"?, "timestamp_sec"?, "phone_name", "auto_opened": bool, "timestamp" }`.
+- `phone:call_state`: `{ "state": "ringing" | "active" | "ended", "caller_name"?, "number_hint"?, "timestamp", "media_paused": bool }`.

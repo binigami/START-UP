@@ -252,6 +252,18 @@ export function PhoneFeatures({
           on={s.pc_notifications_enabled}
           change={(v) => change({ pc_notifications_enabled: v })}
         />
+        <GlassToggle
+          label="Auto-pause media on incoming call"
+          hint="Automatically pause active PC media when your phone rings and resume when the call ends."
+          on={s.phone_call_autopause}
+          change={(v) => change({ phone_call_autopause: v })}
+        />
+        <GlassToggle
+          label="Auto-open links sent from phone"
+          hint="Open http/https links from your phone immediately in your default browser instead of showing an Open pill in the Notch."
+          on={s.phone_auto_open_links}
+          change={(v) => change({ phone_auto_open_links: v })}
+        />
       </section>
 
       <section className="cv-section">
@@ -377,6 +389,19 @@ export function PhoneFeatures({
               >
                 Verify Bluetooth
               </GlassButton>
+              {conn.status === "connected" && (
+                <GlassButton
+                  disabled={busy || !s.phone_bridge_enabled}
+                  onClick={() =>
+                    void runAction(
+                      snap.ringing ? "ring_stop" : "ring_start",
+                      snap.ringing ? "Stopped ringing phone." : `Ringing ${snap.paired?.phone_name ?? "phone"}…`,
+                    )
+                  }
+                >
+                  {snap.ringing ? "Stop Ringing" : "Ring My Phone"}
+                </GlassButton>
+              )}
               {!confirmForget ? (
                 <GlassButton
                   disabled={busy}

@@ -153,3 +153,44 @@ pub(super) fn builtin(k: &str) -> Result<(), String> {
     };
     cmd.spawn().map(|_| ()).map_err(err)
 }
+
+/// Opens a strictly validated `http://` or `https://` URL in the default Windows browser.
+pub(super) fn open_url(url: &str) -> Result<(), String> {
+    let mut buf = vec![0u16; 32768];
+    let mut count = buf.len() as u32;
+    let hr = unsafe {
+        AssocQueryStringW(
+            ASSOCF_IS_PROTOCOL,
+            ASSOCSTR_EXECUTABLE,
+            wide("https").as_ptr(),
+            wide("open").as_ptr(),
+            buf.as_mut_ptr(),
+            &mut count,
+        )
+    };
+    if hr == 0 && count >= 2 && (count as usize) <= buf.len() {
+        let exe = PathBuf::from(OsString::from_wide(&buf[..count as usize - 1]));
+        if let Ok(checked_exe) = super::checked(&exe, false) {
+            return Command::new(checked_exe)
+                .arg(url)
+                .spawn()
+                .map(|_| ())
+                .map_err(err);
+        }
+    }
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            wide("open").as_ptr(),
+            wide(url).as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    } as isize;
+    if result <= 32 {
+        Err(format!("Windows could not open link ({result})."))
+    } else {
+        Ok(())
+    }
+}

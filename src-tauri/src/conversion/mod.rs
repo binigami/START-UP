@@ -257,21 +257,41 @@ fn inspect_queue(app: AppHandle) {
         } else {
             Err("Conversion is disabled.".into())
         };
-        let found = if cfg.shelf_enabled
+        let found = if (cfg.shelf_enabled
+            || (k == Shell::Bar && crate::phone_bridge::connected_phone_info(&app).is_some()))
             && paths
                 .iter()
                 .all(|p| pickers::local_path(p).is_ok() && p.is_file())
         {
             let mut rows = found.unwrap_or_else(|_| json!([]));
             if let Some(items) = rows.as_array_mut() {
-                items.retain(|row| row["id"] != "merge_pdf");
-                if paths
-                    .iter()
-                    .all(|p| image::ImageFormat::from_path(p).is_ok_and(|f| f.reading_enabled()))
-                {
-                    items.push(json!({"id":"merge_pdf","label":"Merge into PDF","hint":"Choose image order in Shelf","enabled":true,"placeholder":false,"status":"ready"}));
+                items.retain(|row| row["id"] != "merge_pdf" && row["id"] != "send_to_phone");
+                if cfg.shelf_enabled {
+                    if paths
+                        .iter()
+                        .all(|p| image::ImageFormat::from_path(p).is_ok_and(|f| f.reading_enabled()))
+                    {
+                        items.push(json!({"id":"merge_pdf","label":"Merge into PDF","hint":"Choose image order in Shelf","enabled":true,"placeholder":false,"status":"ready"}));
+                    }
+                    items.insert(0,json!({"id":"shelf","label":"Shelf","hint":"Hold files here","enabled":true,"placeholder":false,"status":"ready"}));
                 }
-                items.insert(0,json!({"id":"shelf","label":"Shelf","hint":"Hold files here","enabled":true,"placeholder":false,"status":"ready"}));
+                if k == Shell::Bar {
+                    if let Some((phone_name, link)) = crate::phone_bridge::connected_phone_info(&app)
+                    {
+                        let insert_idx = usize::from(cfg.shelf_enabled && !items.is_empty());
+                        items.insert(
+                            insert_idx,
+                            json!({
+                                "id": "send_to_phone",
+                                "label": "Send to Phone",
+                                "hint": format!("{phone_name} · {link}"),
+                                "enabled": true,
+                                "placeholder": false,
+                                "status": "ready"
+                            }),
+                        );
+                    }
+                }
             }
             Ok(rows)
         } else {
@@ -338,7 +358,9 @@ pub fn native_event(win: &tauri::Window, k: Shell, evt: &DragDropEvent) {
     };
     let enabled = {
         let s = lock(&store.current);
-        s.shelf_enabled || allowed(&s, k)
+        s.shelf_enabled
+            || allowed(&s, k)
+            || (k == Shell::Bar && crate::phone_bridge::connected_phone_info(app).is_some())
     };
     let i = k.idx();
     if !matches!(evt, DragDropEvent::Over { .. }) {
@@ -511,6 +533,10 @@ pub async fn conversion_drop(
         if matches!(target.as_str(),"shelf"|"merge_pdf")&&cfg.shelf_enabled{
             let ticket=lock(&rt.drags).consume(k,t,&target)?;
             return crate::shelf::stage(&app,&ticket.paths,"dropped",0,target=="merge_pdf")
+        }
+        if target == "send_to_phone" && k == Shell::Bar {
+            let ticket = lock(&rt.drags).consume(k, t, &target)?;
+            return crate::phone_bridge::enqueue_file_beams(&app, ticket.paths);
         }
         if !allowed(&cfg, k) {
             return Err("Conversion is disabled.".into());

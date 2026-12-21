@@ -154,6 +154,9 @@
     let peekQueue = [];
     let activePeek = null;
     let recentPeekIds = new Map(); // id -> ms timestamp
+    let activeCall = null;
+    let activeBeam = null;
+    let beamDismissTimer = null;
     let otpTickTimer = null;
     let unlisteners = [];
 
@@ -174,6 +177,7 @@
       pc_name: 'This PC',
       port: 47821,
       adb_port: 47822,
+      ringing: false,
     };
 
     const isQuiet = () => {
@@ -228,6 +232,173 @@
       } else {
         hooks.onModeChange?.(null);
       }
+    }
+
+    function formatTimestampSec(sec) {
+      const n = Math.max(0, Math.floor(Number(sec) || 0));
+      const hrs = Math.floor(n / 3600);
+      const mins = Math.floor((n % 3600) / 60);
+      const secs = n % 60;
+      const pad = v => String(v).padStart(2, '0');
+      return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+    }
+
+    function clearCallBanner() {
+      activeCall = null;
+      const opener = document.getElementById('bar-opener');
+      if (opener) {
+        opener.querySelector('.ph-call-capsule')?.remove();
+        delete opener.dataset.phoneCall;
+      }
+      hooks.onCallChange?.(false);
+    }
+
+    function clearBeamBanner() {
+      clearTimeout(beamDismissTimer);
+      beamDismissTimer = null;
+      activeBeam = null;
+      const opener = document.getElementById('bar-opener');
+      if (opener) {
+        opener.querySelector('.ph-beam-capsule')?.remove();
+        delete opener.dataset.phoneBeam;
+      }
+      hooks.onBeamChange?.(false);
+    }
+
+    function renderCallBanner(info) {
+      const island = document.getElementById('island');
+      const opener = document.getElementById('bar-opener');
+      if (!island || !opener) return;
+      if (!info || info.state === 'ended') {
+        clearCallBanner();
+        return;
+      }
+      activeCall = info;
+      opener.querySelector('.ph-call-capsule')?.remove();
+
+      const cap = el('div', 'ph-call-capsule');
+      cap.dataset.shellNoDrag = '';
+      cap.dataset.callState = info.state || 'ringing';
+      cap.dataset.mediaPaused = String(!!info.media_paused);
+      cap.setAttribute('role', 'status');
+      bindSpotlight(cap);
+
+      const pulseWrap = el('div', 'ph-call-pulse');
+      pulseWrap.append(
+        el('span', 'ph-call-ring ph-call-ring-1'),
+        el('span', 'ph-call-ring ph-call-ring-2'),
+        el('span', 'ph-call-core')
+      );
+      pulseWrap.querySelector('.ph-call-core').append(navIcon('phone'));
+
+      const copy = el('div', 'ph-call-copy');
+      const caller = String(info.caller_name || '').trim() || String(info.number_hint || '').trim() || 'Incoming Call';
+      const hint = String(info.number_hint || '').trim();
+      const head = el('div', 'ph-call-head');
+      head.append(el('strong', 'ph-call-name', caller));
+      if (hint && hint !== caller) {
+        head.append(el('span', 'ph-call-number', hint));
+      }
+      const statusLabel =
+        info.state === 'active'
+          ? (info.media_paused ? 'On Call · Media Paused' : 'On Call')
+          : (info.media_paused ? 'Incoming Call · Media Paused' : 'Incoming Call');
+      const badge = el('span', 'ph-call-badge', statusLabel);
+      badge.dataset.callBadge = 'true';
+      copy.append(head, badge);
+
+      const dismiss = el('button', 'ph-peek-close ph-call-dismiss', '×');
+      dismiss.type = 'button';
+      dismiss.title = 'Dismiss call banner';
+      dismiss.setAttribute('aria-label', 'Dismiss call banner');
+      dismiss.dataset.callAction = 'dismiss';
+      dismiss.onclick = e => {
+        e.stopPropagation();
+        clearCallBanner();
+      };
+
+      cap.append(pulseWrap, copy, dismiss);
+      opener.append(cap);
+      opener.dataset.phoneCall = 'true';
+      hooks.onCallChange?.(true);
+      window.LivingGlass?.sweep?.(island);
+    }
+
+    function renderBeamBanner(prog) {
+      const island = document.getElementById('island');
+      const opener = document.getElementById('bar-opener');
+      if (!island || !opener || !prog) return;
+      clearTimeout(beamDismissTimer);
+      beamDismissTimer = null;
+      activeBeam = prog;
+
+      const phoneName = prog.phone_name || state.connection?.phone_name || state.paired?.phone_name || 'Phone';
+      const pct = Math.max(0, Math.min(100, Math.round(Number(prog.pct) || 0)));
+      const st = prog.state || 'sending';
+      const fileName = String(prog.name || 'file').trim();
+
+      let cap = opener.querySelector('.ph-beam-capsule');
+      if (!cap) {
+        cap = el('div', 'ph-beam-capsule');
+        cap.dataset.shellNoDrag = '';
+        cap.setAttribute('role', 'status');
+        bindSpotlight(cap);
+        opener.append(cap);
+      }
+      cap.dataset.beamState = st;
+      cap.dataset.transferId = prog.transfer_id || '';
+      cap.replaceChildren();
+
+      const orb = el('div', 'ph-beam-orb');
+      orb.append(el('span', 'ph-beam-ring'), navIcon('phone'));
+
+      const copy = el('div', 'ph-beam-copy');
+      let labelText;
+      if (st === 'sent') {
+        labelText = `Sent to ${phoneName} ✓`;
+      } else if (st === 'cancelled') {
+        labelText = prog.reason || 'Transfer cancelled';
+      } else if (st === 'failed') {
+        labelText = prog.reason || 'Beam failed';
+      } else {
+        labelText = `Beaming ${fileName} · ${pct}%`;
+      }
+      const titleEl = el('strong', 'ph-beam-title', labelText);
+      titleEl.dataset.beamLabel = 'true';
+      const barTrack = el('div', 'ph-beam-track');
+      const barFill = el('div', 'ph-beam-fill');
+      barFill.style.width = `${st === 'sent' ? 100 : pct}%`;
+      barTrack.append(barFill);
+      copy.append(titleEl, barTrack);
+
+      cap.append(orb, copy);
+
+      if (st === 'sending') {
+        const cancelBtn = el('button', 'ph-peek-copy-btn ph-beam-cancel', 'Cancel');
+        cancelBtn.type = 'button';
+        cancelBtn.dataset.beamAction = 'cancel';
+        cancelBtn.onclick = e => {
+          e.stopPropagation();
+          void dispatch('cancel_file_beam', { id: prog.transfer_id });
+        };
+        cap.append(cancelBtn);
+      } else {
+        const closeBtn = el('button', 'ph-peek-close', '×');
+        closeBtn.type = 'button';
+        closeBtn.setAttribute('aria-label', 'Dismiss transfer');
+        closeBtn.onclick = e => {
+          e.stopPropagation();
+          clearBeamBanner();
+        };
+        cap.append(closeBtn);
+        if (st === 'sent') {
+          window.LivingGlass?.sweep?.(island);
+        }
+        beamDismissTimer = setTimeout(() => clearBeamBanner(), st === 'sent' ? 2600 : 3200);
+      }
+
+      opener.dataset.phoneBeam = 'true';
+      hooks.onBeamChange?.(true);
     }
 
     function clearPeek(drainQueue = true) {
@@ -321,7 +492,7 @@
 
       const peek = el('div', 'ph-peek');
       peek.dataset.shellNoDrag = '';
-      peek.dataset.peekKind = item.isClipboard ? 'clipboard' : 'notification';
+      peek.dataset.peekKind = item.isHandoff ? 'handoff' : item.isClipboard ? 'clipboard' : 'notification';
       peek.dataset.source = item.source === 'pc' ? 'pc' : 'phone';
       const accent = safeAccentHex(item.accent_hex);
       if (accent) peek.style.setProperty('--peek-accent', accent);
@@ -334,6 +505,9 @@
         img.alt = cleanTitle || 'Clipboard image';
         img.src = item.thumb_data_url;
         iconWrap.append(img);
+      } else if (item.isHandoff) {
+        iconWrap = el('div', 'ph-app-icon ph-peek-icon ph-handoff-icon');
+        iconWrap.append(navIcon('reveal'));
       } else {
         iconWrap = makeAppIconBadge(
           cleanApp || (item.isClipboard ? 'C' : 'P'),
@@ -345,25 +519,52 @@
 
       const body = el('div', 'ph-peek-copy');
       const headRow = el('div', 'ph-peek-head');
-      const sourceBadge = el('span', 'ph-peek-source', item.source === 'pc' ? 'PC' : 'Phone');
-      sourceBadge.dataset.source = item.source === 'pc' ? 'pc' : 'phone';
+      const sourceBadge = el(
+        'span',
+        'ph-peek-source',
+        item.isHandoff ? (item.handoffBadge || 'Link') : (item.source === 'pc' ? 'PC' : 'Phone')
+      );
+      sourceBadge.dataset.source = item.isHandoff ? 'handoff' : (item.source === 'pc' ? 'pc' : 'phone');
       headRow.append(
         sourceBadge,
         el('strong', 'ph-peek-title', cleanTitle || cleanApp),
-        el('span', 'ph-peek-meta', `${cleanApp} · ${formatRelTime(item.timestamp)}`)
+        el('span', 'ph-peek-meta', item.isHandoff ? (item.domain || cleanApp) : `${cleanApp} · ${formatRelTime(item.timestamp)}`)
       );
       const msgEl = el('span', 'ph-peek-sub', cleanText || cleanTitle);
       body.append(headRow, msgEl);
 
       body.onclick = e => {
         e.stopPropagation();
+        if (item.isHandoff && item.url) {
+          void dispatch('open_handoff_url', { text: item.url });
+          advancePeekQueue();
+          return;
+        }
         const target = item.isClipboard ? 'clipboard' : 'notifications';
         clearPeek(true);
         hooks.onOpenFromPeek?.(target);
       };
 
       const rightCol = el('div', 'ph-peek-actions');
-      if (item.canCopy) {
+      if (item.isHandoff && item.url && !item.autoOpened) {
+        const openBtn = el('button', 'ph-peek-open-btn', 'Open');
+        openBtn.type = 'button';
+        openBtn.dataset.handoffAction = 'open';
+        openBtn.onclick = e => {
+          e.stopPropagation();
+          void dispatch('open_handoff_url', { text: item.url });
+          advancePeekQueue();
+        };
+        const copyUrlBtn = el('button', 'ph-peek-copy-btn', 'Copy');
+        copyUrlBtn.type = 'button';
+        copyUrlBtn.dataset.handoffAction = 'copy';
+        copyUrlBtn.onclick = e => {
+          e.stopPropagation();
+          void dispatch('copy_handoff_url', { text: item.url });
+          advancePeekQueue();
+        };
+        rightCol.append(openBtn, copyUrlBtn);
+      } else if (item.canCopy) {
         const copyBtn = el('button', 'ph-peek-copy-btn', 'Copy');
         copyBtn.type = 'button';
         copyBtn.onclick = e => {
@@ -489,6 +690,7 @@
         phone_clipboard_history: Array.isArray(next.phone_clipboard_history)
           ? next.phone_clipboard_history
           : state.phone_clipboard_history,
+        ringing: typeof next.ringing === 'boolean' ? next.ringing : state.ringing,
       };
       if (state.connection?.status !== 'unpaired') qrEnlarged = false;
       if (state.connection?.status === 'unpaired') {
@@ -542,6 +744,12 @@
             flash('Trying Wi-Fi → BT → USB…');
           } else if (action === 'verify_bt') {
             flash('Checked Bluetooth backup');
+          } else if (action === 'ring_start') {
+            flash(`Ringing ${phoneName}…`);
+          } else if (action === 'ring_stop') {
+            flash('Stopped ringing');
+          } else if (action === 'copy_handoff_url') {
+            flash('Link copied ✓');
           }
         } catch (err) {
           if (action === 'save_to_shelf' && extra.id) {
@@ -607,6 +815,21 @@
         state = { ...state, otp: null };
         render();
         flash('Pairing QR refreshed');
+      } else if (action === 'ring_start') {
+        state = { ...state, ringing: true };
+        render();
+        flash(`Ringing ${phoneName}…`);
+      } else if (action === 'ring_stop') {
+        state = { ...state, ringing: false };
+        render();
+        flash('Stopped ringing');
+      } else if (action === 'cancel_file_beam') {
+        if (activeBeam) {
+          renderBeamBanner({ ...activeBeam, state: 'cancelled', reason: 'Cancelled by user' });
+        }
+      } else if (action === 'copy_handoff_url' && extra.text) {
+        try { void navigator.clipboard?.writeText(extra.text); } catch { /* ignore */ }
+        flash('Link copied ✓');
       }
     }
 
@@ -854,6 +1077,20 @@
       idCol.append(phoneGlyph, name);
 
       const statusCol = el('div', 'ph-conn-status');
+      const ringBtn = el('button', 'ph-ring-btn');
+      ringBtn.type = 'button';
+      ringBtn.dataset.phoneAction = 'ring_toggle';
+      ringBtn.dataset.ringing = String(!!state.ringing);
+      ringBtn.setAttribute('aria-pressed', String(!!state.ringing));
+      ringBtn.title = state.ringing ? `Stop ringing ${phoneName}` : `Ring ${phoneName}`;
+      ringBtn.setAttribute('aria-label', ringBtn.title);
+      ringBtn.append(
+        el('span', 'ph-ring-sonar ph-ring-sonar-1'),
+        el('span', 'ph-ring-sonar ph-ring-sonar-2'),
+        navIcon('output')
+      );
+      ringBtn.onclick = () => void dispatch(state.ringing ? 'ring_stop' : 'ring_start');
+
       const forgetConn = el('button', 'ph-btn ph-btn-sm', 'Forget');
       forgetConn.type = 'button';
       forgetConn.title = 'Forget phone and pair a new phone';
@@ -865,6 +1102,7 @@
       statusCol.append(
         renderTierStrip(),
         makeBatteryRing(conn.battery_pct, conn.charging),
+        ringBtn,
         forgetConn
       );
       head.append(idCol, statusCol);
@@ -1240,6 +1478,38 @@
       });
     }
 
+    function handleIncomingHandoff(h) {
+      if (!h || !h.url) return;
+      const from = h.phone_name || state.connection?.phone_name || state.paired?.phone_name || 'Phone';
+      const domain = h.domain || (() => {
+        try { return new URL(h.url).hostname.replace(/^www\./, ''); } catch { return 'Link'; }
+      })();
+      const appLabel = h.source_app || domain || 'Link';
+      const tsBadge = Number.isFinite(Number(h.timestamp_sec)) && Number(h.timestamp_sec) > 0
+        ? `${appLabel} · ${formatTimestampSec(h.timestamp_sec)}`
+        : appLabel;
+      const title = h.auto_opened
+        ? `Opened from ${from}`
+        : (h.title || domain || 'Link from phone');
+      const text = h.auto_opened
+        ? (h.title ? `${h.title} · ${domain}` : h.url)
+        : h.url;
+      showPeek({
+        source: 'phone',
+        app: appLabel,
+        domain,
+        title,
+        text,
+        url: h.url,
+        id: h.op_id ? `handoff:${h.op_id}` : undefined,
+        timestamp: h.timestamp,
+        isHandoff: true,
+        handoffBadge: tsBadge,
+        autoOpened: !!h.auto_opened,
+        accent_hex: '#38bdf8',
+      });
+    }
+
     if (native?.event?.listen) {
       Promise.all([
         native.event.listen('phone:updated', e => applySnapshot(e.payload)),
@@ -1249,6 +1519,9 @@
         native.event.listen('phone:toast', e => handleIncomingToast(e.payload)),
         native.event.listen('phone:gallery_save_result', e => handleGallerySaveResult(e.payload)),
         native.event.listen('phone:open_clipboard_vault', () => hooks.onOpenClipboardVault?.()),
+        native.event.listen('phone:beam_progress', e => renderBeamBanner(e.payload)),
+        native.event.listen('phone:handoff', e => handleIncomingHandoff(e.payload)),
+        native.event.listen('phone:call_state', e => renderCallBanner(e.payload)),
       ]).then(fns => {
         if (dead) fns.forEach(fn => typeof fn === 'function' && fn());
         else unlisteners = fns;
@@ -1262,6 +1535,9 @@
       window.addEventListener('phone-preview:toast', e => handleIncomingToast(e.detail), { signal });
       window.addEventListener('phone-preview:gallery_save_result', e => handleGallerySaveResult(e.detail), { signal });
       window.addEventListener('phone-preview:open_clipboard_vault', () => hooks.onOpenClipboardVault?.(), { signal });
+      window.addEventListener('phone-preview:beam_progress', e => renderBeamBanner(e.detail), { signal });
+      window.addEventListener('phone-preview:handoff', e => handleIncomingHandoff(e.detail), { signal });
+      window.addEventListener('phone-preview:call_state', e => renderCallBanner(e.detail), { signal });
     }
 
     function destroy() {
@@ -1272,6 +1548,8 @@
       clearTimeout(clipStatusTimer);
       clearInterval(otpTickTimer);
       clearPeek();
+      clearCallBanner();
+      clearBeamBanner();
       close();
       unlisteners.forEach(fn => typeof fn === 'function' && fn());
       unlisteners = [];

@@ -155,6 +155,26 @@ fn run(app: AppHandle, mut s: Settings, id: u32, rx: Receiver<Request>) {
                         }
                         let _ = tx.send(result);
                     }
+                    Request::QueryPlaying(tx) => {
+                        let playing = engine.as_ref().is_some_and(|e| e.is_any_playing());
+                        let _ = tx.send(playing);
+                    }
+                    Request::CallPause(tx) => {
+                        let paused = engine.as_mut().is_some_and(|e| e.pause_if_playing());
+                        if paused {
+                            changed = true;
+                            event = 1;
+                        }
+                        let _ = tx.send(paused);
+                    }
+                    Request::CallResume(tx) => {
+                        let resumed = engine.as_mut().is_some_and(|e| e.resume_if_paused());
+                        if resumed {
+                            changed = true;
+                            event = 1;
+                        }
+                        let _ = tx.send(resumed);
+                    }
                 }
             }
             if !changed && hot == shortcut(&s).filter(|_| s.media_enabled) {
@@ -755,5 +775,72 @@ impl Engine {
         success
             .then_some(())
             .ok_or_else(|| "Player declined this control".into())
+    }
+
+    fn is_any_playing(&self) -> bool {
+        self.sessions.iter().any(|(session, _)| {
+            session
+                .GetPlaybackInfo()
+                .and_then(|p| p.PlaybackStatus())
+                .is_ok_and(|p| p == Status::Playing)
+        })
+    }
+
+    fn pause_if_playing(&mut self) -> bool {
+        let target = self
+            .sessions
+            .iter()
+            .find(|(session, t)| {
+                Some(t.id) == self.selected
+                    && session
+                        .GetPlaybackInfo()
+                        .and_then(|p| p.PlaybackStatus())
+                        .is_ok_and(|p| p == Status::Playing)
+            })
+            .or_else(|| {
+                self.sessions.iter().find(|(session, _)| {
+                    session
+                        .GetPlaybackInfo()
+                        .and_then(|p| p.PlaybackStatus())
+                        .is_ok_and(|p| p == Status::Playing)
+                })
+            })
+            .map(|(s, _)| s.clone());
+        let Some(session) = target else {
+            return false;
+        };
+        session
+            .TryPauseAsync()
+            .and_then(|r| r.join())
+            .unwrap_or(false)
+    }
+
+    fn resume_if_paused(&mut self) -> bool {
+        let target = self
+            .sessions
+            .iter()
+            .find(|(session, t)| {
+                Some(t.id) == self.selected
+                    && session
+                        .GetPlaybackInfo()
+                        .and_then(|p| p.PlaybackStatus())
+                        .is_ok_and(|p| p == Status::Paused)
+            })
+            .or_else(|| {
+                self.sessions.iter().find(|(session, _)| {
+                    session
+                        .GetPlaybackInfo()
+                        .and_then(|p| p.PlaybackStatus())
+                        .is_ok_and(|p| p == Status::Paused)
+                })
+            })
+            .map(|(s, _)| s.clone());
+        let Some(session) = target else {
+            return false;
+        };
+        session
+            .TryPlayAsync()
+            .and_then(|r| r.join())
+            .unwrap_or(false)
     }
 }

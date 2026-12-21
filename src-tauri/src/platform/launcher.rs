@@ -73,7 +73,7 @@ fn lookup(
         .and_then(|v| v.launcher_key())
         .ok_or("That slot is disabled or is not a launcher.".into())
 }
-pub(super) fn pick_custom(
+pub(crate) fn pick_custom(
     app: AppHandle,
     window: WebviewWindow,
     id: String,
@@ -102,7 +102,7 @@ pub(super) fn pick_custom(
         Ok(Some(p.display().to_string()))
     })
 }
-pub(super) fn launch(app: AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
+pub(crate) fn launch(app: AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
     if window.label() != "dock" {
         return Err("Dock launcher required.".into());
     }
@@ -143,6 +143,14 @@ pub(super) fn launch(app: AppHandle, window: WebviewWindow, id: String) -> Resul
         _ => os::builtin(action),
     }
 }
+
+/// Safely opens a strictly validated `http://` or `https://` URL in the user's default browser.
+pub(crate) fn open_url(url: &str) -> Result<(), String> {
+    let valid = crate::phone_bridge::continuity::validate_handoff_url(url)
+        .map_err(|r| format!("Blocked unsafe URL ({r})"))?;
+    os::open_url(&valid)
+}
+
 #[cfg(not(windows))]
 mod os {
     use super::*;
@@ -154,6 +162,9 @@ mod os {
     }
     pub fn builtin(_: &str) -> Result<(), String> {
         Err("This launcher requires Windows.".into())
+    }
+    pub fn open_url(_: &str) -> Result<(), String> {
+        Err("Opening links requires Windows.".into())
     }
 }
 #[cfg(windows)]

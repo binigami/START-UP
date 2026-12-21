@@ -2,6 +2,9 @@
 //! and side-effect dispatching.
 
 use super::{
+    continuity::{
+        extract_handoff_domain, BeamWireStep, CallMediaCommand, FileBeamProgress,
+    },
     emit_state,
     gallery_store::{
         enforce_disk_budget, validate_image_magic, write_gallery_noclobber, MAX_GALLERY_DISK_BYTES,
@@ -71,6 +74,25 @@ pub(crate) enum IncomingEffect {
     GallerySaveRejected {
         photo_id: String,
         reason: String,
+    },
+    BeamProgress(FileBeamProgress),
+    HandoffOpen {
+        op_id: String,
+        url: String,
+        title: Option<String>,
+        source_app: Option<String>,
+        timestamp_sec: Option<u64>,
+        phone_name: String,
+    },
+    HandoffRejected {
+        op_id: String,
+        reason: String,
+    },
+    CallState {
+        state: String,
+        caller_name: Option<String>,
+        number_hint: Option<String>,
+        timestamp: u64,
     },
     Unpaired,
 }
@@ -436,6 +458,7 @@ pub(crate) fn run_bridge_worker(
 
 /// Core encrypted active-session liveness loop parameterized by ping/timeout intervals so unit tests
 /// can exercise 7s heartbeat timeout and incremental slow transfers deterministically.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_session_loop<F>(
     stream: &mut Box<dyn BridgeStream>,
@@ -444,13 +467,47 @@ pub(crate) fn run_session_loop<F>(
     shutdown: &AtomicBool,
     ping_interval: Duration,
     liveness_timeout: Duration,
-    mut should_continue: impl FnMut() -> bool,
-    mut on_frame: F,
+    should_continue: impl FnMut() -> bool,
+    on_frame: F,
 ) -> SessionExit
 where
     F: FnMut(WireFrame) -> Option<SessionExit>,
 {
+    run_session_loop_with_beam(
+        stream,
+        cipher,
+        rx,
+        shutdown,
+        ping_interval,
+        liveness_timeout,
+        should_continue,
+        || None,
+        |_| {},
+        on_frame,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_session_loop_with_beam<F, B, P>(
+    stream: &mut Box<dyn BridgeStream>,
+    cipher: &mut SessionCipher,
+    rx: &mpsc::Receiver<BridgeMessage>,
+    shutdown: &AtomicBool,
+    ping_interval: Duration,
+    liveness_timeout: Duration,
+    mut should_continue: impl FnMut() -> bool,
+    mut next_beam_step: B,
+    mut on_beam_progress: P,
+    mut on_frame: F,
+) -> SessionExit
+where
+    F: FnMut(WireFrame) -> Option<SessionExit>,
+    B: FnMut() -> Option<(BeamWireStep, bool)>,
+    P: FnMut(FileBeamProgress),
+{
+    const STREAMING_READ_TIMEOUT: Duration = Duration::from_millis(20);
     stream.set_io_timeouts(ACTIVE_READ_TIMEOUT, ACTIVE_WRITE_TIMEOUT);
+    let mut fast_read_mode = false;
     let mut reader = EncryptedFrameReader::new();
     let mut last_rx_at = Instant::now();
     let mut last_ping_at = Instant::now();
@@ -477,7 +534,7 @@ where
             }
         }
 
-        // 2. Send lightweight encrypted Ping every 3s to probe half-open sockets.
+        // 2. Send lightweight encrypted Ping every 3s to probe half-open sockets (interleaved with beams).
         if last_ping_at.elapsed() >= ping_interval {
             if cipher
                 .write_json_frame(stream, &BridgeMessage::Ping { ts: unix_now() })
@@ -488,12 +545,59 @@ where
             last_ping_at = Instant::now();
         }
 
+        // 2b. Pump at most ONE bounded file beam step (Start or <=256 KiB Chunk) per iteration
+        // so large transfers never OOM and never starve Ping/Pong liveness.
+        let mut more_beam_work = false;
+        if let Some((step, has_more)) = next_beam_step() {
+            more_beam_work = has_more;
+            match step {
+                BeamWireStep::Start { msg, progress } => {
+                    if cipher.write_json_frame(stream, &msg).is_err() {
+                        return SessionExit::LinkLost;
+                    }
+                    on_beam_progress(progress);
+                }
+                BeamWireStep::Chunk {
+                    header,
+                    payload,
+                    progress,
+                } => {
+                    if cipher.write_binary_frame(stream, &header, &payload).is_err() {
+                        return SessionExit::LinkLost;
+                    }
+                    on_beam_progress(progress);
+                }
+                BeamWireStep::Failed {
+                    cancel_msg,
+                    progress,
+                } => {
+                    if let Some(cm) = cancel_msg {
+                        if cipher.write_json_frame(stream, &cm).is_err() {
+                            return SessionExit::LinkLost;
+                        }
+                    }
+                    on_beam_progress(progress);
+                }
+            }
+        }
+        if more_beam_work != fast_read_mode {
+            fast_read_mode = more_beam_work;
+            stream.set_io_timeouts(
+                if fast_read_mode {
+                    STREAMING_READ_TIMEOUT
+                } else {
+                    ACTIVE_READ_TIMEOUT
+                },
+                ACTIVE_WRITE_TIMEOUT,
+            );
+        }
+
         // 3. Enforce hard 7s liveness deadline with no incoming bytes/frame/pong.
         if last_rx_at.elapsed() >= liveness_timeout {
             return SessionExit::LinkLost;
         }
 
-        // 4. Incrementally read & decrypt next frame (bounded by 2s socket timeout, never restarts mid-frame).
+        // 4. Incrementally read & decrypt next frame (bounded by socket timeout, never restarts mid-frame).
         match reader.poll(stream, cipher) {
             Ok(FramePoll::Progress) => {
                 last_rx_at = Instant::now();
@@ -569,7 +673,7 @@ fn serve_connected_stream(
     );
     let _ = cipher.write_json_frame(&mut stream, &BridgeMessage::VerifyBtRequest);
 
-    let exit = run_session_loop(
+    let exit = run_session_loop_with_beam(
         &mut stream,
         &mut cipher,
         &rx,
@@ -579,6 +683,19 @@ fn serve_connected_stream(
         || {
             let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.worker_generation == gen_id && guard.session_generation == session_gen
+        },
+        || {
+            let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.worker_generation != gen_id || guard.session_generation != session_gen {
+                return None;
+            }
+            let phone_name = guard.connected_phone_name();
+            let step = guard.file_beams.next_step(&phone_name)?;
+            let has_more = guard.file_beams.has_ready_work();
+            Some((step, has_more))
+        },
+        |progress| {
+            let _ = app.emit("phone:beam_progress", &progress);
         },
         |frame| match frame {
             WireFrame::Json(msg) => {
@@ -670,18 +787,36 @@ fn serve_connected_stream(
 
     drop(stream);
     let mut should_emit = false;
+    let mut failed_beams = Vec::new();
+    let media_playing_on_exit = crate::media_hud::is_playing(app);
+    let mut call_disconnect_cleanup = None;
     {
         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.worker_generation == gen_id && guard.session_generation == session_gen {
             guard.outbound_tx = None;
+            guard.ringing = false;
             guard.clipboard.fail_all_pending_acks();
             guard.pending_gallery_fetches.clear_session(session_gen);
+            let phone_name = guard.connected_phone_name();
+            failed_beams = guard.file_beams.fail_all("Phone disconnected", &phone_name);
+            call_disconnect_cleanup = guard
+                .call_tracker
+                .on_disconnect(unix_now(), media_playing_on_exit);
             guard.transports.active = "none".into();
             if exit == SessionExit::LinkLost && guard.config.paired.is_some() {
                 guard.connection = ConnectionState::Connecting { attempt: 1 };
                 should_emit = true;
             }
         }
+    }
+    for prog in failed_beams {
+        let _ = app.emit("phone:beam_progress", &prog);
+    }
+    if let Some((cmd, info)) = call_disconnect_cleanup {
+        if cmd == CallMediaCommand::Resume {
+            let _ = crate::media_hud::resume_from_call(app);
+        }
+        let _ = app.emit("phone:call_state", &info);
     }
     if should_emit {
         emit_state(app, inner);
@@ -871,6 +1006,131 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
         }
         IncomingEffect::GallerySaveRejected { photo_id, reason } => {
             emit_gallery_save_result(app, &photo_id, false, Some(&reason));
+        }
+        IncomingEffect::BeamProgress(progress) => {
+            let _ = app.emit("phone:beam_progress", &progress);
+        }
+        IncomingEffect::HandoffRejected { op_id, reason } => {
+            send_outbound(
+                inner,
+                BridgeMessage::HandoffAck {
+                    op_id,
+                    ok: false,
+                    reason: Some(reason),
+                },
+            );
+        }
+        IncomingEffect::HandoffOpen {
+            op_id,
+            url,
+            title,
+            source_app,
+            timestamp_sec,
+            phone_name,
+        } => {
+            let cfg = crate::shelf::config(app);
+            let domain = extract_handoff_domain(&url);
+            if cfg.phone_auto_open_links {
+                match crate::platform::launcher::open_url(&url) {
+                    Ok(()) => {
+                        send_outbound(
+                            inner,
+                            BridgeMessage::HandoffAck {
+                                op_id: op_id.clone(),
+                                ok: true,
+                                reason: None,
+                            },
+                        );
+                        let _ = app.emit(
+                            "phone:handoff",
+                            serde_json::json!({
+                                "op_id": op_id,
+                                "url": url,
+                                "title": title,
+                                "source_app": source_app,
+                                "domain": domain,
+                                "timestamp_sec": timestamp_sec,
+                                "phone_name": phone_name,
+                                "auto_opened": true,
+                                "timestamp": unix_now(),
+                            }),
+                        );
+                    }
+                    Err(err) => {
+                        send_outbound(
+                            inner,
+                            BridgeMessage::HandoffAck {
+                                op_id,
+                                ok: false,
+                                reason: Some(err),
+                            },
+                        );
+                    }
+                }
+            } else {
+                send_outbound(
+                    inner,
+                    BridgeMessage::HandoffAck {
+                        op_id: op_id.clone(),
+                        ok: true,
+                        reason: None,
+                    },
+                );
+                let _ = app.emit(
+                    "phone:handoff",
+                    serde_json::json!({
+                        "op_id": op_id,
+                        "url": url,
+                        "title": title,
+                        "source_app": source_app,
+                        "domain": domain,
+                        "timestamp_sec": timestamp_sec,
+                        "phone_name": phone_name,
+                        "auto_opened": false,
+                        "timestamp": unix_now(),
+                    }),
+                );
+            }
+        }
+        IncomingEffect::CallState {
+            state,
+            caller_name,
+            number_hint,
+            timestamp,
+        } => {
+            let cfg = crate::shelf::config(app);
+            let is_playing = crate::media_hud::is_playing(app);
+            let transition = {
+                let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                guard.call_tracker.on_call_state(
+                    &state,
+                    caller_name,
+                    number_hint,
+                    timestamp,
+                    cfg.phone_call_autopause,
+                    is_playing,
+                )
+            };
+            if let Some((cmd, mut info)) = transition {
+                match cmd {
+                    CallMediaCommand::Pause => {
+                        let paused = crate::media_hud::pause_for_call(app);
+                        if !paused {
+                            let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.call_tracker.paused_by_call = false;
+                            if let Some(ref mut act) = guard.call_tracker.active_call {
+                                act.media_paused = false;
+                            }
+                            info.media_paused = false;
+                        }
+                    }
+                    CallMediaCommand::Resume => {
+                        let _ = crate::media_hud::resume_from_call(app);
+                    }
+                    CallMediaCommand::None => {}
+                }
+                let _ = app.emit("phone:call_state", &info);
+            }
         }
         IncomingEffect::SaveGalleryFile {
             photo_id,

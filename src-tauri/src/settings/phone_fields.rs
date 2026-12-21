@@ -20,3 +20,13 @@ pub fn pc_notifications_enabled<'de, D: Deserializer<'de>>(d: D) -> Result<bool,
     let v = Value::deserialize(d)?;
     Ok(v.as_bool().unwrap_or(true))
 }
+
+pub fn phone_call_autopause<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_bool().unwrap_or(true))
+}
+
+pub fn phone_auto_open_links<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_bool().unwrap_or(false))
+}

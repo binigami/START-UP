@@ -1,0 +1,828 @@
+//! Wave 3 Magic Continuity: Chunked File Beam (PC -> Phone), Safe Link/Video Handoff,
+//! Incoming Call Auto-Pause state machine, and Ring My Phone helpers.
+
+use super::protocol::{
+    BridgeMessage, FILE_BEAM_CHUNK_BYTES, MAX_FILE_BEAM_BYTES, MAX_HANDOFF_URL_LEN,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::VecDeque,
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+/// Returns true only for windows permitted to trigger pairing, unpair, or Ring My Phone.
+pub fn is_privileged_phone_window(label: &str) -> bool {
+    matches!(label, "notch" | "settings")
+}
+
+/// Computes the exact chunk count for a file of `total_bytes` using `FILE_BEAM_CHUNK_BYTES`.
+pub fn compute_beam_chunks(total_bytes: u64) -> Result<u32, String> {
+    if total_bytes == 0 {
+        return Err("Cannot send an empty (0-byte) file to phone.".into());
+    }
+    if total_bytes > MAX_FILE_BEAM_BYTES {
+        return Err("File exceeds the 100 MiB Phone Beam limit.".into());
+    }
+    let chunk = FILE_BEAM_CHUNK_BYTES as u64;
+    let chunks = total_bytes.div_ceil(chunk);
+    u32::try_from(chunks).map_err(|_| "File chunk count overflow.".to_string())
+}
+
+/// Guesses a clean MIME type from a file extension for File Beam metadata.
+pub fn guess_mime_from_path(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
+        Some("bmp") => "image/bmp",
+        Some("heic" | "heif") => "image/heic",
+        Some("mp4" | "m4v") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mov") => "video/quicktime",
+        Some("mkv") => "video/x-matroska",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg") => "audio/ogg",
+        Some("flac") => "audio/flac",
+        Some("m4a") => "audio/mp4",
+        Some("pdf") => "application/pdf",
+        Some("txt" | "md" | "log") => "text/plain",
+        Some("json") => "application/json",
+        Some("csv") => "text/csv",
+        Some("zip") => "application/zip",
+        Some("7z") => "application/x-7z-compressed",
+        Some("apk") => "application/vnd.android.package-archive",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Validates a local dropped file path for File Beam:
+/// - Must pass the local non-reparse path guard (`pickers::local_path`).
+/// - Must be an existing regular file (rejects directories).
+/// - Must be `1..=100 MiB`.
+pub fn validate_beam_file(path: &Path) -> Result<(String, String, u64, u32), String> {
+    crate::conversion::pickers::local_path(path)?;
+    let meta = fs::metadata(path).map_err(|_| "Dropped file could not be accessed.".to_string())?;
+    if !meta.is_file() {
+        return Err("Folders cannot be beamed — drop files instead.".into());
+    }
+    let total_bytes = meta.len();
+    let total_chunks = compute_beam_chunks(total_bytes)?;
+    let raw_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Dropped file has an invalid filename.".to_string())?;
+    let safe_name: String = raw_name
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | '\0'))
+        .take(180)
+        .collect();
+    if safe_name.is_empty() {
+        return Err("Dropped file has an invalid filename.".into());
+    }
+    let mime = guess_mime_from_path(path).to_string();
+    Ok((safe_name, mime, total_bytes, total_chunks))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileBeamProgress {
+    pub transfer_id: String,
+    pub name: String,
+    pub sent_bytes: u64,
+    pub total_bytes: u64,
+    pub pct: u8,
+    /// `"sending" | "sent" | "failed" | "cancelled"`
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl FileBeamProgress {
+    fn pct_of(sent: u64, total: u64) -> u8 {
+        if total == 0 {
+            return 0;
+        }
+        ((sent.saturating_mul(100)) / total).min(100) as u8
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct QueuedBeamFile {
+    pub transfer_id: String,
+    pub path: PathBuf,
+    pub name: String,
+    pub mime: String,
+    pub total_bytes: u64,
+    pub total_chunks: u32,
+}
+
+#[derive(Debug)]
+pub struct ActiveBeam {
+    pub transfer_id: String,
+    pub name: String,
+    pub mime: String,
+    pub total_bytes: u64,
+    pub total_chunks: u32,
+    pub next_chunk_index: u32,
+    pub sent_bytes: u64,
+    pub started_sent: bool,
+    pub waiting_ack: bool,
+    file: File,
+}
+
+#[derive(Debug)]
+pub enum BeamWireStep {
+    Start {
+        msg: BridgeMessage,
+        progress: FileBeamProgress,
+    },
+    Chunk {
+        header: serde_json::Value,
+        payload: Vec<u8>,
+        progress: FileBeamProgress,
+    },
+    Failed {
+        cancel_msg: Option<BridgeMessage>,
+        progress: FileBeamProgress,
+    },
+}
+
+#[derive(Debug, Default)]
+pub struct FileBeamQueue {
+    seq: u64,
+    queue: VecDeque<QueuedBeamFile>,
+    active: Option<ActiveBeam>,
+}
+
+impl FileBeamQueue {
+    pub fn next_transfer_id(&mut self) -> String {
+        self.seq = self.seq.wrapping_add(1).max(1);
+        format!("beam-{}", self.seq)
+    }
+
+    pub fn enqueue_paths(&mut self, paths: &[PathBuf]) -> Result<Vec<QueuedBeamFile>, String> {
+        if paths.is_empty() {
+            return Err("No files provided for Phone Beam.".into());
+        }
+        let mut validated = Vec::with_capacity(paths.len());
+        for p in paths {
+            let (name, mime, total_bytes, total_chunks) = validate_beam_file(p)?;
+            validated.push((p.clone(), name, mime, total_bytes, total_chunks));
+        }
+        let mut queued = Vec::with_capacity(validated.len());
+        for (path, name, mime, total_bytes, total_chunks) in validated {
+            let transfer_id = self.next_transfer_id();
+            let item = QueuedBeamFile {
+                transfer_id,
+                path,
+                name,
+                mime,
+                total_bytes,
+                total_chunks,
+            };
+            self.queue.push_back(item.clone());
+            queued.push(item);
+        }
+        Ok(queued)
+    }
+
+    /// True if there is a start frame or chunk immediately ready to write to the socket.
+    pub fn has_ready_work(&self) -> bool {
+        if let Some(ref act) = self.active {
+            !act.waiting_ack
+        } else {
+            !self.queue.is_empty()
+        }
+    }
+
+    #[cfg(test)]
+    pub fn active_transfer_id(&self) -> Option<&str> {
+        self.active.as_ref().map(|a| a.transfer_id.as_str())
+    }
+
+    /// Pulls the next bounded wire step (either `FileBeamStart` or one `<= 256 KiB` chunk).
+    pub fn next_step(&mut self, phone_name: &str) -> Option<BeamWireStep> {
+        if self.active.is_none() {
+            let next = self.queue.pop_front()?;
+            match File::open(&next.path) {
+                Ok(file) => {
+                    self.active = Some(ActiveBeam {
+                        transfer_id: next.transfer_id,
+                        name: next.name,
+                        mime: next.mime,
+                        total_bytes: next.total_bytes,
+                        total_chunks: next.total_chunks,
+                        next_chunk_index: 0,
+                        sent_bytes: 0,
+                        started_sent: false,
+                        waiting_ack: false,
+                        file,
+                    });
+                }
+                Err(_) => {
+                    return Some(BeamWireStep::Failed {
+                        cancel_msg: None,
+                        progress: FileBeamProgress {
+                            transfer_id: next.transfer_id,
+                            name: next.name,
+                            sent_bytes: 0,
+                            total_bytes: next.total_bytes,
+                            pct: 0,
+                            state: "failed".into(),
+                            phone_name: Some(phone_name.to_string()),
+                            saved_path: None,
+                            reason: Some("Could not open file for reading".into()),
+                        },
+                    });
+                }
+            }
+        }
+
+        let act = self.active.as_mut()?;
+        if act.waiting_ack {
+            return None;
+        }
+        if !act.started_sent {
+            act.started_sent = true;
+            let msg = BridgeMessage::FileBeamStart {
+                transfer_id: act.transfer_id.clone(),
+                name: act.name.clone(),
+                mime: act.mime.clone(),
+                total_bytes: act.total_bytes,
+                total_chunks: act.total_chunks,
+            };
+            let progress = FileBeamProgress {
+                transfer_id: act.transfer_id.clone(),
+                name: act.name.clone(),
+                sent_bytes: 0,
+                total_bytes: act.total_bytes,
+                pct: 0,
+                state: "sending".into(),
+                phone_name: Some(phone_name.to_string()),
+                saved_path: None,
+                reason: None,
+            };
+            return Some(BeamWireStep::Start { msg, progress });
+        }
+
+        let remaining = act.total_bytes.saturating_sub(act.sent_bytes);
+        let to_read = (remaining as usize).min(FILE_BEAM_CHUNK_BYTES);
+        if to_read == 0 {
+            act.waiting_ack = true;
+            return None;
+        }
+        let mut buf = vec![0u8; to_read];
+        match act.file.read_exact(&mut buf) {
+            Ok(()) => {
+                let idx = act.next_chunk_index;
+                act.next_chunk_index = act.next_chunk_index.saturating_add(1);
+                act.sent_bytes = act.sent_bytes.saturating_add(to_read as u64);
+                if act.sent_bytes >= act.total_bytes || act.next_chunk_index >= act.total_chunks {
+                    act.waiting_ack = true;
+                }
+                let header = serde_json::json!({
+                    "type": "file_beam_chunk",
+                    "transfer_id": act.transfer_id,
+                    "index": idx,
+                    "total_chunks": act.total_chunks,
+                });
+                let progress = FileBeamProgress {
+                    transfer_id: act.transfer_id.clone(),
+                    name: act.name.clone(),
+                    sent_bytes: act.sent_bytes,
+                    total_bytes: act.total_bytes,
+                    pct: FileBeamProgress::pct_of(act.sent_bytes, act.total_bytes),
+                    state: "sending".into(),
+                    phone_name: Some(phone_name.to_string()),
+                    saved_path: None,
+                    reason: None,
+                };
+                Some(BeamWireStep::Chunk {
+                    header,
+                    payload: buf,
+                    progress,
+                })
+            }
+            Err(_) => {
+                let failed = self.active.take()?;
+                let cancel_msg = Some(BridgeMessage::FileBeamCancel {
+                    transfer_id: failed.transfer_id.clone(),
+                    reason: Some("File read error on PC".into()),
+                });
+                Some(BeamWireStep::Failed {
+                    cancel_msg,
+                    progress: FileBeamProgress {
+                        transfer_id: failed.transfer_id,
+                        name: failed.name,
+                        sent_bytes: failed.sent_bytes,
+                        total_bytes: failed.total_bytes,
+                        pct: FileBeamProgress::pct_of(failed.sent_bytes, failed.total_bytes),
+                        state: "failed".into(),
+                        phone_name: Some(phone_name.to_string()),
+                        saved_path: None,
+                        reason: Some("File changed or could not be read".into()),
+                    },
+                })
+            }
+        }
+    }
+
+    pub fn handle_ack(
+        &mut self,
+        transfer_id: &str,
+        ok: bool,
+        saved_path: Option<String>,
+        reason: Option<String>,
+        phone_name: &str,
+    ) -> Option<FileBeamProgress> {
+        let matches = self
+            .active
+            .as_ref()
+            .is_some_and(|a| a.transfer_id == transfer_id);
+        if !matches {
+            return None;
+        }
+        let done = self.active.take()?;
+        Some(FileBeamProgress {
+            transfer_id: done.transfer_id,
+            name: done.name,
+            sent_bytes: if ok { done.total_bytes } else { done.sent_bytes },
+            total_bytes: done.total_bytes,
+            pct: if ok {
+                100
+            } else {
+                FileBeamProgress::pct_of(done.sent_bytes, done.total_bytes)
+            },
+            state: if ok { "sent" } else { "failed" }.into(),
+            phone_name: Some(phone_name.to_string()),
+            saved_path,
+            reason,
+        })
+    }
+
+    pub fn cancel_transfer(
+        &mut self,
+        transfer_id: Option<&str>,
+        reason: &str,
+        phone_name: &str,
+    ) -> Option<(String, FileBeamProgress)> {
+        if let Some(target) = transfer_id {
+            if self
+                .active
+                .as_ref()
+                .is_some_and(|a| a.transfer_id == target)
+            {
+                let act = self.active.take()?;
+                return Some((
+                    act.transfer_id.clone(),
+                    FileBeamProgress {
+                        transfer_id: act.transfer_id,
+                        name: act.name,
+                        sent_bytes: act.sent_bytes,
+                        total_bytes: act.total_bytes,
+                        pct: FileBeamProgress::pct_of(act.sent_bytes, act.total_bytes),
+                        state: "cancelled".into(),
+                        phone_name: Some(phone_name.to_string()),
+                        saved_path: None,
+                        reason: Some(reason.to_string()),
+                    },
+                ));
+            }
+            if let Some(pos) = self.queue.iter().position(|q| q.transfer_id == target) {
+                let q = self.queue.remove(pos)?;
+                return Some((
+                    q.transfer_id.clone(),
+                    FileBeamProgress {
+                        transfer_id: q.transfer_id,
+                        name: q.name,
+                        sent_bytes: 0,
+                        total_bytes: q.total_bytes,
+                        pct: 0,
+                        state: "cancelled".into(),
+                        phone_name: Some(phone_name.to_string()),
+                        saved_path: None,
+                        reason: Some(reason.to_string()),
+                    },
+                ));
+            }
+            None
+        } else {
+            let act = self.active.take()?;
+            Some((
+                act.transfer_id.clone(),
+                FileBeamProgress {
+                    transfer_id: act.transfer_id,
+                    name: act.name,
+                    sent_bytes: act.sent_bytes,
+                    total_bytes: act.total_bytes,
+                    pct: FileBeamProgress::pct_of(act.sent_bytes, act.total_bytes),
+                    state: "cancelled".into(),
+                    phone_name: Some(phone_name.to_string()),
+                    saved_path: None,
+                    reason: Some(reason.to_string()),
+                },
+            ))
+        }
+    }
+
+    /// Fails and drains all active + queued transfers (e.g. on disconnect or unpair).
+    pub fn fail_all(&mut self, reason: &str, phone_name: &str) -> Vec<FileBeamProgress> {
+        let mut out = Vec::new();
+        if let Some(act) = self.active.take() {
+            out.push(FileBeamProgress {
+                transfer_id: act.transfer_id,
+                name: act.name,
+                sent_bytes: act.sent_bytes,
+                total_bytes: act.total_bytes,
+                pct: FileBeamProgress::pct_of(act.sent_bytes, act.total_bytes),
+                state: "failed".into(),
+                phone_name: Some(phone_name.to_string()),
+                saved_path: None,
+                reason: Some(reason.to_string()),
+            });
+        }
+        while let Some(q) = self.queue.pop_front() {
+            out.push(FileBeamProgress {
+                transfer_id: q.transfer_id,
+                name: q.name,
+                sent_bytes: 0,
+                total_bytes: q.total_bytes,
+                pct: 0,
+                state: "failed".into(),
+                phone_name: Some(phone_name.to_string()),
+                saved_path: None,
+                reason: Some(reason.to_string()),
+            });
+        }
+        out
+    }
+}
+
+/// Strictly validates a Handoff URL:
+/// - ONLY `http://` or `https://`
+/// - `<= 2048` characters
+/// - Zero ASCII control characters or whitespace
+/// - Non-empty host segment
+pub fn validate_handoff_url(raw: &str) -> Result<String, &'static str> {
+    if raw.is_empty() {
+        return Err("invalid_url");
+    }
+    if raw.len() > MAX_HANDOFF_URL_LEN {
+        return Err("url_too_long");
+    }
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("invalid_url");
+    }
+    let lower = raw.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return Err("unsupported_scheme");
+    };
+    let host_part = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host_part.is_empty() || host_part.starts_with('.') || host_part.contains('@') {
+        return Err("invalid_url");
+    }
+    Ok(raw.to_string())
+}
+
+/// Extracts a clean display domain from a validated `http(s)://` URL.
+pub fn extract_handoff_domain(url: &str) -> String {
+    let after_scheme = url
+        .find("://")
+        .map(|i| &url[i + 3..])
+        .unwrap_or(url);
+    let host = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    host.strip_prefix("www.").unwrap_or(host).to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveCallInfo {
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number_hint: Option<String>,
+    pub timestamp: u64,
+    pub media_paused: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallMediaCommand {
+    None,
+    Pause,
+    Resume,
+}
+
+/// Deterministic state machine for Incoming Call Auto-Pause:
+/// - Pauses SMTC media on `"ringing"`/`"active"` ONLY if `autopause_enabled && !paused_by_call && media_is_playing`.
+/// - Resumes SMTC media on `"ended"` (or clean disconnect) ONLY if `paused_by_call && !media_is_playing`.
+/// - Never starts music if media was already paused before the call.
+#[derive(Debug, Default, Clone)]
+pub struct CallAutopauseTracker {
+    pub paused_by_call: bool,
+    pub active_call: Option<ActiveCallInfo>,
+}
+
+impl CallAutopauseTracker {
+    pub fn on_call_state(
+        &mut self,
+        raw_state: &str,
+        caller_name: Option<String>,
+        number_hint: Option<String>,
+        timestamp: u64,
+        autopause_enabled: bool,
+        media_is_playing: bool,
+    ) -> Option<(CallMediaCommand, ActiveCallInfo)> {
+        let state = match raw_state.trim().to_ascii_lowercase().as_str() {
+            "ringing" => "ringing",
+            "active" => "active",
+            "ended" => "ended",
+            _ => return None,
+        };
+        let clean_name = caller_name
+            .map(|s| s.trim().chars().take(80).collect::<String>())
+            .filter(|s| !s.is_empty());
+        let clean_hint = number_hint
+            .map(|s| s.trim().chars().take(40).collect::<String>())
+            .filter(|s| !s.is_empty());
+
+        match state {
+            "ringing" | "active" => {
+                let cmd = if autopause_enabled && !self.paused_by_call && media_is_playing {
+                    self.paused_by_call = true;
+                    CallMediaCommand::Pause
+                } else {
+                    CallMediaCommand::None
+                };
+                let info = ActiveCallInfo {
+                    state: state.to_string(),
+                    caller_name: clean_name.or_else(|| {
+                        self.active_call
+                            .as_ref()
+                            .and_then(|c| c.caller_name.clone())
+                    }),
+                    number_hint: clean_hint.or_else(|| {
+                        self.active_call
+                            .as_ref()
+                            .and_then(|c| c.number_hint.clone())
+                    }),
+                    timestamp,
+                    media_paused: self.paused_by_call,
+                };
+                self.active_call = Some(info.clone());
+                Some((cmd, info))
+            }
+            "ended" => {
+                let prev = self.active_call.take();
+                let cmd = if self.paused_by_call {
+                    self.paused_by_call = false;
+                    if !media_is_playing {
+                        CallMediaCommand::Resume
+                    } else {
+                        CallMediaCommand::None
+                    }
+                } else {
+                    CallMediaCommand::None
+                };
+                let info = ActiveCallInfo {
+                    state: "ended".into(),
+                    caller_name: clean_name.or_else(|| prev.as_ref().and_then(|c| c.caller_name.clone())),
+                    number_hint: clean_hint.or_else(|| prev.as_ref().and_then(|c| c.number_hint.clone())),
+                    timestamp,
+                    media_paused: false,
+                };
+                Some((cmd, info))
+            }
+            _ => None,
+        }
+    }
+
+    /// Cleans up an in-progress call if the phone disconnects cleanly.
+    pub fn on_disconnect(&mut self, timestamp: u64, media_is_playing: bool) -> Option<(CallMediaCommand, ActiveCallInfo)> {
+        if self.active_call.is_none() && !self.paused_by_call {
+            return None;
+        }
+        self.on_call_state("ended", None, None, timestamp, true, media_is_playing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn file_beam_chunk_math_and_size_caps() {
+        assert!(compute_beam_chunks(0).is_err());
+        assert_eq!(compute_beam_chunks(1).unwrap(), 1);
+        assert_eq!(compute_beam_chunks(FILE_BEAM_CHUNK_BYTES as u64).unwrap(), 1);
+        assert_eq!(
+            compute_beam_chunks(FILE_BEAM_CHUNK_BYTES as u64 + 1).unwrap(),
+            2
+        );
+        assert_eq!(compute_beam_chunks(MAX_FILE_BEAM_BYTES).unwrap(), 400);
+        assert!(compute_beam_chunks(MAX_FILE_BEAM_BYTES + 1).is_err());
+    }
+
+    #[test]
+    fn file_beam_queue_streams_chunks_handles_ack_and_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.bin");
+        fs::write(&empty, b"").unwrap();
+        assert!(validate_beam_file(&empty).is_err());
+        assert!(validate_beam_file(dir.path()).is_err());
+
+        let f1 = dir.path().join("photo.jpg");
+        let mut file = File::create(&f1).unwrap();
+        let data1 = vec![0xABu8; FILE_BEAM_CHUNK_BYTES + 1024];
+        file.write_all(&data1).unwrap();
+
+        let f2 = dir.path().join("notes.txt");
+        fs::write(&f2, b"hello phone").unwrap();
+
+        let mut q = FileBeamQueue::default();
+        let queued = q.enqueue_paths(&[f1, f2]).unwrap();
+        assert_eq!(queued.len(), 2);
+        assert_eq!(queued[0].total_chunks, 2);
+        assert_eq!(queued[1].total_chunks, 1);
+
+        // Step 1: FileBeamStart for f1
+        let s1 = q.next_step("Pixel 6a").unwrap();
+        assert!(matches!(s1, BeamWireStep::Start { .. }));
+        // Step 2: Chunk 0 (256 KiB)
+        let s2 = q.next_step("Pixel 6a").unwrap();
+        match s2 {
+            BeamWireStep::Chunk {
+                header,
+                payload,
+                progress,
+            } => {
+                assert_eq!(header["type"], "file_beam_chunk");
+                assert_eq!(header["index"], 0);
+                assert_eq!(header["total_chunks"], 2);
+                assert_eq!(payload.len(), FILE_BEAM_CHUNK_BYTES);
+                assert_eq!(progress.state, "sending");
+            }
+            _ => panic!("expected chunk 0"),
+        }
+        // Step 3: Chunk 1 (1024 B)
+        let s3 = q.next_step("Pixel 6a").unwrap();
+        match s3 {
+            BeamWireStep::Chunk {
+                header,
+                payload,
+                progress,
+            } => {
+                assert_eq!(header["index"], 1);
+                assert_eq!(payload.len(), 1024);
+                assert_eq!(progress.pct, 100);
+            }
+            _ => panic!("expected chunk 1"),
+        }
+        // Now waiting for ack from phone before starting f2
+        assert!(!q.has_ready_work());
+        assert!(q.next_step("Pixel 6a").is_none());
+
+        let tid1 = q.active_transfer_id().unwrap().to_string();
+        let ack = q
+            .handle_ack(
+                &tid1,
+                true,
+                Some("Downloads/StartUp/photo.jpg".into()),
+                None,
+                "Pixel 6a",
+            )
+            .unwrap();
+        assert_eq!(ack.state, "sent");
+        assert_eq!(ack.pct, 100);
+
+        // Now f2 is ready; start and cancel it
+        assert!(q.has_ready_work());
+        let s4 = q.next_step("Pixel 6a").unwrap();
+        assert!(matches!(s4, BeamWireStep::Start { .. }));
+        let tid2 = q.active_transfer_id().unwrap().to_string();
+        let (cancelled_id, cancel_prog) = q
+            .cancel_transfer(Some(&tid2), "Cancelled by user", "Pixel 6a")
+            .unwrap();
+        assert_eq!(cancelled_id, tid2);
+        assert_eq!(cancel_prog.state, "cancelled");
+        assert!(!q.has_ready_work());
+    }
+
+    #[test]
+    fn handoff_url_sanitization_blocks_dangerous_schemes() {
+        assert!(validate_handoff_url("https://youtu.be/dQw4w9WgXcQ?t=252").is_ok());
+        assert!(validate_handoff_url("http://example.com/docs").is_ok());
+        assert_eq!(
+            extract_handoff_domain("https://www.youtube.com/watch?v=abc"),
+            "youtube.com"
+        );
+
+        for bad in [
+            "file:///C:/Windows/System32/cmd.exe",
+            "javascript:alert(1)",
+            "ms-msdt:/id PCWDiagnostic",
+            "cmd:/c calc",
+            "shell:MyComputerFolder",
+            "data:text/html,<script>alert(1)</script>",
+            "https://example.com/foo bar",
+            "https://example.com/\r\nEvil",
+            "https://",
+            "",
+        ] {
+            assert!(
+                validate_handoff_url(bad).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
+
+        let too_long = format!("https://example.com/{}", "a".repeat(MAX_HANDOFF_URL_LEN));
+        assert_eq!(validate_handoff_url(&too_long), Err("url_too_long"));
+    }
+
+    #[test]
+    fn incoming_call_autopause_state_machine() {
+        let mut tracker = CallAutopauseTracker::default();
+
+        // 1. Media playing + autopause enabled -> pauses on ringing
+        let (cmd, info) = tracker
+            .on_call_state("ringing", Some("Alex".into()), Some("+1 555-0199".into()), 100, true, true)
+            .unwrap();
+        assert_eq!(cmd, CallMediaCommand::Pause);
+        assert!(tracker.paused_by_call);
+        assert!(info.media_paused);
+
+        // 2. Call becomes active -> does NOT pause again
+        let (cmd, info) = tracker
+            .on_call_state("active", None, None, 105, true, false)
+            .unwrap();
+        assert_eq!(cmd, CallMediaCommand::None);
+        assert!(tracker.paused_by_call);
+        assert_eq!(info.caller_name.as_deref(), Some("Alex"));
+
+        // 3. Call ends while media still paused -> resumes & resets flag
+        let (cmd, info) = tracker
+            .on_call_state("ended", None, None, 160, true, false)
+            .unwrap();
+        assert_eq!(cmd, CallMediaCommand::Resume);
+        assert!(!tracker.paused_by_call);
+        assert!(!info.media_paused);
+
+        // 4. Media already paused before call -> never pauses, never starts music on ended!
+        let (cmd, info) = tracker
+            .on_call_state("ringing", Some("Sam".into()), None, 200, true, false)
+            .unwrap();
+        assert_eq!(cmd, CallMediaCommand::None);
+        assert!(!tracker.paused_by_call);
+        assert!(!info.media_paused);
+
+        let (cmd, _) = tracker
+            .on_call_state("ended", None, None, 210, true, false)
+            .unwrap();
+        assert_eq!(cmd, CallMediaCommand::None);
+
+        // 5. Disconnect during call paused_by_call -> resumes cleanly
+        let (cmd, _) = tracker
+            .on_call_state("ringing", Some("Taylor".into()), None, 300, true, true)
+            .unwrap();
+        assert_eq!(cmd, CallMediaCommand::Pause);
+        let (cmd, info) = tracker.on_disconnect(320, false).unwrap();
+        assert_eq!(cmd, CallMediaCommand::Resume);
+        assert_eq!(info.state, "ended");
+        assert!(!tracker.paused_by_call);
+    }
+
+    #[test]
+    fn ring_phone_window_restriction_rejects_dock() {
+        assert!(is_privileged_phone_window("notch"));
+        assert!(is_privileged_phone_window("settings"));
+        assert!(!is_privileged_phone_window("dock"));
+        assert!(!is_privileged_phone_window("other"));
+    }
+}

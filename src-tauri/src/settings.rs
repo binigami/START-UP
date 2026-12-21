@@ -114,6 +114,10 @@ pub struct Settings {
     pub phone_notifications_enabled: bool,
     #[serde(deserialize_with = "phone_fields::pc_notifications_enabled")]
     pub pc_notifications_enabled: bool,
+    #[serde(deserialize_with = "phone_fields::phone_call_autopause")]
+    pub phone_call_autopause: bool,
+    #[serde(deserialize_with = "phone_fields::phone_auto_open_links")]
+    pub phone_auto_open_links: bool,
     #[serde(deserialize_with = "shelf_fields::shelf_enabled")]
     pub shelf_enabled: bool,
     #[serde(deserialize_with = "shelf_fields::shelf_watch_downloads")]
@@ -342,6 +346,8 @@ impl Default for Settings {
             phone_auto_clipboard: false,
             phone_notifications_enabled: true,
             pc_notifications_enabled: true,
+            phone_call_autopause: true,
+            phone_auto_open_links: false,
             shelf_enabled: true,
             shelf_watch_downloads: true,
             shelf_downloads_path: "".into(),
@@ -873,7 +879,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .extend(media.as_object().unwrap().clone());
-        let added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive"});
+        let added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false});
         expected
             .as_object_mut()
             .unwrap()

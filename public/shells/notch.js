@@ -42,6 +42,18 @@
       else delete island.dataset.phonePeek;
       playback();api?.geometry(effectDuration()+60);
     },
+    onCallChange:on=>{
+      const hasVisibleCall=on&&!!opener.querySelector('.ph-call-capsule');
+      if(hasVisibleCall)island.dataset.phoneCall='true';
+      else delete island.dataset.phoneCall;
+      playback();api?.geometry(effectDuration()+60);
+    },
+    onBeamChange:on=>{
+      const hasVisibleBeam=on&&!!opener.querySelector('.ph-beam-capsule');
+      if(hasVisibleBeam)island.dataset.phoneBeam='true';
+      else delete island.dataset.phoneBeam;
+      playback();api?.geometry(effectDuration()+60);
+    },
     onModeChange:mode=>{if(mode)island.dataset.phoneMode=mode;else delete island.dataset.phoneMode;api?.geometry(effectDuration()+60)},
     onOpenFromPeek:async targetSubtab=>{if(!open)await expand('click',true);if(open){openTab('phone');if(targetSubtab)phoneHud.setSubtab?.(targetSubtab)}},
     onOpenClipboardVault:async()=>{if(!open)await expand('keyboard',true);if(open){openTab('phone');phoneHud.setSubtab?.('clipboard')}}
@@ -94,7 +106,7 @@
     const s=api.settings;
     film.update({path:s.live_video_path??null,enabled:s.glass_theme==='live_video',expanded:open||!!conversion?.active,active:api.shown&&!document.hidden,quiet:api.quiet});
     pet.update({type:s.pet_type,behavior:s.pet_behavior,quiet:document.documentElement.dataset.s8Quiet==='true',travel:true,
-      active:api.shown&&!document.hidden&&!open&&!conversion?.active&&s.resting_content==='pet'&&!strip()&&!opener.hasAttribute('data-track')&&opener.dataset.focus!=='running'&&opener.dataset.phonePeek!=='true'});
+      active:api.shown&&!document.hidden&&!open&&!conversion?.active&&s.resting_content==='pet'&&!strip()&&!opener.hasAttribute('data-track')&&opener.dataset.focus!=='running'&&opener.dataset.phonePeek!=='true'&&opener.dataset.phoneCall!=='true'&&opener.dataset.phoneBeam!=='true'});
   }
   function strip(){return island.dataset.strip==='true'||island.dataset.slim==='true'}
   function triggerHover(inside){island.dataset.triggerHover=String(inside&&!open&&strip())}
@@ -147,7 +159,7 @@
   }
   function hover(inside,ctx){
     api=ctx;over=inside;tools.hover(inside);stopDwell();if(conversion?.active)return;
-    if(!open&&island.dataset.phonePeek==='true'){phoneHud.peekHover?.(inside);return;}
+    if(!open&&(island.dataset.phonePeek==='true'||island.dataset.phoneCall==='true'||island.dataset.phoneBeam==='true')){phoneHud.peekHover?.(inside);return;}
     if(inside){stopFold();if(!hoverAllowed(ctx.settings)||suppressUntilLeave)return;
       if(ctx.native||!ctx.settings.hover_expand_delay_ms)expand('hover');
       else dwell=setTimeout(()=>expand('hover'),ctx.settings.hover_expand_delay_ms);
@@ -205,7 +217,7 @@
     api.geometry(effectDuration()+60);playback();updateClock();if(!open)restoreRequested();else if(!over)scheduleFold();
   });
   const trackObserver=new MutationObserver(()=>playback());
-  trackObserver.observe(opener,{attributes:true,attributeFilter:['data-track','data-focus','data-phone-peek']});
+  trackObserver.observe(opener,{attributes:true,attributeFilter:['data-track','data-focus','data-phone-peek','data-phone-call','data-phone-beam']});
   const resizeObserver=new ResizeObserver(()=>api.geometry());
   resizeObserver.observe(island);
   document.addEventListener('visibilitychange',()=>{playback();updateClock()},{signal});

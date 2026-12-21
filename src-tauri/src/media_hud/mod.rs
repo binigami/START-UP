@@ -8,6 +8,9 @@ use types::Action;
 pub enum Request {
     Configure(Box<Settings>),
     Action(Action, mpsc::Sender<Result<(), String>>),
+    QueryPlaying(mpsc::Sender<bool>),
+    CallPause(mpsc::Sender<bool>),
+    CallResume(mpsc::Sender<bool>),
     Exit,
 }
 pub struct Worker {
@@ -36,6 +39,9 @@ pub fn start(app: &AppHandle, s: &Settings) -> Worker {
                     Request::Action(_, tx) => {
                         let _ = tx.send(Err("Windows audio unavailable".into()));
                     }
+                    Request::QueryPlaying(tx) | Request::CallPause(tx) | Request::CallResume(tx) => {
+                        let _ = tx.send(false);
+                    }
                     _ => (),
                 }
             }
@@ -61,6 +67,45 @@ pub fn stop(app: &AppHandle) {
             }
         }
     }
+}
+
+/// Returns true if an active Windows SMTC media session is currently playing.
+pub fn is_playing(app: &AppHandle) -> bool {
+    let Some(w) = app.try_state::<Worker>() else {
+        return false;
+    };
+    let (tx, rx) = mpsc::channel();
+    if w.post(Request::QueryPlaying(tx)).is_err() {
+        return false;
+    }
+    rx.recv_timeout(std::time::Duration::from_millis(1200))
+        .unwrap_or(false)
+}
+
+/// Pauses active SMTC playback if currently playing; returns true if paused.
+pub fn pause_for_call(app: &AppHandle) -> bool {
+    let Some(w) = app.try_state::<Worker>() else {
+        return false;
+    };
+    let (tx, rx) = mpsc::channel();
+    if w.post(Request::CallPause(tx)).is_err() {
+        return false;
+    }
+    rx.recv_timeout(std::time::Duration::from_millis(1500))
+        .unwrap_or(false)
+}
+
+/// Resumes SMTC playback if currently paused; returns true if resumed.
+pub fn resume_from_call(app: &AppHandle) -> bool {
+    let Some(w) = app.try_state::<Worker>() else {
+        return false;
+    };
+    let (tx, rx) = mpsc::channel();
+    if w.post(Request::CallResume(tx)).is_err() {
+        return false;
+    }
+    rx.recv_timeout(std::time::Duration::from_millis(1500))
+        .unwrap_or(false)
 }
 #[tauri::command]
 pub async fn media_finish(

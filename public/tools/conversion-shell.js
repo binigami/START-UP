@@ -3,9 +3,11 @@
 (() => {
   'use strict';
   const el=(name,cls,text='')=>{const n=document.createElement(name);n.className=cls;n.textContent=text;return n;};
-  const PRIMARY_IDS=new Set(['shelf','compress','merge_pdf','split_images']);
+  const PRIMARY_IDS=new Set(['shelf','send_to_phone','compress','merge_pdf','split_images']);
   const actions={
-    shelf:['Shelf','Hold files','mh-shelf'],compress:['Compress','Shrink size','layers'],
+    shelf:['Shelf','Hold files','mh-shelf'],
+    send_to_phone:['Send to Phone','Beam to phone','mh-phone'],
+    compress:['Compress','Shrink size','layers'],
     merge_pdf:['Merge PDF','Combine','mh-merge'],split_images:['Split','Extract images','grid']
   };
   function actionIcon(name){
@@ -86,7 +88,23 @@
         b.setAttribute('aria-label',t.label);b.setAttribute('aria-description',b.title);
         if(action){
           b.classList.add('cv-primary-card');
-          b.append(actionIcon(action[2]),el('span','cv-name',action[0]),el('small','cv-meta',t.placeholder?'Coming soon':action[1]));
+          if(t.id==='send_to_phone'){
+            b.classList.add('cv-phone-portal');
+            b.dataset.phonePortal='true';
+            const metaText=t.hint||action[1];
+            const [deviceName,linkKind]=metaText.split(' · ');
+            const metaWrap=el('small','cv-meta cv-portal-meta');
+            metaWrap.append(el('span','cv-portal-device',deviceName||action[1]));
+            if(linkKind)metaWrap.append(el('span','cv-portal-link',linkKind));
+            b.append(actionIcon(action[2]),el('span','cv-name',action[0]),metaWrap);
+            b.addEventListener('pointermove',e=>{
+              const r=b.getBoundingClientRect();
+              b.style.setProperty('--mx',`${(e.clientX-r.left).toFixed(1)}px`);
+              b.style.setProperty('--my',`${(e.clientY-r.top).toFixed(1)}px`);
+            },{passive:true});
+          }else{
+            b.append(actionIcon(action[2]),el('span','cv-name',action[0]),el('small','cv-meta',t.placeholder?'Coming soon':action[1]));
+          }
           primary.append(b);
         }else{
           b.append(el('span','cv-name',t.label));formats.append(b);
@@ -221,7 +239,7 @@
       if(!dropped||!session||!view)return;
       if(t.placeholder||(!t.enabled&&!missing(t))){dismiss(1500);return;}
       if(t.id==='__more')return;
-      if(t.id==='shelf'||t.id==='merge_pdf'){
+      if(t.id==='shelf'||t.id==='merge_pdf'||t.id==='send_to_phone'){
         const token=session;dropped=false;
         void invoke('conversion_drop',{token,target:t.id}).then(()=>{if(token===session)void close(true,true)}).catch(e=>{view?.message(String(e),'error');dismiss(2500)});return;
       }

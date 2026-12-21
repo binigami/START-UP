@@ -993,10 +993,288 @@
   animation: none !important;
   transition: none !important;
 }
+
+/* ========================================================
+   Step 18A: Continuity — Caller ID, File Beam, Handoff, Ring Sonar
+   ======================================================== */
+#bar-opener[data-phone-call="true"] > :not(.ph-call-capsule) { visibility: hidden !important; }
+#bar-opener[data-phone-call="true"] > .ph-call-capsule { visibility: visible !important; opacity: 1; }
+#bar-opener[data-phone-beam="true"]:not([data-phone-call="true"]) > :not(.ph-beam-capsule) { visibility: hidden !important; }
+#bar-opener[data-phone-beam="true"]:not([data-phone-call="true"]) > .ph-beam-capsule { visibility: visible !important; opacity: 1; }
+
+/* Living-Glass Caller ID Capsule (~404×84) */
+.ph-call-capsule {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px;
+  border-radius: inherit;
+  background:
+    radial-gradient(150px circle at var(--mx, 36px) var(--my, 50%), rgba(52, 211, 153, 0.28), transparent 72%),
+    linear-gradient(135deg, rgba(12, 34, 28, 0.94), rgba(9, 14, 18, 0.97));
+  box-shadow:
+    inset 0 1px 0 rgba(167, 243, 208, 0.28),
+    inset 0 -1px 0 rgba(52, 211, 153, 0.22),
+    inset 0 -18px 28px -18px rgba(16, 185, 129, 0.58);
+  color: #f4fdf9;
+  overflow: hidden;
+  animation: ph-peek-in 0.42s cubic-bezier(.22, 1, .36, 1) both;
+}
+.ph-call-pulse {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+.ph-call-core {
+  position: relative;
+  z-index: 2;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(145deg, #34d399, #059669);
+  color: #052016;
+  box-shadow: 0 0 16px rgba(52, 211, 153, 0.55);
+}
+.ph-call-core svg {
+  width: 17px;
+  height: 17px;
+}
+.ph-call-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.5px solid rgba(52, 211, 153, 0.65);
+  pointer-events: none;
+  animation: ph-call-sonar 2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+.ph-call-ring-2 {
+  animation-delay: 0.95s;
+}
+@keyframes ph-call-sonar {
+  0% { transform: scale(0.75); opacity: 0.85; }
+  100% { transform: scale(1.65); opacity: 0; }
+}
+.ph-call-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.ph-call-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.ph-call-name {
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ph-call-number {
+  font-family: 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
+  font-size: 11px;
+  color: rgba(167, 243, 208, 0.78);
+  white-space: nowrap;
+  flex: none;
+}
+.ph-call-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  font-size: 10.5px;
+  font-weight: 620;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: rgba(52, 211, 153, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.36);
+  color: #a7f3d0;
+}
+
+/* File Beam Progress Capsule (~392×66) */
+.ph-beam-capsule {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: inherit;
+  background:
+    radial-gradient(140px circle at var(--mx, 32px) var(--my, 50%), rgba(34, 211, 238, 0.24), transparent 72%),
+    linear-gradient(135deg, rgba(14, 28, 38, 0.94), rgba(9, 13, 22, 0.97));
+  box-shadow:
+    inset 0 1px 0 rgba(165, 243, 252, 0.24),
+    inset 0 -1px 0 rgba(45, 212, 191, 0.22),
+    inset 0 -14px 24px -16px rgba(34, 211, 238, 0.5);
+  color: #f0fdff;
+  overflow: hidden;
+  animation: ph-peek-in 0.36s cubic-bezier(.22, 1, .36, 1) both;
+}
+.ph-beam-orb {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: rgba(34, 211, 238, 0.16);
+  border: 1px solid rgba(103, 232, 249, 0.38);
+  color: #67e8f9;
+}
+.ph-beam-orb svg {
+  width: 15px;
+  height: 15px;
+}
+.ph-beam-ring {
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(52, 211, 153, 0.55);
+  animation: ph-call-sonar 1.8s ease-out infinite;
+}
+.ph-beam-capsule[data-beam-state="sent"] .ph-beam-ring,
+.ph-beam-capsule[data-beam-state="failed"] .ph-beam-ring,
+.ph-beam-capsule[data-beam-state="cancelled"] .ph-beam-ring {
+  animation: none;
+  opacity: 0;
+}
+.ph-beam-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.ph-beam-title {
+  font-size: 12.5px;
+  font-weight: 640;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.ph-beam-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.ph-beam-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #34d399, #22d3ee);
+  transition: width 0.22s ease-out;
+}
+.ph-beam-capsule[data-beam-state="failed"] .ph-beam-fill,
+.ph-beam-capsule[data-beam-state="cancelled"] .ph-beam-fill {
+  background: linear-gradient(90deg, #fb7185, #f43f5e);
+}
+
+/* Link & Video Handoff Peek Styling */
+.ph-peek-source[data-source="handoff"] {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.42);
+  color: #bae6fd;
+}
+.ph-handoff-icon {
+  background: linear-gradient(145deg, rgba(56, 189, 248, 0.28), rgba(14, 165, 233, 0.12));
+  border-color: rgba(125, 211, 252, 0.36);
+  color: #bae6fd;
+}
+.ph-handoff-icon svg {
+  width: 18px;
+  height: 18px;
+}
+.ph-peek-open-btn {
+  appearance: none;
+  border: 1px solid rgba(125, 211, 252, 0.45);
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.92), rgba(34, 211, 238, 0.85));
+  color: #061824;
+  border-radius: 99px;
+  padding: 4px 11px;
+  font: 700 11px/1 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  cursor: pointer;
+  transition: filter 0.16s, transform 0.2s cubic-bezier(0.34, 1.36, 0.5, 1);
+}
+.ph-peek-open-btn:hover { filter: brightness(1.08); transform: scale(1.05); }
+.ph-peek-open-btn:active { transform: scale(0.94); }
+
+/* Ring My Phone Sonar Button */
+.ph-ring-btn {
+  position: relative;
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: #e4e9f7;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  flex: none;
+  transition: background 0.16s, border-color 0.16s, color 0.16s, transform 0.2s cubic-bezier(0.34, 1.36, 0.5, 1);
+}
+.ph-ring-btn svg {
+  width: 12px;
+  height: 12px;
+  position: relative;
+  z-index: 2;
+}
+.ph-ring-btn:hover {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(125, 211, 252, 0.45);
+  color: #ffffff;
+  transform: scale(1.06);
+}
+.ph-ring-btn:active { transform: scale(0.92); }
+.ph-ring-sonar {
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(52, 211, 153, 0.8);
+  opacity: 0;
+  pointer-events: none;
+}
+.ph-ring-btn[data-ringing="true"] {
+  background: rgba(52, 211, 153, 0.24);
+  border-color: rgba(110, 231, 183, 0.72);
+  color: #a7f3d0;
+}
+.ph-ring-btn[data-ringing="true"] .ph-ring-sonar {
+  animation: ph-call-sonar 1.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+.ph-ring-btn[data-ringing="true"] .ph-ring-sonar-2 {
+  animation-delay: 0.65s;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ph-panel *,
   .ph-peek,
-  .ph-peek * {
+  .ph-peek *,
+  .ph-call-capsule,
+  .ph-call-capsule *,
+  .ph-beam-capsule,
+  .ph-beam-capsule * {
     animation: none !important;
     transition: none !important;
   }

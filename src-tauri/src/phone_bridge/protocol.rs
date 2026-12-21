@@ -14,6 +14,9 @@ pub const MAX_PHONE_CLIPBOARD_ITEMS: usize = 20;
 pub const MAX_PHONE_CLIPBOARD_RAM_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_ICON_DATA_URL_BYTES: usize = 24 * 1024;
 pub const DEFAULT_GALLERY_LIMIT: u32 = 24;
+pub const MAX_FILE_BEAM_BYTES: u64 = 100 * 1024 * 1024;
+pub const FILE_BEAM_CHUNK_BYTES: usize = 256 * 1024;
+pub const MAX_HANDOFF_URL_LEN: usize = 2048;
 
 fn default_gallery_limit() -> u32 {
     DEFAULT_GALLERY_LIMIT
@@ -291,6 +294,68 @@ pub enum BridgeMessage {
         mime: String,
         data_b64: String,
     },
+    /// Chunked File Beam (PC -> Phone): announces file metadata before streaming <= 256 KiB binary chunks.
+    FileBeamStart {
+        transfer_id: String,
+        name: String,
+        mime: String,
+        total_bytes: u64,
+        total_chunks: u32,
+    },
+    /// Chunked File Beam (Phone -> PC): sent after verifying total bytes & saving to Downloads/StartUp.
+    FileBeamAck {
+        transfer_id: String,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved_path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Chunked File Beam (bidirectional): cancels an in-flight transfer.
+    FileBeamCancel {
+        transfer_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Link & Video Handoff (Phone -> PC or PC -> Phone): strictly http:// or https:// URLs.
+    HandoffOpen {
+        op_id: String,
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_app: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timestamp_sec: Option<u64>,
+    },
+    /// Link & Video Handoff acknowledgement.
+    HandoffAck {
+        op_id: String,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Incoming Call State (Phone -> PC): "ringing" | "active" | "ended".
+    CallState {
+        state: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number_hint: Option<String>,
+        timestamp: u64,
+    },
+    /// Ring My Phone command (PC -> Phone): action is "start" | "stop".
+    RingPhone {
+        op_id: String,
+        action: String,
+    },
+    /// Ring My Phone acknowledgement (Phone -> PC).
+    RingPhoneAck {
+        op_id: String,
+        ringing: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     Unpair,
 }
 
@@ -330,7 +395,6 @@ pub fn encode_json_body(msg: &BridgeMessage) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn encode_binary_body(header: &serde_json::Value, payload: &[u8]) -> io::Result<Vec<u8>> {
     let hdr_bytes = serde_json::to_vec(header)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;

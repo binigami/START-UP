@@ -108,8 +108,8 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
   `/media/media-wheel.js`, `/media/media-panel.js` — kept as absolute root paths.
 - **`converter/image_matrix_tests.rs`** stays in `converter/` (wired with
   `#[path]` inside `converter/images.rs`; moving it changes `super` hops).
-- **`platform/launcher.rs`** + `platform/windows/launcher.rs` are *live* (pulled in via
-  `#[path]` from `features/notch/controller.rs` and `platform/launcher.rs`).
+- **`platform/launcher.rs`** + `platform/windows/launcher.rs` are *live* (declared in
+  `platform/mod.rs` and used by `features/notch/controller.rs` and `phone_bridge/`).
 - **The website is a separate repo** at `D:\Projects\First Startup Website`
   (`https://github.com/binigami/notch-site`). Nothing here touches it.
 
@@ -156,6 +156,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 │  ├─ session_crypto.rs v2 HKDF/HMAC mutual auth, encrypted OTP grant, AES-256-GCM framing
 │  ├─ gallery_store.rs  pending fetch tracking, no-clobber persistence, 256 MiB disk cleanup
 │  ├─ clipboard_vault.rs bounded 20-item / 32 MiB text + screenshot vault & op_id ACKs
+│  ├─ continuity.rs     chunked file beam (<=100 MiB), safe URL handoff, call auto-pause, ring guard
 │  ├─ pairing.rs        DPAPI-sealed token config, 6-digit OTP challenge, QR payload
 │  ├─ protocol.rs       wire message types, sanitizers, cleartext handshake framing
 │  ├─ qr.rs             100% offline ISO/IEC 18004 SVG QR generator
@@ -191,7 +192,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ## `tests/`
 
 - **Geometry (Node, `node` directly):** `step9-wheel-math.mjs`, `step13-media-ring.mjs`.
-- **Browser (Chromium + Playwright):** `step82/step9/step10/step10-shells/step101-*/step11-*/step12-*/step13-media-ui/step14-ui/step15-focus-motion/step16-phone-focus/reliability_browser.py`.
+- **Browser (Chromium + Playwright):** `step82/step9/step10/step10-shells/step101-*/step11-*/step12-*/step13-media-ui/step14-ui/step15-focus-motion/step16-phone-focus/step18-continuity/reliability_browser.py`.
 - **`fixtures/`** — sample media the suites load.
 - Convention: `stepNN-*.py` (browser) / `stepNN-*.mjs` (geometry).
 

@@ -325,7 +325,6 @@ impl SessionCipher {
         writer.flush()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn write_binary_frame<W: Write>(
         &mut self,
         writer: &mut W,

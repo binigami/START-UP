@@ -9,8 +9,7 @@ use crate::{
     shells::Desktop,
 };
 use tauri::{AppHandle, Manager, WebviewWindow};
-#[path = "../../platform/launcher.rs"]
-mod launcher;
+use crate::platform::launcher;
 #[tauri::command]
 pub fn wheel_pick_custom(
     app: AppHandle,

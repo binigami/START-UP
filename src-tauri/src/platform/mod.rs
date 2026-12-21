@@ -6,3 +6,4 @@ pub mod engine_install;
 pub(crate) mod dialog;
 pub(crate) mod storage;
 pub(crate) mod engine_child;
+pub(crate) mod launcher;

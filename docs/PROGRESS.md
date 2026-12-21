@@ -702,3 +702,36 @@ Nothing committed or pushed. Branch `dev/notch-tray-fixes` has all changes in th
   - Protected assets (`public/cat_sleeping.json`, `public/vendor/lottie.min.js`) diff: empty; attribution scan: 0 hits.
 - **Deliberate defaults:** Protocol v2 is mandatory with zero plaintext v1 fallback; DPAPI uses current-user scope (`CRYPTPROTECT_LOCAL_MACHINE` OFF); managed `phone_gallery/` disk budget defaults to 256 MiB.
 - **Remaining live Windows 11 checks:** End-to-end encrypted v2 pairing & session interoperability with the Android Companion once Step 17B (Kotlin v2 client) lands, including Bluetooth-only 6-digit OTP pairing with Wi-Fi disabled, UDP v2 zero-IP auto-discovery, and live `notification_sync` pruning after offline dismissal.
+
+
+---
+
+## 2026-12-21 — Step 18A (Wave 3 Magic Continuity: Drop-to-Notch "Send to Phone" File Beam, Link/Timestamp Handoff, Incoming Call Auto-Pause + Caller ID HUD & Ring My Phone)
+
+- **What changed:**
+  - **Protocol v2 Continuity Extensions (`phone_bridge/protocol.rs`, `docs/PHONE_BRIDGE_PROTOCOL.md`):** Added encrypted v2 messages for Chunked File Beam (`file_beam_start`, binary `file_beam_chunk <= 256 KiB`, `file_beam_ack`, bidirectional `file_beam_cancel`, `100 MiB` hard cap), Link & Video Handoff (`handoff_open`, `handoff_ack`), Incoming Call State (`call_state`), and Ring My Phone (`ring_phone`, `ring_phone_ack`), preserving all existing v2 messages and golden crypto vectors untouched.
+  - **Modular Continuity Backend (`phone_bridge/continuity.rs`, `phone_bridge/{mod,session,session_crypto}.rs`, `conversion/mod.rs`, `media_hud/mod.rs`, `platform/{mod,launcher}.rs`, `platform/windows/{launcher,media_sessions}.rs`):**
+    - **Chunked File Beam (`PC → Phone`):** Validates dropped files via `conversion::pickers::local_path` (rejects directories, 0-byte, >100 MiB, and reparse points), queues multiple dropped files sequentially, and streams bounded `<= 256 KiB` chunks interleaved with `ping`/`pong` liveness inside `run_session_loop_with_beam`, emitting `phone:beam_progress` (`sending` | `sent` | `failed` | `cancelled`) and supporting clean user/remote cancellation.
+    - **Safe Link / Video Handoff (`Phone → PC`):** Strictly accepts only `http://` and `https://` (`<= 2048` chars, zero control/whitespace chars; rejects `file://`, `javascript:`, `ms-msdt:`, `cmd:`, `shell:`, etc. with `handoff_ack { ok: false, reason: "unsupported_scheme" }`). Opens immediately via `platform::launcher::open_url` when `phone_auto_open_links == true`, or emits `phone:handoff` for the Notch action pill when `false` (default).
+    - **Incoming Call Auto-Pause (`Phone → PC`):** Inspects Windows SMTC playback via `media_hud::{is_playing, pause_for_call, resume_from_call}`; pauses media on `ringing`/`active` only when `phone_call_autopause == true` and playback is active (`paused_by_call = true`), and resumes on `ended` (or clean disconnect) only when `paused_by_call == true` and still paused.
+    - **Ring My Phone:** Added `ring_start` / `ring_stop` actions in `phone_bridge_action` restricted to `notch` and `settings` (rejects `dock`), tracking `ringing: bool` in live phone snapshots.
+  - **Settings (`settings/phone_fields.rs`, `settings.rs`, `src/services/phone.ts`, `src/features/settings/components/PhoneFeatures.tsx`):** Added `phone_call_autopause` (default `true`) and `phone_auto_open_links` (default `false`) with lenient deserializers, wired tonal toggles and a connected-state Ring My Phone button in Settings.
+  - **Living-Glass Frontend Continuity (`public/tools/{conversion-shell,phone-panel}.{js,css}`, `public/shells/{notch.js,island.css}`):**
+    - Dynamic 3rd **"Send to Phone"** drop portal card (luminous mint/cyan rim, pointer spotlight, connected phone name + active link badge; hidden when disconnected) and collapsed Notch **File Beam Progress Capsule** (`Beaming photo.jpg · 64%` → `Sent to Pixel 6a ✓` + Cancel).
+    - Living-Glass **Caller ID Capsule** (`~404×84px`) with concentric pure-CSS emerald acoustic pulse rings, caller name/number hint, `"Incoming Call · Media Paused"` badge, Dismiss button, and smooth collapse on `"ended"`.
+    - **Link & Video Handoff Pill** queued through the unified FIFO Notch peek with `YouTube · 04:12` / domain badge, diagonal rim sweep, and tactile `Open` / `Copy` / `×` buttons.
+    - **Ring My Phone Sonar Button** in the Connected Phone tab header with expanding pure-CSS sonar ripples when ringing.
+- **Exact files touched:**
+  - Added: `src-tauri/src/phone_bridge/continuity.rs`, `tests/step18-continuity.py`.
+  - Modified: `src-tauri/src/phone_bridge/{mod,protocol,session,session_crypto}.rs`, `src-tauri/src/conversion/mod.rs`, `src-tauri/src/features/notch/controller.rs`, `src-tauri/src/media_hud/mod.rs`, `src-tauri/src/platform/{mod,launcher}.rs`, `src-tauri/src/platform/windows/{launcher,media_sessions}.rs`, `src-tauri/src/settings.rs`, `src-tauri/src/settings/phone_fields.rs`, `src/services/phone.ts`, `src/features/settings/components/PhoneFeatures.tsx`, `public/tools/conversion-shell.{js,css}`, `public/tools/phone-panel.{js,css}`, `public/shells/{notch.js,island.css}`, `docs/{PHONE_BRIDGE_PROTOCOL,FOLDER_STRUCTURE,PROGRESS}.md`.
+- **Verification counts:**
+  - `npm run typecheck`: PASS
+  - `npm run build` + CSP & `dist/` local asset check: PASS (0 external URLs, strict CSP preserved)
+  - Node geometry tests: `step9-wheel-math.mjs` 5/5 PASS; `step13-media-ring.mjs` PASS
+  - All 18 Chromium Playwright suites sequentially: **18/18 PASS** (`step18-continuity.py` 4/4 PASS, `step16-phone-focus.py` 3/3 PASS, `step15-focus-motion.py` 3/3 PASS, `step12-inline.py` 28/28 PASS standalone after a transient load-race in the batch loop, plus all 14 existing suites)
+  - `cargo test --locked --features tauri/custom-protocol --lib`: **181/181 PASS** (5 new continuity unit tests)
+  - `cargo clippy --locked --features tauri/custom-protocol --all-targets -- -D warnings`: PASS (0 warnings)
+  - `cargo build --locked --features tauri/custom-protocol --bin startup`: PASS (`D:\Caches\cargo-target\debug\startup.exe`, 24,491,008 bytes @ 2026-12-21 8:47:15 PM)
+  - Protected assets (`public/cat_sleeping.json`, `public/vendor/lottie.min.js`) diff: empty; attribution scan: 0 hits.
+- **Deliberate defaults:** `phone_call_autopause = true`; `phone_auto_open_links = false`; File Beam cap `100 MiB` with `256 KiB` chunks; Handoff URL max `2048` chars (`http://` and `https://` only).
+- **Remaining live Windows 11 checks:** Live end-to-end Drop-to-Notch File Beam (20 MiB+ over Wi-Fi/USB without tripping 7s liveness), live SMTC pause/resume during a real Android call, live `handoff_open` browser launch, and live Ring My Phone audio/sonar toggle once Step 18B (Android Companion) lands.

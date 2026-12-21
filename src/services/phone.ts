@@ -6,6 +6,8 @@ export interface PhoneSettings {
   phone_auto_clipboard: boolean;
   phone_notifications_enabled: boolean;
   pc_notifications_enabled: boolean;
+  phone_call_autopause: boolean;
+  phone_auto_open_links: boolean;
 }
 
 export const phoneDefaults: PhoneSettings = {
@@ -13,6 +15,8 @@ export const phoneDefaults: PhoneSettings = {
   phone_auto_clipboard: false,
   phone_notifications_enabled: true,
   pc_notifications_enabled: true,
+  phone_call_autopause: true,
+  phone_auto_open_links: false,
 };
 
 export type PhoneTransport = "wifi" | "bluetooth" | "usb";
@@ -111,6 +115,7 @@ export interface PhoneBridgeSnapshot {
   pc_name: string;
   port: number;
   adb_port: number;
+  ringing?: boolean;
 }
 
 const PREVIEW_QR_SVG =
@@ -138,6 +143,7 @@ export const previewPhoneSnapshot: PhoneBridgeSnapshot = {
   pc_name: "This PC",
   port: 47821,
   adb_port: 47822,
+  ringing: false,
 };
 
 export const phoneBridgeApi = {
