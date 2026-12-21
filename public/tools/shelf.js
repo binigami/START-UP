@@ -1,13 +1,14 @@
 (()=>{
  let queue=Promise.resolve();
- const thumbnails=new Map(),sizes=new Map();
+ const thumbnails=new Map(),stamps=new Map();
+ function cacheStamp(r){return `${r.bytes}:${r.mtime||0}`}
  function invalidate(action,id){
- if(action==='remove'){thumbnails.delete(id);sizes.delete(id)}
- if(action==='clear'||action==='clear_all'){thumbnails.clear();sizes.clear()}
+ if(action==='remove'){thumbnails.delete(id);stamps.delete(id)}
+ if(action==='clear'||action==='clear_all'){thumbnails.clear();stamps.clear()}
  }
  function sync(rows){
- const live=new Map(rows.filter(r=>r.image&&!r.missing).map(r=>[r.id,r.bytes]));
- for(const [id,bytes] of sizes)if(!live.has(id)||live.get(id)!==bytes)invalidate('remove',id)
+ const live=new Map(rows.filter(r=>r.image&&!r.missing).map(r=>[r.id,cacheStamp(r)]));
+ for(const [id,stamp] of stamps)if(!live.has(id)||live.get(id)!==stamp)invalidate('remove',id)
  }
  function paint(el,src,ctx){
  const img=ctx.node('img','dt-thumb');img.alt='';img.draggable=false;img.src=src;el.replaceChildren(img)
@@ -32,7 +33,7 @@
  const src=thumbnails.get(row.id)||await ctx.call('thumb',row.id);
  if(!src||!el.isConnected)return;
  if(thumbnails.size>=64)invalidate('remove',thumbnails.keys().next().value);
- thumbnails.set(row.id,src);sizes.set(row.id,row.bytes);paint(el,src,ctx)
+ thumbnails.set(row.id,src);stamps.set(row.id,cacheStamp(row));paint(el,src,ctx)
  }).catch(()=>{})
  }
  });

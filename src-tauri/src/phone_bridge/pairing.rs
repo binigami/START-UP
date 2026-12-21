@@ -1,5 +1,6 @@
 //! Persistent local PC identity, 256-bit shared pairing token, and offline QR payload.
-//! Pairing tokens are stored only in `app_config_dir/phone_bridge.json` and never logged.
+//! Pairing tokens are sealed with Windows current-user DPAPI at rest in
+//! `app_config_dir/phone_bridge.json` and never logged.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,7 @@ pub const OTP_TTL_SECS: u64 = 120;
 pub const MAX_OTP_ATTEMPTS: u8 = 5;
 pub const OTP_LOCKOUT_COOLDOWN_SECS: u64 = 15;
 
-fn fill_os_random(buf: &mut [u8]) -> Result<(), String> {
+pub(crate) fn fill_os_random(buf: &mut [u8]) -> Result<(), String> {
     #[cfg(windows)]
     {
         crate::platform::windows::crypto::fill_random(buf)
@@ -35,7 +36,6 @@ fn generate_unbiased_otp_number() -> u32 {
     let mut bytes = [0u8; 4];
     loop {
         if fill_os_random(&mut bytes).is_err() {
-            // Emergency fallback should never occur on Windows Vista+.
             panic!("OS CSPRNG unavailable for OTP generation");
         }
         let val = u32::from_be_bytes(bytes);
@@ -135,15 +135,107 @@ pub struct PairedDevice {
     pub paired_at: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingConfig {
     pub device_id: String,
     /// 256-bit base64url shared secret token. Never print or log this field.
     pub token: String,
     pub port: u16,
     pub adb_port: u16,
-    #[serde(default)]
     pub paired: Option<PairedDevice>,
+}
+
+/// On-disk representation of `phone_bridge.json`.
+/// On Windows, `token_dpapi` stores the current-user DPAPI-sealed token and `token` is omitted.
+/// Legacy plaintext `token` entries are transparently migrated to `token_dpapi` on load.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PairingConfigDisk {
+    device_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token_dpapi: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+    port: u16,
+    adb_port: u16,
+    #[serde(default)]
+    paired: Option<PairedDevice>,
+}
+
+impl PairingConfig {
+    fn to_disk(&self) -> Result<PairingConfigDisk, String> {
+        #[cfg(windows)]
+        {
+            let sealed =
+                crate::platform::windows::crypto::dpapi_protect_current_user(self.token.as_bytes())?;
+            Ok(PairingConfigDisk {
+                device_id: self.device_id.clone(),
+                token_dpapi: Some(URL_SAFE_NO_PAD.encode(sealed)),
+                token: None,
+                port: self.port,
+                adb_port: self.adb_port,
+                paired: self.paired.clone(),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(PairingConfigDisk {
+                device_id: self.device_id.clone(),
+                token_dpapi: None,
+                token: Some(self.token.clone()),
+                port: self.port,
+                adb_port: self.adb_port,
+                paired: self.paired.clone(),
+            })
+        }
+    }
+
+    fn from_disk(disk: PairingConfigDisk) -> Option<(Self, bool)> {
+        let mut migrated = false;
+        let token = if let Some(dpapi_b64) = disk.token_dpapi.as_deref() {
+            #[cfg(windows)]
+            {
+                let blob = URL_SAFE_NO_PAD.decode(dpapi_b64.trim()).ok()?;
+                let raw = crate::platform::windows::crypto::dpapi_unprotect_current_user(&blob).ok()?;
+                String::from_utf8(raw).ok()?
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = dpapi_b64;
+                disk.token.clone()?
+            }
+        } else {
+            let legacy_plain = disk.token.clone()?;
+            #[cfg(windows)]
+            {
+                migrated = true;
+            }
+            legacy_plain
+        };
+
+        if token.len() < 32 || disk.device_id.is_empty() {
+            return None;
+        }
+        let port = if disk.port == 0 {
+            DEFAULT_TCP_PORT
+        } else {
+            disk.port
+        };
+        let adb_port = if disk.adb_port == 0 {
+            DEFAULT_ADB_PORT
+        } else {
+            disk.adb_port
+        };
+        Some((
+            Self {
+                device_id: disk.device_id,
+                token,
+                port,
+                adb_port,
+                paired: disk.paired,
+            },
+            migrated,
+        ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,30 +280,28 @@ impl PairingConfig {
     pub fn load_or_create(config_dir: &Path) -> (Self, PathBuf) {
         let path = config_dir.join("phone_bridge.json");
         if let Ok(bytes) = fs::read(&path) {
-            if let Ok(mut cfg) = serde_json::from_slice::<Self>(&bytes) {
-                if cfg.port == 0 {
-                    cfg.port = DEFAULT_TCP_PORT;
-                }
-                if cfg.adb_port == 0 {
-                    cfg.adb_port = DEFAULT_ADB_PORT;
-                }
-                if cfg.token.len() >= 32 && !cfg.device_id.is_empty() {
+            if let Ok(disk) = serde_json::from_slice::<PairingConfigDisk>(&bytes) {
+                if let Some((cfg, migrated)) = Self::from_disk(disk) {
+                    if migrated {
+                        let _ = cfg.save_to(&path);
+                    }
                     return (cfg, path);
                 }
             }
         }
         let fresh = Self::fresh();
-        let _ = crate::shelf::save(&path, &fresh);
+        let _ = fresh.save_to(&path);
         (fresh, path)
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        crate::shelf::save(path, self)
+        let disk = self.to_disk()?;
+        crate::shelf::save(path, &disk)
     }
 
     pub fn qr_payload(&self, pc_name: String, ips: Vec<String>, bt_mac: Option<String>) -> QrPayload {
         QrPayload {
-            v: 1,
+            v: super::protocol::PROTOCOL_VERSION,
             pc_name,
             ips,
             port: self.port,

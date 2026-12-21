@@ -2,10 +2,11 @@
 //! Strictly applies `CREATE_NO_WINDOW` (`0x0800_0000`) so no console window ever flashes.
 
 use std::{
+    fs,
     io::Read,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     os::windows::process::CommandExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -13,12 +14,28 @@ use std::{
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const ADB_CMD_TIMEOUT: Duration = Duration::from_millis(1200);
 
-/// Locates `adb.exe` on PATH or common Android SDK install directories.
+/// Validates that a resolved `adb.exe` path is a local, absolute, non-reparse regular file.
+pub fn validate_adb_path(path: &Path) -> Result<(), String> {
+    crate::conversion::pickers::local_path(path)?;
+    if !path
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("adb.exe"))
+    {
+        return Err("ADB binary must be named adb.exe".into());
+    }
+    let meta = fs::symlink_metadata(path).map_err(|_| "ADB binary not found".to_string())?;
+    if !meta.is_file() || crate::platform::storage::linked(&meta) {
+        return Err("ADB binary must be a regular local file".into());
+    }
+    Ok(())
+}
+
+/// Locates `adb.exe` on PATH or common Android SDK install directories, validating every candidate.
 pub fn find_adb() -> Option<PathBuf> {
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             let candidate = dir.join("adb.exe");
-            if candidate.is_file() {
+            if validate_adb_path(&candidate).is_ok() {
                 return Some(candidate);
             }
         }
@@ -33,10 +50,11 @@ pub fn find_adb() -> Option<PathBuf> {
         }
     }
     candidates.push(PathBuf::from(r"C:\Android\platform-tools\adb.exe"));
-    candidates.into_iter().find(|p| p.is_file())
+    candidates.into_iter().find(|p| validate_adb_path(p).is_ok())
 }
 
-fn run_adb_silent(adb: &PathBuf, args: &[&str]) -> Result<String, String> {
+fn run_adb_silent(adb: &Path, args: &[&str]) -> Result<String, String> {
+    validate_adb_path(adb)?;
     let mut child = Command::new(adb)
         .args(args)
         .stdin(Stdio::null())
@@ -177,7 +195,23 @@ pub fn remove_forward(serial: &str, adb_port: u16) {
 
 #[cfg(test)]
 mod tests {
-    use super::{has_authorized_device, parse_physical_serials, select_physical_serial};
+    use super::{
+        has_authorized_device, parse_physical_serials, select_physical_serial, validate_adb_path,
+    };
+    use std::path::Path;
+
+    #[test]
+    fn rejects_relative_unc_and_non_adb_paths() {
+        assert!(validate_adb_path(Path::new("adb.exe")).is_err());
+        assert!(validate_adb_path(Path::new(r"\\server\share\adb.exe")).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let fake_other = dir.path().join("not_adb.exe");
+        std::fs::write(&fake_other, b"mz").unwrap();
+        assert!(validate_adb_path(&fake_other).is_err());
+        let valid = dir.path().join("adb.exe");
+        std::fs::write(&valid, b"mz").unwrap();
+        assert!(validate_adb_path(&valid).is_ok());
+    }
 
     #[test]
     fn parses_adb_devices_output() {

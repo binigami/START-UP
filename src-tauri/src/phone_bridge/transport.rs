@@ -5,7 +5,8 @@
 
 use super::{
     pairing::{PairedDevice, PairingConfig, STARTUP_SPP_UUID},
-    protocol::{authenticate_outbound, TransportKind},
+    protocol::{TransportKind, PROTOCOL_VERSION},
+    session_crypto::{handshake_outbound_v2, SessionCipher},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -151,14 +152,27 @@ impl Drop for UsbAdbStream {
 pub struct ConnectedStream {
     pub transport: TransportKind,
     pub stream: Box<dyn BridgeStream>,
+    pub cipher: SessionCipher,
 }
 
 /// Pluggable transport connector so unit tests can exercise the 3-tier failover
 /// deterministically without physical Wi-Fi, Bluetooth, or USB hardware.
 pub trait TransportConnector {
-    fn try_wifi(&self, cfg: &PairingConfig, paired: &PairedDevice) -> Result<Box<dyn BridgeStream>, String>;
-    fn try_bluetooth(&self, cfg: &PairingConfig, paired: &PairedDevice) -> Result<Box<dyn BridgeStream>, String>;
-    fn try_usb(&self, cfg: &PairingConfig, paired: &PairedDevice) -> Result<Box<dyn BridgeStream>, String>;
+    fn try_wifi(
+        &self,
+        cfg: &PairingConfig,
+        paired: &PairedDevice,
+    ) -> Result<(Box<dyn BridgeStream>, SessionCipher), String>;
+    fn try_bluetooth(
+        &self,
+        cfg: &PairingConfig,
+        paired: &PairedDevice,
+    ) -> Result<(Box<dyn BridgeStream>, SessionCipher), String>;
+    fn try_usb(
+        &self,
+        cfg: &PairingConfig,
+        paired: &PairedDevice,
+    ) -> Result<(Box<dyn BridgeStream>, SessionCipher), String>;
 }
 
 /// Runs the strict Priority 1 (Wi-Fi) -> Priority 2 (Bluetooth) -> Priority 3 (USB) failover.
@@ -171,12 +185,13 @@ pub fn try_connect_failover(
 
     // Priority 1: Wi-Fi / Phone Hotspot LAN (2.5s budget)
     match connector.try_wifi(cfg, paired) {
-        Ok(stream) => {
+        Ok((stream, cipher)) => {
             tried.wifi = "connected".into();
             return Ok((
                 ConnectedStream {
                     transport: TransportKind::Wifi,
                     stream,
+                    cipher,
                 },
                 tried,
             ));
@@ -188,12 +203,13 @@ pub fn try_connect_failover(
 
     // Priority 2: Bluetooth RFCOMM Backup (3.0s budget)
     match connector.try_bluetooth(cfg, paired) {
-        Ok(stream) => {
+        Ok((stream, cipher)) => {
             tried.bluetooth = "connected".into();
             return Ok((
                 ConnectedStream {
                     transport: TransportKind::Bluetooth,
                     stream,
+                    cipher,
                 },
                 tried,
             ));
@@ -205,12 +221,13 @@ pub fn try_connect_failover(
 
     // Priority 3: USB Cable Backup (ADB, 2.5s budget)
     match connector.try_usb(cfg, paired) {
-        Ok(stream) => {
+        Ok((stream, cipher)) => {
             tried.usb = "connected".into();
             return Ok((
                 ConnectedStream {
                     transport: TransportKind::Usb,
                     stream,
+                    cipher,
                 },
                 tried,
             ));
@@ -246,7 +263,7 @@ impl TransportConnector for SystemConnector {
         &self,
         cfg: &PairingConfig,
         paired: &PairedDevice,
-    ) -> Result<Box<dyn BridgeStream>, String> {
+    ) -> Result<(Box<dyn BridgeStream>, SessionCipher), String> {
         let ip = paired
             .last_ip
             .as_deref()
@@ -259,15 +276,15 @@ impl TransportConnector for SystemConnector {
             .map_err(|_| "Wi-Fi / hotspot unreachable".to_string())?;
         let _ = stream.set_read_timeout(Some(ACTIVE_READ_TIMEOUT));
         let _ = stream.set_write_timeout(Some(ACTIVE_WRITE_TIMEOUT));
-        authenticate_outbound(&mut stream, &cfg.token, &self.pc_name)?;
-        Ok(Box::new(stream))
+        let cipher = handshake_outbound_v2(&mut stream, &cfg.token, &cfg.device_id, &self.pc_name)?;
+        Ok((Box::new(stream), cipher))
     }
 
     fn try_bluetooth(
         &self,
         cfg: &PairingConfig,
         paired: &PairedDevice,
-    ) -> Result<Box<dyn BridgeStream>, String> {
+    ) -> Result<(Box<dyn BridgeStream>, SessionCipher), String> {
         #[cfg(windows)]
         {
             let resolved_mac = paired
@@ -286,8 +303,9 @@ impl TransportConnector for SystemConnector {
                 self.bt_budget,
             )?;
             stream.set_timeouts(Some(ACTIVE_READ_TIMEOUT), Some(ACTIVE_WRITE_TIMEOUT));
-            authenticate_outbound(&mut stream, &cfg.token, &self.pc_name)?;
-            Ok(Box::new(stream))
+            let cipher =
+                handshake_outbound_v2(&mut stream, &cfg.token, &cfg.device_id, &self.pc_name)?;
+            Ok((Box::new(stream), cipher))
         }
         #[cfg(not(windows))]
         {
@@ -300,7 +318,7 @@ impl TransportConnector for SystemConnector {
         &self,
         cfg: &PairingConfig,
         paired: &PairedDevice,
-    ) -> Result<Box<dyn BridgeStream>, String> {
+    ) -> Result<(Box<dyn BridgeStream>, SessionCipher), String> {
         #[cfg(windows)]
         {
             let (addr, serial) = crate::platform::windows::adb::probe_and_forward(
@@ -321,8 +339,9 @@ impl TransportConnector for SystemConnector {
                 serial,
                 adb_port: cfg.adb_port,
             };
-            authenticate_outbound(&mut stream, &cfg.token, &self.pc_name)?;
-            Ok(Box::new(stream))
+            let cipher =
+                handshake_outbound_v2(&mut stream, &cfg.token, &cfg.device_id, &self.pc_name)?;
+            Ok((Box::new(stream), cipher))
         }
         #[cfg(not(windows))]
         {
@@ -332,13 +351,21 @@ impl TransportConnector for SystemConnector {
     }
 }
 
-/// Builds a discovery reply payload for UDP LAN/hotspot beacons. Never includes the secret token.
-pub fn discovery_reply_json(pc_name: &str, device_id: &str, port: u16) -> Vec<u8> {
+/// Builds a v2 discovery reply payload for UDP LAN/hotspot beacons. Never includes the secret token.
+pub fn discovery_reply_json(
+    pc_name: &str,
+    device_id: &str,
+    port: u16,
+    bt_mac: Option<&str>,
+    pairing_active: bool,
+) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
-        "v": 1,
+        "v": PROTOCOL_VERSION,
         "pc_name": pc_name,
         "device_id": device_id,
         "port": port,
+        "bt_mac": bt_mac,
+        "pairing_active": pairing_active,
     }))
     .unwrap_or_default()
 }

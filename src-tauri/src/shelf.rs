@@ -40,6 +40,8 @@ struct Item {
     image: bool,
     #[serde(default, skip_deserializing)]
     missing: bool,
+    #[serde(default, skip_deserializing)]
+    mtime: u64,
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     thumb: Option<String>,
 }
@@ -47,10 +49,21 @@ pub struct Shelf {
     path: PathBuf,
     rows: Mutex<Vec<Item>>,
 }
-fn local_size(p: &Path) -> Option<u64> {
+fn local_stat(p: &Path) -> Option<(u64, u64)> {
     crate::conversion::pickers::local_path(p).ok()?;
     let metadata = p.symlink_metadata().ok()?;
-    (metadata.is_file() && !crate::platform::storage::linked(&metadata)).then_some(metadata.len())
+    if !metadata.is_file() || crate::platform::storage::linked(&metadata) {
+        return None;
+    }
+    let mtime = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64);
+    Some((metadata.len(), mtime))
+}
+fn local_size(p: &Path) -> Option<u64> {
+    local_stat(p).map(|(len, _)| len)
 }
 fn valid(p: &Path) -> bool {
     local_size(p).is_some()
@@ -83,10 +96,18 @@ fn trim(rows: &mut Vec<Item>, limit: usize) {
 impl Shelf {
     pub fn load(dir: &Path) -> Self {
         let path = dir.join("shelf.json");
-        let rows = fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let rows = match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    // Preserve malformed shelf.json before any future save overwrites it.
+                    let corrupt = dir.join("shelf.json.corrupt");
+                    let _ = fs::rename(&path, &corrupt).or_else(|_| fs::copy(&path, &corrupt).map(|_| ()));
+                    Vec::new()
+                }
+            },
+            Err(_) => Vec::new(),
+        };
         Self {
             path,
             rows: Mutex::new(rows),
@@ -102,7 +123,22 @@ impl Shelf {
         update(&mut next)?;
         trim(&mut next, limit);
         save(&self.path, &next)?;
+        let removed_paths: Vec<PathBuf> = lock
+            .iter()
+            .filter(|old| !next.iter().any(|n| n.path == old.path))
+            .map(|old| old.path.clone())
+            .collect();
         *lock = next;
+        drop(lock);
+        if !removed_paths.is_empty() {
+            if let Some(dir) = self.path.parent() {
+                let gallery_dir = dir.join("phone_gallery");
+                crate::phone_bridge::gallery_store::cleanup_removed_shelf_files(
+                    &gallery_dir,
+                    &removed_paths,
+                );
+            }
+        }
         Ok(())
     }
     fn insert(&self, files: &[PathBuf], origin: &str, limit: usize) -> Result<String, String> {
@@ -141,6 +177,7 @@ impl Shelf {
                         image: image::ImageFormat::from_path(path)
                             .is_ok_and(|f| f.reading_enabled()),
                         missing: false,
+                        mtime: local_stat(path).map_or(0, |(_, m)| m),
                         thumb: None,
                     },
                 );
@@ -311,10 +348,15 @@ pub async fn shelf_action(
             "list" => {
                 let mut items = shelf.rows.lock().map_err(error)?.clone();
                 for row in &mut items {
-                    let size = local_size(&row.path);
-                    row.missing = size.is_none();
-                    if let Some(bytes) = size {
-                        row.bytes = bytes;
+                    match local_stat(&row.path) {
+                        Some((bytes, mtime)) => {
+                            row.missing = false;
+                            row.bytes = bytes;
+                            row.mtime = mtime;
+                        }
+                        None => {
+                            row.missing = true;
+                        }
                     }
                 }
                 return serde_json::to_value(items).map_err(error);
@@ -432,4 +474,16 @@ fn disabled_feed_and_missing_files() {
         .unwrap();
     fs::remove_file(&file).unwrap();
     assert!(shelf.paths(&[id]).is_err());
+}
+
+#[test]
+fn corrupt_shelf_json_is_preserved_before_overwrite() {
+    let d = tempfile::tempdir().unwrap();
+    let shelf_path = d.path().join("shelf.json");
+    fs::write(&shelf_path, "{ not valid json !!!").unwrap();
+    let shelf = Shelf::load(d.path());
+    assert!(shelf.rows.lock().unwrap().is_empty());
+    let corrupt_path = d.path().join("shelf.json.corrupt");
+    assert!(corrupt_path.exists());
+    assert_eq!(fs::read_to_string(&corrupt_path).unwrap(), "{ not valid json !!!");
 }

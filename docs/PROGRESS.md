@@ -671,3 +671,34 @@ Nothing committed or pushed. Branch `dev/notch-tray-fixes` has all changes in th
 - **Verification:** `npm run typecheck` PASS; `npm run build` PASS (0 external CDN hits in `dist/` HTML, strict CSP intact); `step9-wheel-math.mjs` 5/5 PASS; `step13-media-ring.mjs` PASS; all 17 Chromium Playwright suites PASS (17/17, including `step16-phone-focus.py` 3/3 and `step15-focus-motion.py` 3/3); `cargo test --locked --lib` 166/166 PASS; `cargo clippy --locked --all-targets -- -D warnings` 0 warnings; `cargo build --locked --bin startup` PASS (`24,181,248` bytes); protected asset diff empty; attribution scan 0 hits.
 - **Deliberate defaults:** `phone_auto_clipboard = false` (separate Phone Clipboard Vault by default); `pc_notifications_enabled = true`.
 - **Remaining live Windows 11 checks:** Live `Ctrl+Shift+V` restore-safe paste of text & Android screenshots into Notepad/Word/Discord while verifying normal `Ctrl+V` remains untouched; live `Ctrl+Alt+V` hotkey opening the Phone Clipboard Vault; live Windows 11 `ShellExperienceHost.exe` toast capture via `IUIAutomation` for desktop apps (Teams/Slack/Mail) with zero duplicate firing alongside Phone Bridge.
+
+
+---
+
+## 2026-12-21 — Step 17A (Wave 2: Authenticated AES-256-GCM LAN Transport, DPAPI Token Storage, Zero-IP Wi-Fi + Bluetooth OTP, `phone_bridge` Modular Split & P2/P3 Cleanups)
+
+- **What changed:**
+  - **Native Windows CNG + DPAPI primitives (`src-tauri/src/platform/windows/crypto.rs`):** Added zero-dependency Win32 CNG wrappers for `HMAC-SHA256`, RFC 5869 `HKDF-SHA256`, `AES-256-GCM` (`BCryptEncrypt`/`BCryptDecrypt` with 12-byte nonce + 16-byte auth tag), and current-user scoped Windows DPAPI (`CryptProtectData`/`CryptUnprotectData` with `CRYPTPROTECT_LOCAL_MACHINE` OFF). Verified against RFC 4231, RFC 5869, NIST SP 800-38D, tamper-rejection, and DPAPI round-trip tests.
+  - **Protocol v2 Authenticated Encrypted Session (`phone_bridge/session_crypto.rs`, `protocol.rs`, `transport.rs`):** Eliminated plaintext pairing tokens on the wire (zero fallback to v1). Peers exchange cleartext `hello { v: 2, device_id, device_name, nonce_b64 }`, derive `auth_key`, `c2s_key`, and `s2c_key` via `HKDF-SHA256(ikm = shared_token, salt = phone_nonce || pc_nonce, info = "startup-bridge-v2")`, verify mutual `auth_proof` HMACs in constant time, and encrypt every subsequent JSON (`0x01`) and binary (`0x02`) frame with AES-256-GCM (`direction_byte || 0x000000 || u64_be_counter`, 5-byte AAD `[enc_len_be, direction_byte]`). Locked byte-level golden test vectors into both Rust unit tests and `docs/PHONE_BRIDGE_PROTOCOL.md` for Step 17B Kotlin parity.
+  - **DPAPI token storage at rest (`phone_bridge/pairing.rs`):** Sealed `phone_bridge.json` pairing tokens under `token_dpapi` via current-user DPAPI, with seamless transparent migration from legacy plaintext `token` configs on load.
+  - **Zero-IP 6-Digit OTP Pairing (Wi-Fi Auto-Discover + Bluetooth RFCOMM OTP):** Upgraded UDP discovery replies (`STARTUP_DISCOVER_V1`) to v2 (`{ v: 2, pc_name, device_id, port, bt_mac, pairing_active }`), accepted `pair_otp_request` on both TCP LAN and local Windows Bluetooth `RfcommListener`, and protected the OTP token grant with a one-time AES-256-GCM key derived from `HKDF-SHA256(ikm = clean_otp_digits, salt = phone_nonce || pc_nonce, info = "startup-otp-v2")`, immediately promoting the socket to v2 encrypted session mode.
+  - **Modular `phone_bridge/` split (P2-21):** Refactored the ~2,900-line `phone_bridge/mod.rs` into single-responsibility modules: `mod.rs` (facade + Tauri commands), `session.rs` (worker loop, encrypted I/O, liveness, failover), `session_crypto.rs` (v2 handshake + AES-256-GCM framing), `gallery_store.rs` (pending fetch map, no-clobber write, 256 MiB managed `phone_gallery/` cap + orphaned copy cleanup on Shelf eviction/removal), and `clipboard_vault.rs` (bounded 20-item / 32 MiB text + screenshot vault & `op_id` ACK correlation).
+  - **Remaining P2/P3 cleanups:**
+    - `notification_sync { active_ids }` (P2-07): prunes cached phone notifications dismissed while offline on reconnect.
+    - `engine_child.rs` (P2-09): configured `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` on conversion Job Objects so `ffmpeg.exe` / LibreOffice cannot orphan on crash.
+    - `adb.rs` (P2-10): validated every resolved `adb.exe` path through `conversion::pickers::local_path` + non-reparse regular file checks before spawning.
+    - `compression/text.rs` (P2-11): capped stream reads at `initial_size + 1` bytes and aborted cleanly if a file grows mid-compression.
+    - `shelf.rs` & `public/tools/shelf.js` (P2-12, P3-03): preserved malformed `shelf.json` as `shelf.json.corrupt` before overwriting, included file `mtime` in Shelf thumbnail cache keys so same-size edits refresh immediately, and cleaned up orphaned `phone_gallery/` copies on Shelf eviction/removal without ever touching user-owned originals outside `phone_gallery/`.
+- **Exact files touched:**
+  - Added: `src-tauri/src/phone_bridge/session.rs`, `src-tauri/src/phone_bridge/session_crypto.rs`, `src-tauri/src/phone_bridge/gallery_store.rs`, `src-tauri/src/phone_bridge/clipboard_vault.rs`.
+  - Modified: `src-tauri/src/platform/windows/crypto.rs`, `src-tauri/src/platform/windows/engine_child.rs`, `src-tauri/src/platform/windows/adb.rs`, `src-tauri/src/phone_bridge/mod.rs`, `src-tauri/src/phone_bridge/pairing.rs`, `src-tauri/src/phone_bridge/protocol.rs`, `src-tauri/src/phone_bridge/transport.rs`, `src-tauri/src/compression/text.rs`, `src-tauri/src/shelf.rs`, `public/tools/shelf.js`, `docs/PHONE_BRIDGE_PROTOCOL.md`, `docs/FOLDER_STRUCTURE.md`, `docs/PROGRESS.md`.
+- **Verification counts:**
+  - `npm run typecheck`: PASS
+  - `npm run build` + CSP & `dist/` local asset check: PASS (`0` external URLs, strict CSP preserved)
+  - Node geometry tests: `step9-wheel-math.mjs` 5/5 PASS, `step13-media-ring.mjs` PASS
+  - Chromium Playwright suites: 17/17 PASS (`step15-focus-motion.py` passed 3/3 on standalone re-run after a transient pointer-event timing flake during the batch run)
+  - `cargo test --locked --features tauri/custom-protocol --lib`: 176/176 PASS (0 failed)
+  - `cargo clippy --locked --features tauri/custom-protocol --all-targets -- -D warnings`: PASS (0 warnings)
+  - Protected assets (`public/cat_sleeping.json`, `public/vendor/lottie.min.js`) diff: empty; attribution scan: 0 hits.
+- **Deliberate defaults:** Protocol v2 is mandatory with zero plaintext v1 fallback; DPAPI uses current-user scope (`CRYPTPROTECT_LOCAL_MACHINE` OFF); managed `phone_gallery/` disk budget defaults to 256 MiB.
+- **Remaining live Windows 11 checks:** End-to-end encrypted v2 pairing & session interoperability with the Android Companion once Step 17B (Kotlin v2 client) lands, including Bluetooth-only 6-digit OTP pairing with Wi-Fi disabled, UDP v2 zero-IP auto-discovery, and live `notification_sync` pruning after offline dismissal.

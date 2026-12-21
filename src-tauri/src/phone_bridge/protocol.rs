@@ -1,10 +1,10 @@
-//! Length-prefixed JSON & binary wire framing for Start Up Phone Bridge (v1).
+//! Length-prefixed JSON & binary wire framing for Start Up Phone Bridge (v2).
 //! Shared identically across Wi-Fi/Hotspot TCP, Bluetooth RFCOMM, and USB ADB.
 
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const PROTOCOL_VERSION: u8 = 1;
+pub const PROTOCOL_VERSION: u8 = 2;
 pub const FRAME_KIND_JSON: u8 = 0x01;
 pub const FRAME_KIND_BINARY: u8 = 0x02;
 pub const MAX_JSON_FRAME_BYTES: usize = 512 * 1024;
@@ -169,32 +169,43 @@ pub struct GalleryThumb {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BridgeMessage {
-    Auth {
-        token: String,
+    /// v2 cleartext handshake hello (first frame exchanged in both directions).
+    Hello {
+        v: u8,
+        device_id: String,
         device_name: String,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         bt_mac: Option<String>,
-        protocol_version: u8,
+        nonce_b64: String,
     },
-    AuthOk {
-        pc_name: String,
-        protocol_version: u8,
+    /// v2 mutual HMAC-SHA256 authentication proof.
+    AuthProof {
+        mac_b64: String,
     },
     AuthError {
         reason: String,
     },
+    /// v2 6-digit OTP pairing request (accepted on both TCP LAN and Bluetooth RFCOMM).
     PairOtpRequest {
         otp: String,
         phone_name: String,
         #[serde(default)]
+        device_id: Option<String>,
+        #[serde(default)]
         bt_mac: Option<String>,
+        phone_nonce_b64: String,
     },
+    /// v2 6-digit OTP pairing response — never transmits the pairing token in cleartext.
     PairOtpResponse {
         ok: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        token: Option<String>,
+        pc_nonce_b64: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        encrypted_token_b64: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pc_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bt_mac: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -254,6 +265,10 @@ pub enum BridgeMessage {
     NotificationDismiss {
         id: String,
     },
+    /// Sent by phone on reconnect so PC prunes any cached notifications dismissed while offline.
+    NotificationSync {
+        active_ids: Vec<String>,
+    },
     GalleryListRequest {
         #[serde(default)]
         offset: u32,
@@ -288,7 +303,7 @@ pub enum WireFrame {
     },
 }
 
-/// Constant-time byte comparison to prevent timing leaks when verifying pairing tokens.
+/// Constant-time byte comparison to prevent timing leaks when verifying secrets/MACs.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -300,7 +315,7 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-pub fn write_json_frame<W: Write>(writer: &mut W, msg: &BridgeMessage) -> io::Result<()> {
+pub fn encode_json_body(msg: &BridgeMessage) -> io::Result<Vec<u8>> {
     let body = serde_json::to_vec(msg)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
     if body.len() > MAX_JSON_FRAME_BYTES {
@@ -309,19 +324,14 @@ pub fn write_json_frame<W: Write>(writer: &mut W, msg: &BridgeMessage) -> io::Re
             "JSON frame exceeds maximum size",
         ));
     }
-    let total_len = (1 + body.len()) as u32;
-    writer.write_all(&total_len.to_be_bytes())?;
-    writer.write_all(&[FRAME_KIND_JSON])?;
-    writer.write_all(&body)?;
-    writer.flush()
+    let mut out = Vec::with_capacity(1 + body.len());
+    out.push(FRAME_KIND_JSON);
+    out.extend_from_slice(&body);
+    Ok(out)
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn write_binary_frame<W: Write>(
-    writer: &mut W,
-    header: &serde_json::Value,
-    payload: &[u8],
-) -> io::Result<()> {
+pub fn encode_binary_body(header: &serde_json::Value, payload: &[u8]) -> io::Result<Vec<u8>> {
     let hdr_bytes = serde_json::to_vec(header)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
     let total = 1usize
@@ -334,15 +344,25 @@ pub fn write_binary_frame<W: Write>(
             "Binary frame exceeds 16 MiB cap",
         ));
     }
-    writer.write_all(&(total as u32).to_be_bytes())?;
-    writer.write_all(&[FRAME_KIND_BINARY])?;
-    writer.write_all(&(hdr_bytes.len() as u32).to_be_bytes())?;
-    writer.write_all(&hdr_bytes)?;
-    writer.write_all(payload)?;
+    let mut out = Vec::with_capacity(total);
+    out.push(FRAME_KIND_BINARY);
+    out.extend_from_slice(&(hdr_bytes.len() as u32).to_be_bytes());
+    out.extend_from_slice(&hdr_bytes);
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+/// Writes a cleartext length-prefixed JSON frame (used ONLY for the v2 pre-encryption handshake).
+pub fn write_cleartext_json_frame<W: Write>(writer: &mut W, msg: &BridgeMessage) -> io::Result<()> {
+    let inner = encode_json_body(msg)?;
+    let total_len = inner.len() as u32;
+    writer.write_all(&total_len.to_be_bytes())?;
+    writer.write_all(&inner)?;
     writer.flush()
 }
 
-fn decode_frame_body(kind: u8, body: &[u8]) -> io::Result<WireFrame> {
+/// Decodes an inner frame body (`[kind (1B)][payload]`) into a `WireFrame`.
+pub fn decode_frame_body(kind: u8, body: &[u8]) -> io::Result<WireFrame> {
     match kind {
         FRAME_KIND_JSON => {
             if body.len() > MAX_JSON_FRAME_BYTES {
@@ -381,10 +401,26 @@ fn decode_frame_body(kind: u8, body: &[u8]) -> io::Result<WireFrame> {
     }
 }
 
-/// Result of one incremental step on `FrameReader`.
+/// Reads a single cleartext frame (used ONLY for the v2 pre-encryption handshake).
+pub fn read_cleartext_frame<R: Read>(reader: &mut R) -> io::Result<WireFrame> {
+    let mut len_buf = [0u8; 4];
+    reader.read_exact(&mut len_buf)?;
+    let total_len = u32::from_be_bytes(len_buf) as usize;
+    if !(2..=MAX_JSON_FRAME_BYTES + 1).contains(&total_len) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Handshake frame length out of bounds",
+        ));
+    }
+    let mut body = vec![0u8; total_len];
+    reader.read_exact(&mut body)?;
+    decode_frame_body(body[0], &body[1..])
+}
+
+/// Result of one incremental step on `EncryptedFrameReader`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum FramePoll {
-    /// A full wire frame was assembled and decoded.
+    /// A full encrypted wire frame was authenticated, decrypted, and decoded.
     Frame(WireFrame),
     /// Partial bytes were received (caller should refresh liveness and may flush pings/outbound).
     Progress,
@@ -392,279 +428,14 @@ pub enum FramePoll {
     WouldBlock,
 }
 
-/// Stateful incremental frame reader that preserves partial frame bytes across socket
-/// read timeouts (`WouldBlock` / `TimedOut`) so slow transfers never lose framing sync.
-#[derive(Debug, Default)]
-pub struct FrameReader {
-    len_buf: [u8; 4],
-    len_pos: usize,
-    total_len: Option<usize>,
-    body_buf: Vec<u8>,
-    body_pos: usize,
-}
-
-impl FrameReader {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn poll<R: Read>(&mut self, reader: &mut R) -> io::Result<FramePoll> {
-        const CHUNK_CAP: usize = 64 * 1024;
-
-        // Stage 1: accumulate 4-byte big-endian total_len header.
-        if self.total_len.is_none() {
-            match reader.read(&mut self.len_buf[self.len_pos..]) {
-                Ok(0) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "Peer closed connection",
-                    ));
-                }
-                Ok(n) => {
-                    self.len_pos += n;
-                    if self.len_pos < 4 {
-                        return Ok(FramePoll::Progress);
-                    }
-                    let total_len = u32::from_be_bytes(self.len_buf) as usize;
-                    if !(2..=MAX_BINARY_FRAME_BYTES).contains(&total_len) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "Frame length out of bounds",
-                        ));
-                    }
-                    self.total_len = Some(total_len);
-                    self.body_buf = vec![0u8; total_len];
-                    self.body_pos = 0;
-                    // Fall through to read first chunk of body if already buffered in OS socket.
-                }
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                    return Ok(FramePoll::WouldBlock);
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
-                    return Ok(FramePoll::WouldBlock);
-                }
-                Err(e) => return Err(e),
-            }
-        }
-
-        // Stage 2: accumulate `[kind (1 byte)][payload (total_len - 1 bytes)]`.
-        let total_len = self.total_len.expect("total_len set");
-        let remaining = total_len - self.body_pos;
-        let to_read = remaining.min(CHUNK_CAP);
-        match reader.read(&mut self.body_buf[self.body_pos..self.body_pos + to_read]) {
-            Ok(0) => Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "Peer closed connection mid-frame",
-            )),
-            Ok(n) => {
-                self.body_pos += n;
-                if self.body_pos == total_len {
-                    let kind = self.body_buf[0];
-                    let frame = decode_frame_body(kind, &self.body_buf[1..total_len])?;
-                    self.len_pos = 0;
-                    self.total_len = None;
-                    self.body_buf.clear();
-                    self.body_pos = 0;
-                    Ok(FramePoll::Frame(frame))
-                } else {
-                    Ok(FramePoll::Progress)
-                }
-            }
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                Ok(FramePoll::WouldBlock)
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(FramePoll::WouldBlock),
-            Err(e) => Err(e),
-        }
-    }
-}
-
-pub fn read_frame<R: Read>(reader: &mut R) -> io::Result<WireFrame> {
-    let mut len_buf = [0u8; 4];
-    reader.read_exact(&mut len_buf)?;
-    let total_len = u32::from_be_bytes(len_buf) as usize;
-    if !(2..=MAX_BINARY_FRAME_BYTES).contains(&total_len) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Frame length out of bounds",
-        ));
-    }
-
-    let mut body = vec![0u8; total_len];
-    reader.read_exact(&mut body)?;
-    decode_frame_body(body[0], &body[1..])
-}
-
 /// Payload returned to the phone when a 6-digit OTP pairing handshake succeeds.
 #[derive(Debug, Clone)]
 pub struct OtpGrant {
     pub token: String,
     pub pc_name: String,
+    pub device_id: String,
     pub bt_mac: Option<String>,
     pub bt_uuid: String,
     pub port: u16,
     pub adb_port: u16,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IncomingHandshake {
-    Authenticated {
-        phone_name: String,
-        bt_mac: Option<String>,
-    },
-    OtpPaired {
-        phone_name: String,
-        bt_mac: Option<String>,
-    },
-}
-
-/// Performs server-side handshake on an incoming stream: accepts either an authenticated
-/// `Auth` frame (with 256-bit shared token) or an unauthenticated `PairOtpRequest` frame
-/// (when a 6-digit OTP challenge is active on the PC).
-pub fn handshake_incoming<S: Read + Write, F>(
-    stream: &mut S,
-    expected_token: &str,
-    pc_name: &str,
-    mut try_otp: F,
-) -> Result<IncomingHandshake, String>
-where
-    F: FnMut(&str) -> Option<OtpGrant>,
-{
-    let frame = read_frame(stream).map_err(|e| format!("Auth read failed: {e}"))?;
-    match frame {
-        WireFrame::Json(BridgeMessage::Auth {
-            token,
-            device_name,
-            bt_mac,
-            protocol_version,
-        }) => {
-            if protocol_version != PROTOCOL_VERSION {
-                let _ = write_json_frame(
-                    stream,
-                    &BridgeMessage::AuthError {
-                        reason: "Protocol version mismatch".into(),
-                    },
-                );
-                return Err("Protocol version mismatch".into());
-            }
-            if !constant_time_eq(token.as_bytes(), expected_token.as_bytes()) {
-                let _ = write_json_frame(
-                    stream,
-                    &BridgeMessage::AuthError {
-                        reason: "Invalid pairing token".into(),
-                    },
-                );
-                return Err("Invalid pairing token".into());
-            }
-            write_json_frame(
-                stream,
-                &BridgeMessage::AuthOk {
-                    pc_name: pc_name.to_string(),
-                    protocol_version: PROTOCOL_VERSION,
-                },
-            )
-            .map_err(|e| format!("AuthOk write failed: {e}"))?;
-            let clean_name = if device_name.trim().is_empty() {
-                "Phone".to_string()
-            } else {
-                device_name.chars().take(64).collect()
-            };
-            Ok(IncomingHandshake::Authenticated {
-                phone_name: clean_name,
-                bt_mac,
-            })
-        }
-        WireFrame::Json(BridgeMessage::PairOtpRequest {
-            otp,
-            phone_name,
-            bt_mac,
-        }) => {
-            if let Some(grant) = try_otp(&otp) {
-                write_json_frame(
-                    stream,
-                    &BridgeMessage::PairOtpResponse {
-                        ok: true,
-                        token: Some(grant.token),
-                        pc_name: Some(grant.pc_name),
-                        bt_mac: grant.bt_mac,
-                        bt_uuid: Some(grant.bt_uuid),
-                        port: Some(grant.port),
-                        adb_port: Some(grant.adb_port),
-                        reason: None,
-                    },
-                )
-                .map_err(|e| format!("PairOtpResponse write failed: {e}"))?;
-                let clean_name = if phone_name.trim().is_empty() {
-                    "Phone".to_string()
-                } else {
-                    phone_name.chars().take(64).collect()
-                };
-                Ok(IncomingHandshake::OtpPaired {
-                    phone_name: clean_name,
-                    bt_mac,
-                })
-            } else {
-                let _ = write_json_frame(
-                    stream,
-                    &BridgeMessage::PairOtpResponse {
-                        ok: false,
-                        token: None,
-                        pc_name: None,
-                        bt_mac: None,
-                        bt_uuid: None,
-                        port: None,
-                        adb_port: None,
-                        reason: Some("Invalid or expired 6-digit code".into()),
-                    },
-                );
-                Err("Invalid or expired 6-digit OTP".into())
-            }
-        }
-        _ => {
-            let _ = write_json_frame(
-                stream,
-                &BridgeMessage::AuthError {
-                    reason: "Authentication required".into(),
-                },
-            );
-            Err("First frame must be Auth or PairOtpRequest".into())
-        }
-    }
-}
-
-/// Performs server-side authentication on an incoming stream before accepting any commands.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn authenticate_incoming<S: Read + Write>(
-    stream: &mut S,
-    expected_token: &str,
-    pc_name: &str,
-) -> Result<(String, Option<String>), String> {
-    match handshake_incoming(stream, expected_token, pc_name, |_| None)? {
-        IncomingHandshake::Authenticated { phone_name, bt_mac }
-        | IncomingHandshake::OtpPaired { phone_name, bt_mac } => Ok((phone_name, bt_mac)),
-    }
-}
-
-/// Performs client-side authentication on an outbound stream (e.g., PC -> Phone over BT/USB/LAN).
-pub fn authenticate_outbound<S: Read + Write>(
-    stream: &mut S,
-    token: &str,
-    pc_name: &str,
-) -> Result<(), String> {
-    write_json_frame(
-        stream,
-        &BridgeMessage::Auth {
-            token: token.to_string(),
-            device_name: pc_name.to_string(),
-            bt_mac: None,
-            protocol_version: PROTOCOL_VERSION,
-        },
-    )
-    .map_err(|e| format!("Auth write failed: {e}"))?;
-
-    match read_frame(stream).map_err(|e| format!("Auth reply failed: {e}"))? {
-        WireFrame::Json(BridgeMessage::AuthOk { .. }) => Ok(()),
-        WireFrame::Json(BridgeMessage::AuthError { reason }) => Err(reason),
-        _ => Err("Unexpected auth response".into()),
-    }
 }

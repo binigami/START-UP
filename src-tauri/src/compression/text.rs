@@ -66,7 +66,7 @@ fn pack<W: Write + Seek>(
     if size == 0 {
         return Err("The file is empty.".into());
     }
-    let mut src = BufReader::new(File::open(input).map_err(io)?);
+    let mut src = BufReader::new(File::open(input).map_err(io)?).take(size.saturating_add(1));
     let mut z = ZipWriter::new(sink);
     z.start_file(
         label(input)?,
@@ -84,8 +84,11 @@ fn pack<W: Write + Seek>(
         if n == 0 {
             break;
         }
+        seen = seen.saturating_add(n as u64);
+        if seen > size {
+            return Err("The source grew during compression.".into());
+        }
         z.write_all(&buf[..n]).map_err(io)?;
-        seen += n as u64;
         progress((seen.saturating_mul(100) / size).min(100) as u8);
     }
     if seen != size {
@@ -225,5 +228,17 @@ mod tests {
         assert!(encode(&p, &o, 1000, true, &c, &mut |_, _| c
             .store(true, Ordering::Relaxed))
         .is_err());
+    }
+
+    #[test]
+    fn growing_file_aborts_cleanly_at_initial_size_cap() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("growing.log");
+        // File on disk is 100 KiB, but initial_size passed to pack/estimate is 10 KiB
+        // (simulating a log file that grew mid-compression).
+        fs::write(&p, vec![b'x'; 100 * 1024]).unwrap();
+        let c = AtomicBool::new(false);
+        let err = estimate(&p, 10 * 1024, &c).unwrap_err();
+        assert!(err.contains("grew"));
     }
 }

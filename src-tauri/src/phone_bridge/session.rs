@@ -1,0 +1,915 @@
+//! Phone Bridge worker loop, active encrypted transport I/O, liveness, failover,
+//! and side-effect dispatching.
+
+use super::{
+    emit_state,
+    gallery_store::{
+        enforce_disk_budget, validate_image_magic, write_gallery_noclobber, MAX_GALLERY_DISK_BYTES,
+    },
+    host_bt_mac,
+    pairing::{OtpAttemptOutcome, PairedDevice, OTP_LOCKOUT_COOLDOWN_SECS, STARTUP_SPP_UUID},
+    probe_transport_readiness,
+    protocol::{
+        BridgeMessage, FramePoll, OtpGrant, PhoneClipboardItem, PhoneNotification, TransportKind,
+        WireFrame, DEFAULT_GALLERY_LIMIT,
+    },
+    session_crypto::{
+        handshake_incoming_v2, EncryptedFrameReader, IncomingHandshakeV2, SessionCipher,
+    },
+    transport::{
+        backoff_duration, discovery_reply_json, try_connect_failover, BridgeStream,
+        ConnectionState, SystemConnector, ACTIVE_READ_TIMEOUT, ACTIVE_WRITE_TIMEOUT,
+        DISCONNECTED_MESSAGE, DISCOVERY_PROBE, LIVENESS_TIMEOUT, PING_INTERVAL,
+    },
+    unix_now, InnerState,
+};
+use std::{
+    fs,
+    net::{TcpListener, UdpSocket},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Condvar, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum IncomingEffect {
+    None,
+    Updated,
+    Clipboard {
+        item: PhoneClipboardItem,
+        auto_copy: bool,
+        phone_name: String,
+        op_id: Option<String>,
+    },
+    ClipboardImage {
+        id: String,
+        summary: String,
+        source: String,
+        width: u32,
+        height: u32,
+        thumb_data_url: String,
+        bytes: Vec<u8>,
+        timestamp: u64,
+        auto_copy: bool,
+        phone_name: String,
+        op_id: Option<String>,
+    },
+    ClipboardRejected {
+        timestamp: u64,
+        op_id: Option<String>,
+    },
+    Notification(PhoneNotification),
+    SaveGalleryFile {
+        photo_id: String,
+        raw_name: String,
+        ext: &'static str,
+        bytes: Vec<u8>,
+    },
+    GallerySaveRejected {
+        photo_id: String,
+        reason: String,
+    },
+    Unpaired,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SessionExit {
+    Shutdown,
+    Unpaired,
+    LinkLost,
+}
+
+fn validate_otp_from_state(inner: &Arc<Mutex<InnerState>>, candidate: &str) -> Option<OtpGrant> {
+    let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+    let now = unix_now();
+    if now < guard.otp_cooldown_until {
+        return None;
+    }
+    let outcome = guard.active_otp.as_mut()?.verify_attempt(candidate, now);
+    match outcome {
+        OtpAttemptOutcome::Accepted => {
+            guard.active_otp = None;
+            guard.otp_cooldown_until = 0;
+            Some(OtpGrant {
+                token: guard.config.token.clone(),
+                pc_name: guard.pc_name.clone(),
+                device_id: guard.config.device_id.clone(),
+                bt_mac: host_bt_mac(),
+                bt_uuid: STARTUP_SPP_UUID.to_string(),
+                port: guard.config.port,
+                adb_port: guard.config.adb_port,
+            })
+        }
+        OtpAttemptOutcome::LockedOut => {
+            guard.active_otp = None;
+            guard.otp_cooldown_until = now.saturating_add(OTP_LOCKOUT_COOLDOWN_SECS);
+            None
+        }
+        OtpAttemptOutcome::Expired => {
+            guard.active_otp = None;
+            None
+        }
+        OtpAttemptOutcome::Invalid { .. } => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accept_incoming_session(
+    app: &AppHandle,
+    inner: &Arc<Mutex<InnerState>>,
+    shutdown: &Arc<AtomicBool>,
+    gen_id: u64,
+    transport: TransportKind,
+    peer_ip: Option<String>,
+    peer_bt_mac: Option<String>,
+    expected_token: &str,
+    pc_device_id: &str,
+    pc_name: &str,
+    mut stream: Box<dyn BridgeStream>,
+) -> Option<SessionExit> {
+    stream.set_io_timeouts(Duration::from_secs(4), Duration::from_secs(4));
+    let handshake = handshake_incoming_v2(
+        &mut stream,
+        expected_token,
+        pc_device_id,
+        pc_name,
+        |otp| validate_otp_from_state(inner, otp),
+    );
+    let Ok(result) = handshake else {
+        return None;
+    };
+    let (phone_name, reported_mac, cipher) = match result {
+        IncomingHandshakeV2::Authenticated {
+            phone_name,
+            bt_mac,
+            cipher,
+        }
+        | IncomingHandshakeV2::OtpPaired {
+            phone_name,
+            bt_mac,
+            cipher,
+        } => (phone_name, bt_mac, cipher),
+    };
+    let merged_bt_mac = reported_mac.or(peer_bt_mac);
+    let session_gen = {
+        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.worker_generation != gen_id || shutdown.load(Ordering::Acquire) {
+            return None;
+        }
+        let prev_mac = guard
+            .config
+            .paired
+            .as_ref()
+            .and_then(|p| p.phone_bt_mac.clone());
+        let prev_ip = guard.config.paired.as_ref().and_then(|p| p.last_ip.clone());
+        let prev_serial = guard
+            .config
+            .paired
+            .as_ref()
+            .and_then(|p| p.usb_serial.clone());
+        let paired = PairedDevice {
+            phone_name: phone_name.clone(),
+            phone_bt_mac: merged_bt_mac.or(prev_mac),
+            last_ip: peer_ip.or(prev_ip),
+            usb_serial: prev_serial,
+            paired_at: unix_now(),
+        };
+        guard.config.paired = Some(paired);
+        guard.pairing_leases.clear();
+        guard.active_otp = None;
+        let _ = guard.config.save_to(&guard.config_path);
+        guard.session_generation = guard.session_generation.wrapping_add(1);
+        let sgen = guard.session_generation;
+        guard.connection = ConnectionState::Connected {
+            transport,
+            phone_name,
+            battery_pct: 100,
+            charging: false,
+        };
+        guard.transports = probe_transport_readiness(Some(transport), false);
+        if transport == TransportKind::Bluetooth {
+            guard.bt_verified = true;
+        }
+        sgen
+    };
+    emit_state(app, inner);
+    Some(serve_connected_stream(
+        app,
+        inner,
+        shutdown,
+        gen_id,
+        session_gen,
+        transport,
+        stream,
+        cipher,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_bridge_worker(
+    app: AppHandle,
+    inner: Arc<Mutex<InnerState>>,
+    wake: Arc<Condvar>,
+    shutdown: Arc<AtomicBool>,
+    gen_id: u64,
+    port: u16,
+    pc_name: String,
+    device_id: String,
+    expected_token: String,
+) {
+    let tcp_listener = TcpListener::bind(("0.0.0.0", port)).ok();
+    if let Some(ref l) = tcp_listener {
+        let _ = l.set_nonblocking(true);
+    }
+    let udp_sock = UdpSocket::bind(("0.0.0.0", port)).ok();
+    if let Some(ref u) = udp_sock {
+        let _ = u.set_nonblocking(true);
+    }
+    #[cfg(windows)]
+    let bt_listener =
+        crate::platform::windows::bluetooth::RfcommListener::bind_and_register(STARTUP_SPP_UUID)
+            .ok();
+
+    let mut attempt: u32 = 0;
+
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        let (cfg_snapshot, is_paired, pairing_listening, otp_active) = {
+            let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.worker_generation != gen_id {
+                break;
+            }
+            let now = unix_now();
+            let otp_live = guard
+                .active_otp
+                .as_ref()
+                .is_some_and(|o| !o.is_expired(now));
+            (
+                guard.config.clone(),
+                guard.config.paired.is_some(),
+                !guard.pairing_leases.is_empty(),
+                otp_live,
+            )
+        };
+
+        // Service UDP LAN/hotspot discovery probes (zero-IP v2 beacon) without blocking.
+        if let Some(ref u) = udp_sock {
+            let mut buf = [0u8; 128];
+            if let Ok((n, peer)) = u.recv_from(&mut buf) {
+                if &buf[..n] == DISCOVERY_PROBE {
+                    let bt_mac = host_bt_mac();
+                    let reply = discovery_reply_json(
+                        &pc_name,
+                        &device_id,
+                        port,
+                        bt_mac.as_deref(),
+                        pairing_listening || otp_active,
+                    );
+                    let _ = u.send_to(&reply, peer);
+                }
+            }
+        }
+
+        // Check for incoming TCP connection from phone (Wi-Fi / Hotspot / QR / OTP pair).
+        if let Some(ref listener) = tcp_listener {
+            if let Ok((stream, peer_addr)) = listener.accept() {
+                let _ = stream.set_nonblocking(false);
+                let started = Instant::now();
+                if let Some(exit) = accept_incoming_session(
+                    &app,
+                    &inner,
+                    &shutdown,
+                    gen_id,
+                    TransportKind::Wifi,
+                    Some(peer_addr.ip().to_string()),
+                    None,
+                    &expected_token,
+                    &device_id,
+                    &pc_name,
+                    Box::new(stream),
+                ) {
+                    if started.elapsed() >= Duration::from_secs(5) {
+                        attempt = 0;
+                    }
+                    if exit != SessionExit::LinkLost {
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Check for incoming Windows Bluetooth RFCOMM connection (paired reconnect OR Bluetooth-only 6-digit OTP).
+        #[cfg(windows)]
+        if let Some(ref listener) = bt_listener {
+            if let Some((stream, peer_mac)) = listener.accept_nonblocking() {
+                let started = Instant::now();
+                if let Some(exit) = accept_incoming_session(
+                    &app,
+                    &inner,
+                    &shutdown,
+                    gen_id,
+                    TransportKind::Bluetooth,
+                    None,
+                    peer_mac,
+                    &expected_token,
+                    &device_id,
+                    &pc_name,
+                    Box::new(stream),
+                ) {
+                    if started.elapsed() >= Duration::from_secs(5) {
+                        attempt = 0;
+                    }
+                    if exit != SessionExit::LinkLost {
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // If paired, attempt active 3-tier outbound failover (Wi-Fi 2.5s -> BT 3s -> USB 2.5s).
+        if let Some(paired) = cfg_snapshot.paired.as_ref() {
+            {
+                let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.worker_generation != gen_id {
+                    break;
+                }
+                guard.connection = ConnectionState::Connecting {
+                    attempt: attempt.saturating_add(1),
+                };
+                guard.transports.active = "none".into();
+            }
+            emit_state(&app, &inner);
+
+            let connector = SystemConnector::new(pc_name.clone());
+            match try_connect_failover(&connector, &cfg_snapshot, paired) {
+                Ok((connected, _tried)) => {
+                    let maybe_sgen = {
+                        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.worker_generation != gen_id || guard.config.paired.is_none() {
+                            None
+                        } else {
+                            guard.session_generation = guard.session_generation.wrapping_add(1);
+                            let sgen = guard.session_generation;
+                            guard.connection = ConnectionState::Connected {
+                                transport: connected.transport,
+                                phone_name: paired.phone_name.clone(),
+                                battery_pct: 100,
+                                charging: false,
+                            };
+                            guard.transports =
+                                probe_transport_readiness(Some(connected.transport), false);
+                            if connected.transport == TransportKind::Bluetooth {
+                                guard.bt_verified = true;
+                            }
+                            Some(sgen)
+                        }
+                    };
+                    let Some(session_gen) = maybe_sgen else {
+                        break;
+                    };
+                    emit_state(&app, &inner);
+                    let started = Instant::now();
+                    let exit = serve_connected_stream(
+                        &app,
+                        &inner,
+                        &shutdown,
+                        gen_id,
+                        session_gen,
+                        connected.transport,
+                        connected.stream,
+                        connected.cipher,
+                    );
+                    if started.elapsed() >= Duration::from_secs(5) {
+                        attempt = 0;
+                    }
+                    if exit == SessionExit::Unpaired || exit == SessionExit::Shutdown {
+                        continue;
+                    }
+                }
+                Err(tried) => {
+                    {
+                        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.worker_generation != gen_id {
+                            break;
+                        }
+                        guard.connection = ConnectionState::Disconnected {
+                            reason: DISCONNECTED_MESSAGE.into(),
+                            tried,
+                        };
+                        guard.transports = probe_transport_readiness(None, false);
+                    }
+                    emit_state(&app, &inner);
+                }
+            }
+        } else if !pairing_listening {
+            break;
+        }
+
+        let wait = if is_paired {
+            let d = backoff_duration(attempt);
+            attempt = attempt.saturating_add(1);
+            d
+        } else {
+            Duration::from_millis(200)
+        };
+
+        let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.worker_generation != gen_id || shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        let _ = wake.wait_timeout(guard, wait);
+    }
+
+    let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.worker_generation == gen_id {
+        guard.worker_running = false;
+        guard.outbound_tx = None;
+        guard.clipboard.fail_all_pending_acks();
+        guard.pending_gallery_fetches.clear_all();
+    }
+}
+
+/// Core encrypted active-session liveness loop parameterized by ping/timeout intervals so unit tests
+/// can exercise 7s heartbeat timeout and incremental slow transfers deterministically.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_session_loop<F>(
+    stream: &mut Box<dyn BridgeStream>,
+    cipher: &mut SessionCipher,
+    rx: &mpsc::Receiver<BridgeMessage>,
+    shutdown: &AtomicBool,
+    ping_interval: Duration,
+    liveness_timeout: Duration,
+    mut should_continue: impl FnMut() -> bool,
+    mut on_frame: F,
+) -> SessionExit
+where
+    F: FnMut(WireFrame) -> Option<SessionExit>,
+{
+    stream.set_io_timeouts(ACTIVE_READ_TIMEOUT, ACTIVE_WRITE_TIMEOUT);
+    let mut reader = EncryptedFrameReader::new();
+    let mut last_rx_at = Instant::now();
+    let mut last_ping_at = Instant::now();
+
+    loop {
+        if shutdown.load(Ordering::Acquire) || !should_continue() {
+            while let Ok(out_msg) = rx.try_recv() {
+                if matches!(out_msg, BridgeMessage::Unpair) {
+                    let _ = cipher.write_json_frame(stream, &out_msg);
+                    break;
+                }
+            }
+            return SessionExit::Shutdown;
+        }
+
+        // 1. Flush any queued PC -> Phone commands; any write error terminates the dead link immediately.
+        while let Ok(out_msg) = rx.try_recv() {
+            let is_unpair = matches!(out_msg, BridgeMessage::Unpair);
+            if cipher.write_json_frame(stream, &out_msg).is_err() {
+                return SessionExit::LinkLost;
+            }
+            if is_unpair {
+                return SessionExit::Unpaired;
+            }
+        }
+
+        // 2. Send lightweight encrypted Ping every 3s to probe half-open sockets.
+        if last_ping_at.elapsed() >= ping_interval {
+            if cipher
+                .write_json_frame(stream, &BridgeMessage::Ping { ts: unix_now() })
+                .is_err()
+            {
+                return SessionExit::LinkLost;
+            }
+            last_ping_at = Instant::now();
+        }
+
+        // 3. Enforce hard 7s liveness deadline with no incoming bytes/frame/pong.
+        if last_rx_at.elapsed() >= liveness_timeout {
+            return SessionExit::LinkLost;
+        }
+
+        // 4. Incrementally read & decrypt next frame (bounded by 2s socket timeout, never restarts mid-frame).
+        match reader.poll(stream, cipher) {
+            Ok(FramePoll::Progress) => {
+                last_rx_at = Instant::now();
+                continue;
+            }
+            Ok(FramePoll::WouldBlock) => {
+                if last_rx_at.elapsed() >= liveness_timeout {
+                    return SessionExit::LinkLost;
+                }
+                continue;
+            }
+            Ok(FramePoll::Frame(WireFrame::Json(BridgeMessage::Ping { ts }))) => {
+                last_rx_at = Instant::now();
+                if cipher
+                    .write_json_frame(stream, &BridgeMessage::Pong { ts })
+                    .is_err()
+                {
+                    return SessionExit::LinkLost;
+                }
+            }
+            Ok(FramePoll::Frame(WireFrame::Json(BridgeMessage::Pong { .. }))) => {
+                last_rx_at = Instant::now();
+            }
+            Ok(FramePoll::Frame(WireFrame::Json(BridgeMessage::VerifyBtRequest))) => {
+                last_rx_at = Instant::now();
+                let mac = host_bt_mac();
+                let reply = BridgeMessage::VerifyBtResponse {
+                    bt_ready: mac.is_some(),
+                    pc_bt_mac: mac,
+                };
+                if cipher.write_json_frame(stream, &reply).is_err() {
+                    return SessionExit::LinkLost;
+                }
+            }
+            Ok(FramePoll::Frame(frame)) => {
+                last_rx_at = Instant::now();
+                if let Some(exit) = on_frame(frame) {
+                    return exit;
+                }
+            }
+            Err(_) => return SessionExit::LinkLost,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_connected_stream(
+    app: &AppHandle,
+    inner: &Arc<Mutex<InnerState>>,
+    shutdown: &Arc<AtomicBool>,
+    gen_id: u64,
+    session_gen: u64,
+    transport: TransportKind,
+    mut stream: Box<dyn BridgeStream>,
+    mut cipher: SessionCipher,
+) -> SessionExit {
+    let (tx, rx) = mpsc::channel::<BridgeMessage>();
+    {
+        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.worker_generation != gen_id || guard.session_generation != session_gen {
+            return SessionExit::Shutdown;
+        }
+        guard.outbound_tx = Some(tx);
+    }
+
+    // Request initial recent gallery thumbnails (24 per page) + verify BT readiness on connect.
+    let _ = cipher.write_json_frame(
+        &mut stream,
+        &BridgeMessage::GalleryListRequest {
+            offset: 0,
+            limit: DEFAULT_GALLERY_LIMIT,
+        },
+    );
+    let _ = cipher.write_json_frame(&mut stream, &BridgeMessage::VerifyBtRequest);
+
+    let exit = run_session_loop(
+        &mut stream,
+        &mut cipher,
+        &rx,
+        shutdown,
+        PING_INTERVAL,
+        LIVENESS_TIMEOUT,
+        || {
+            let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.worker_generation == gen_id && guard.session_generation == session_gen
+        },
+        |frame| match frame {
+            WireFrame::Json(msg) => {
+                let cfg = crate::shelf::config(app);
+                let effect = {
+                    let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.worker_generation != gen_id || guard.session_generation != session_gen
+                    {
+                        return Some(SessionExit::Shutdown);
+                    }
+                    guard.apply_incoming(
+                        session_gen,
+                        msg,
+                        transport,
+                        cfg.phone_auto_clipboard,
+                        cfg.phone_notifications_enabled,
+                    )
+                };
+                let is_unpaired = effect == IncomingEffect::Unpaired;
+                handle_effect(app, inner, effect);
+                if is_unpaired {
+                    Some(SessionExit::Unpaired)
+                } else {
+                    None
+                }
+            }
+            WireFrame::Binary { header, payload } => {
+                match header.get("type").and_then(|v| v.as_str()) {
+                    Some("gallery_file") => {
+                        let photo_id = header
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let name = header
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("photo")
+                            .to_string();
+                        let allowed = {
+                            let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                            if guard.worker_generation != gen_id
+                                || guard.session_generation != session_gen
+                            {
+                                return Some(SessionExit::Shutdown);
+                            }
+                            !photo_id.trim().is_empty()
+                                && guard.pending_gallery_fetches.take(session_gen, &photo_id)
+                        };
+                        if allowed {
+                            let effect = match validate_image_magic(&payload) {
+                                Some((_mime, ext)) => IncomingEffect::SaveGalleryFile {
+                                    photo_id,
+                                    raw_name: name,
+                                    ext,
+                                    bytes: payload,
+                                },
+                                None => IncomingEffect::GallerySaveRejected {
+                                    photo_id,
+                                    reason: "Unsupported or invalid image payload".into(),
+                                },
+                            };
+                            handle_effect(app, inner, effect);
+                        }
+                    }
+                    Some("clipboard_image") => {
+                        let cfg = crate::shelf::config(app);
+                        let effect = {
+                            let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                            if guard.worker_generation != gen_id
+                                || guard.session_generation != session_gen
+                            {
+                                return Some(SessionExit::Shutdown);
+                            }
+                            guard.apply_incoming_clipboard_image(
+                                &header,
+                                payload,
+                                cfg.phone_auto_clipboard,
+                            )
+                        };
+                        handle_effect(app, inner, effect);
+                    }
+                    _ => {}
+                }
+                None
+            }
+        },
+    );
+
+    drop(stream);
+    let mut should_emit = false;
+    {
+        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.worker_generation == gen_id && guard.session_generation == session_gen {
+            guard.outbound_tx = None;
+            guard.clipboard.fail_all_pending_acks();
+            guard.pending_gallery_fetches.clear_session(session_gen);
+            guard.transports.active = "none".into();
+            if exit == SessionExit::LinkLost && guard.config.paired.is_some() {
+                guard.connection = ConnectionState::Connecting { attempt: 1 };
+                should_emit = true;
+            }
+        }
+    }
+    if should_emit {
+        emit_state(app, inner);
+    }
+    exit
+}
+
+fn emit_gallery_save_result(app: &AppHandle, id: &str, ok: bool, reason: Option<&str>) {
+    let payload = if let Some(r) = reason {
+        serde_json::json!({ "id": id, "ok": ok, "reason": r })
+    } else {
+        serde_json::json!({ "id": id, "ok": ok })
+    };
+    let _ = app.emit("phone:gallery_save_result", payload);
+}
+
+fn send_outbound(inner: &Arc<Mutex<InnerState>>, msg: BridgeMessage) {
+    let tx = {
+        inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .outbound_tx
+            .clone()
+    };
+    if let Some(tx) = tx {
+        let _ = tx.send(msg);
+    }
+}
+
+fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: IncomingEffect) {
+    match effect {
+        IncomingEffect::None => {}
+        IncomingEffect::Updated | IncomingEffect::Unpaired => {
+            emit_state(app, inner);
+        }
+        IncomingEffect::ClipboardRejected { timestamp, op_id } => {
+            send_outbound(
+                inner,
+                BridgeMessage::ClipboardAck {
+                    ok: false,
+                    timestamp,
+                    op_id,
+                    status: Some("rejected".into()),
+                    preview: None,
+                },
+            );
+        }
+        IncomingEffect::Clipboard {
+            item,
+            auto_copy,
+            phone_name,
+            op_id,
+        } => {
+            let (ack_ok, ack_status, copied) = if auto_copy {
+                #[cfg(windows)]
+                {
+                    let ok = crate::platform::windows::transfer::copy(
+                        &crate::clipboard::Content::Text(item.text.clone()),
+                    )
+                    .is_ok();
+                    if ok {
+                        (true, "copied", true)
+                    } else {
+                        (false, "write_failed", false)
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    (false, "write_failed", false)
+                }
+            } else {
+                (true, "stored_only", false)
+            };
+
+            let preview: String = item.text.trim().chars().take(48).collect();
+            send_outbound(
+                inner,
+                BridgeMessage::ClipboardAck {
+                    ok: ack_ok,
+                    timestamp: item.timestamp,
+                    op_id,
+                    status: Some(ack_status.into()),
+                    preview: if preview.is_empty() {
+                        None
+                    } else {
+                        Some(preview)
+                    },
+                },
+            );
+
+            let _ = app.emit(
+                "phone:clipboard",
+                serde_json::json!({
+                    "kind": "text",
+                    "text": item.text,
+                    "timestamp": item.timestamp,
+                    "auto_copied": copied,
+                    "status": ack_status,
+                    "phone_name": phone_name,
+                }),
+            );
+            emit_state(app, inner);
+        }
+        IncomingEffect::ClipboardImage {
+            id,
+            summary,
+            source,
+            width,
+            height,
+            thumb_data_url,
+            bytes,
+            timestamp,
+            auto_copy,
+            phone_name,
+            op_id,
+        } => {
+            let (ack_ok, ack_status, copied) = if auto_copy {
+                #[cfg(windows)]
+                {
+                    if crate::platform::windows::transfer::copy_image_bytes(&bytes).is_ok() {
+                        (true, "copied", true)
+                    } else {
+                        (false, "write_failed", false)
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = &bytes;
+                    (false, "write_failed", false)
+                }
+            } else {
+                let _ = &bytes;
+                (true, "stored_only", false)
+            };
+
+            send_outbound(
+                inner,
+                BridgeMessage::ClipboardAck {
+                    ok: ack_ok,
+                    timestamp,
+                    op_id,
+                    status: Some(ack_status.into()),
+                    preview: Some(summary.clone()),
+                },
+            );
+
+            let _ = app.emit(
+                "phone:clipboard",
+                serde_json::json!({
+                    "kind": "image",
+                    "id": id,
+                    "text": summary,
+                    "source": source,
+                    "width": width,
+                    "height": height,
+                    "thumb_data_url": thumb_data_url,
+                    "timestamp": timestamp,
+                    "auto_copied": copied,
+                    "status": ack_status,
+                    "phone_name": phone_name,
+                }),
+            );
+            emit_state(app, inner);
+        }
+        IncomingEffect::Notification(notif) => {
+            #[cfg(windows)]
+            crate::platform::windows::pc_notifications::record_phone_notification(
+                &notif.app,
+                &notif.title,
+                &notif.text,
+            );
+            let _ = app.emit("phone:notification", &notif);
+            let _ = app.emit(
+                "notch:notification",
+                serde_json::json!({
+                    "id": notif.id,
+                    "source": "phone",
+                    "app": notif.app,
+                    "title": notif.title,
+                    "text": notif.text,
+                    "timestamp": notif.timestamp,
+                    "icon_b64": notif.icon_b64,
+                    "accent_hex": notif.accent_hex,
+                }),
+            );
+            emit_state(app, inner);
+        }
+        IncomingEffect::GallerySaveRejected { photo_id, reason } => {
+            emit_gallery_save_result(app, &photo_id, false, Some(&reason));
+        }
+        IncomingEffect::SaveGalleryFile {
+            photo_id,
+            raw_name,
+            ext,
+            bytes,
+        } => {
+            let cfg = crate::shelf::config(app);
+            if !cfg.shelf_enabled {
+                emit_gallery_save_result(
+                    app,
+                    &photo_id,
+                    false,
+                    Some("File Shelf is disabled in Settings"),
+                );
+                return;
+            }
+            let dir = {
+                inner
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .gallery_dir
+                    .clone()
+            };
+            match write_gallery_noclobber(&dir, &raw_name, ext, &bytes, unix_now()) {
+                Ok(target) => match crate::shelf::land(app, std::slice::from_ref(&target), "phone", 0) {
+                    Ok(()) => {
+                        enforce_disk_budget(&dir, MAX_GALLERY_DISK_BYTES, Some(&target));
+                        emit_gallery_save_result(app, &photo_id, true, None);
+                    }
+                    Err(reason) => {
+                        let _ = fs::remove_file(&target);
+                        emit_gallery_save_result(app, &photo_id, false, Some(&reason));
+                    }
+                },
+                Err(reason) => {
+                    emit_gallery_save_result(app, &photo_id, false, Some(&reason));
+                }
+            }
+        }
+    }
+}

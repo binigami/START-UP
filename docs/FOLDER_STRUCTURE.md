@@ -64,7 +64,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  └─ fixtures/               sample media files the tests load
 ├─ docs/                      project documentation (single home for all docs)
 │  ├─ FOLDER_STRUCTURE.md     this file — layout + rationale + where-X-goes cheat sheet
-│  ├─ PHONE_BRIDGE_PROTOCOL.md zero-cloud Phone Bridge v1 wire protocol & 3-tier failover spec
+│  ├─ PHONE_BRIDGE_PROTOCOL.md zero-cloud Phone Bridge v2 (AES-256-GCM) wire protocol & 3-tier failover spec
 │  ├─ PROGRESS.md             dated changelog — append an entry after every step/fix
 │  ├─ RUN_STEPS.md            step-by-step build/patch instructions
 │  ├─ Work.md                 intended team layout / responsibilities (reference)
@@ -150,7 +150,16 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 │     └─ shelf_fields.rs     shelf (watch downloads, auto-close) settings
 ├─ preferences.rs Tauri commands for settings + monitor helpers
 ├─ focus.rs       event-driven Focus / Pomodoro timer state machine + commands
-├─ phone_bridge/  zero-cloud Phone Bridge (pairing, offline SVG QR, wire protocol, 3-tier failover)
+├─ phone_bridge/  zero-cloud Phone Bridge (v2 AES-256-GCM + DPAPI + 3-tier failover)
+│  ├─ mod.rs            public facade, state struct, Tauri commands
+│  ├─ session.rs        worker loop, active encrypted I/O, liveness, failover
+│  ├─ session_crypto.rs v2 HKDF/HMAC mutual auth, encrypted OTP grant, AES-256-GCM framing
+│  ├─ gallery_store.rs  pending fetch tracking, no-clobber persistence, 256 MiB disk cleanup
+│  ├─ clipboard_vault.rs bounded 20-item / 32 MiB text + screenshot vault & op_id ACKs
+│  ├─ pairing.rs        DPAPI-sealed token config, 6-digit OTP challenge, QR payload
+│  ├─ protocol.rs       wire message types, sanitizers, cleartext handshake framing
+│  ├─ qr.rs             100% offline ISO/IEC 18004 SVG QR generator
+│  └─ transport.rs      3-tier Wi-Fi/BT/USB failover & UDP v2 discovery beacon
 ├─ media.rs       live video / album-art source commands
 ├─ media_hud/     native GSMTC media HUD (loop/shuffle/output, session switching)
 ├─ shells.rs      Bar + Dock desktop windows + placement + lifecycle
