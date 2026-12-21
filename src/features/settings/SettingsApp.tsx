@@ -17,18 +17,21 @@ import { MediaFeatures } from "./components/MediaFeatures";
 import { CompressionFeatures } from "./components/CompressionFeatures";
 import { FeaturesIndex, ConversionFeatures } from "./components/ConversionFeatures";
 import { Details } from "./components/Details";
+import { SkinsStudio } from "./components/SkinsStudio";
 import { GlassButton, GlassToggle, QuietContext, ToolButton, SegmentedPill } from "./components/Glass";
 import { Icon } from "./components/Icon";
 import { colors } from "./types";
 import { browserPreview } from "../../services/tauri";
+import { resolveBuiltinSurface, skinsApi, type ResolvedSurfaceSkin } from "../../services/skins";
 const info:Record<StudioTab,[string,string,string]>={
   bar:["01","Notch / Island","Choose a silhouette and finish for the top of your desktop."],
   bar_menu:["02","Bar Menu","Compose the controls inside your expanded bar."],
   dock:["03","Floating Dock","An independent orb with its own position and material."],
   wheel:["04","Radial Wheel","Shape the ring that opens around your Dock."],
-  features:["05","Features","Offline tools for the desktop."],
-  about:["07","About","Measurements from this desktop, without benchmarks or estimates."],
-  system:["06","Motion & System","Motion, power and the details of this installation."],
+  skins:["05","Skins","Mix and match declarative .startskin packs across your desktop surfaces."],
+  features:["06","Features","Offline tools for the desktop."],
+  system:["07","Motion & System","Motion, power and the details of this installation."],
+  about:["08","About","Measurements from this desktop, without benchmarks or estimates."],
 };
 // During wait-mode navigation the outgoing pane can remain painted briefly. It
 // must stop accepting clicks before the newly selected section becomes active.
@@ -45,6 +48,9 @@ export default function SettingsApp() {
     [about,setAbout]=useState(false), [studioShown,setShown]=useState(true),
     [unfocused,setUnfocused]=useState(false),
     [adaptive,setAdaptive]=useState<Tier["tier"]>("modern"),
+    [settingsSkin, setSettingsSkin] = useState<ResolvedSurfaceSkin>(() =>
+      resolveBuiltinSurface("settings", "default"),
+    ),
     [sys, setSys] = useState(
       () => matchMedia("(prefers-reduced-motion: reduce)").matches,
     ),
@@ -112,6 +118,34 @@ export default function SettingsApp() {
       delete document.documentElement.dataset.motionMode;
     };
   }, [s.reduce_motion_mode]);
+  const activeSettingsSkinId = s.skin_slots?.settings ?? "default";
+  useEffect(() => {
+    let live = true;
+    setSettingsSkin(resolveBuiltinSurface("settings", activeSettingsSkinId));
+    if (!browserPreview) {
+      void skinsApi.resolvedSurface("settings", activeSettingsSkinId).then((r) => {
+        if (live && r?.skin_id) setSettingsSkin(r);
+      });
+    }
+    return () => {
+      live = false;
+    };
+  }, [activeSettingsSkinId]);
+  const skinActive = settingsSkin.skin_id !== "default";
+  const shellStyle: CSSProperties = {
+    "--studio-accent": skinActive ? settingsSkin.tokens.accent : colors[s.accent_color],
+    "--surface-fade": (quiet ? 0 : s.surface_crossfade_ms) + "ms",
+    ...(skinActive
+      ? {
+          "--skin-accent": settingsSkin.tokens.accent,
+          "--skin-accent-soft": settingsSkin.tokens.accent_soft,
+          "--skin-surface-bg": settingsSkin.tokens.surface_bg,
+          "--skin-surface-border": settingsSkin.tokens.surface_border,
+          "--skin-glow": settingsSkin.tokens.glow,
+          "--skin-card-tint": settingsSkin.card_tint ?? settingsSkin.tokens.accent_soft,
+        }
+      : {}),
+  } as CSSProperties;
   const controlProps = {
       s,
       change: p.update,
@@ -137,9 +171,10 @@ export default function SettingsApp() {
           data-chrome={s.chrome_intensity} data-tier={adaptive} data-barpreset={s.bar_shell_preset||undefined} data-dockpreset={(s.dock_match_bar_theme?s.bar_shell_preset:s.dock_shell_preset)||undefined}
           data-s8-quiet={quiet}
           data-accent={s.accent_color}
+          data-skin-pack={skinActive ? settingsSkin.skin_id : undefined}
           data-motion={s.motion_profile}
           data-profile={s.motion_profile}
-          style={{ "--studio-accent": colors[s.accent_color], "--surface-fade":(quiet?0:s.surface_crossfade_ms)+"ms" } as CSSProperties}
+          style={shellStyle}
         >
           <Sidebar tab={tab} select={t=>{showConversion(false);routeTo(null);setTab(t);if(t!=="system")setAbout(false)}} s={p.applied} />
           <main className="main">
@@ -152,7 +187,7 @@ export default function SettingsApp() {
                 <p>{tab==="features"&&conversion?(conversion==="shelf"?"Stage files, collect downloads and merge images.":conversion==="clipboard"?"Choose what to remember when you copy.":conversion==="focus"?"Living Pomodoro countdown and gentle break timer for the Notch.":conversion==="phone"?"Zero-cloud Android companion bridge with Wi-Fi, Bluetooth and USB failover.":conversion==="media"?"Playback and sound output for both desktop shells.":conversion==="compression"?"Choose how to make a smaller, verified copy.":"Convert files locally by dropping them on your desktop shells."):sub}</p>
               </div>
               <span className="v-counter" aria-hidden="true">
-                {code} <i>/ 07</i>
+                {code} <i>/ 08</i>
               </span>
             </header>
             {p.recovery && <aside className="tray-note" role="status">{p.recovery}</aside>}
@@ -226,6 +261,8 @@ export default function SettingsApp() {
                       <BarMenuControls s={s} change={p.update}/>
                     ) : tab==="wheel" ? (
                       <WheelControls s={s} change={p.update}/>
+                    ) : tab==="skins" ? (
+                      <SkinsStudio s={s} change={p.update}/>
                     ) : tab==="features" ? (conversion==="shelf"?<ShelfFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="clipboard"?<ClipboardFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="focus"?<FocusFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="phone"?<PhoneFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="media"?<MediaFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="compression"?<CompressionFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion?<ConversionFeatures route={route} s={s} applied={p.applied} change={p.update} back={()=>showConversion(false)}/>:<FeaturesIndex shelf={()=>showConversion("shelf")} clipboard={()=>showConversion("clipboard")} focus={()=>showConversion("focus")} phone={()=>showConversion("phone")} media={()=>showConversion("media")} open={()=>showConversion("conversion")} compression={()=>showConversion("compression")}/>)
                     : tab==="about" ? <><Footprint s={s} visible={studioShown}/><Details tab="about" s={p.applied} path={p.path} action={p.action}/></>
                     : (

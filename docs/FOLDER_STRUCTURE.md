@@ -49,13 +49,13 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  │                            conversion-shell.js/.css, compression-panel.js/.css
 │  ├─ surface/                  shell-glass.css, surface-themes.css, shell-motion.css,
 │  │                            living-glass.js/.css, desktop-effects.js/.css,
-│  │                            dock-skins.js/.css, live-video.js/.css, pets.js/.css
+│  │                            dock-skins.js/.css, skin-runtime.js/.css, live-video.js/.css, pets.js/.css
 │  └─ icons/                    shell-icons.svg   (shared SVG symbol sheet)
 ├─ src/
 │  ├─ features/settings/   the live React Settings app (components, hooks, css, types)
 │  └─ services/            thin TS wrappers over the Rust IPC bridge
 │     ├─ media.ts   loads /media/media-panel.css + /media/media-wheel.js
-│     ├─ shelf.ts  clipboard.ts  focus.ts  phone.ts  conversion.ts  tauri.ts  studio101.ts
+│     ├─ shelf.ts  clipboard.ts  focus.ts  phone.ts  skins.ts  conversion.ts  tauri.ts  studio101.ts
 ├─ src-tauri/
 │  ├─ Cargo.toml
 │  ├─ tauri.conf.json         window/CSP/security/build config (frontendDist = ../dist)
@@ -65,6 +65,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 ├─ docs/                      project documentation (single home for all docs)
 │  ├─ FOLDER_STRUCTURE.md     this file — layout + rationale + where-X-goes cheat sheet
 │  ├─ PHONE_BRIDGE_PROTOCOL.md zero-cloud Phone Bridge v2 (AES-256-GCM) wire protocol & 3-tier failover spec
+│  ├─ STARTSKIN_SPEC.md       declarative `.startskin` archive format, security limits & mix-and-match spec
 │  ├─ PROGRESS.md             dated changelog — append an entry after every step/fix
 │  ├─ RUN_STEPS.md            step-by-step build/patch instructions
 │  ├─ Work.md                 intended team layout / responsibilities (reference)
@@ -147,7 +148,8 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 │     ├─ media_fields.rs      media (surface finish) settings
 │     ├─ menu.rs              bar/wheel/menu enums + settings
 │     ├─ phone_fields.rs      phone bridge defaults/deserializers
-│     └─ shelf_fields.rs     shelf (watch downloads, auto-close) settings
+│     ├─ shelf_fields.rs     shelf (watch downloads, auto-close) settings
+│     └─ skin_fields.rs      per-surface mix-and-match skin_slots defaults/deserializer
 ├─ preferences.rs Tauri commands for settings + monitor helpers
 ├─ focus.rs       event-driven Focus / Pomodoro timer state machine + commands
 ├─ phone_bridge/  zero-cloud Phone Bridge (v2 AES-256-GCM + DPAPI + 3-tier failover)
@@ -164,6 +166,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ├─ media.rs       live video / album-art source commands
 ├─ media_hud/     native GSMTC media HUD (loop/shuffle/output, session switching)
 ├─ shells.rs      Bar + Dock desktop windows + placement + lifecycle
+├─ skins/         declarative `.startskin` skin engine (manifest.rs, archive.rs, builtin.rs, mod.rs)
 ├─ shelf.rs       File Shelf store + merge-to-PDF + drag in/out
 ├─ clipboard.rs   Clipboard Vault (session-scoped — no disk persistence)
 ├─ studio.rs      power/perf "studio" runtime + Settings-window launch
@@ -192,7 +195,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ## `tests/`
 
 - **Geometry (Node, `node` directly):** `step9-wheel-math.mjs`, `step13-media-ring.mjs`.
-- **Browser (Chromium + Playwright):** `step82/step9/step10/step10-shells/step101-*/step11-*/step12-*/step13-media-ui/step14-ui/step15-focus-motion/step16-phone-focus/step18-continuity/reliability_browser.py`.
+- **Browser (Chromium + Playwright):** `step82/step9/step10/step10-shells/step101-*/step11-*/step12-*/step13-media-ui/step14-ui/step15-focus-motion/step16-phone-focus/step18-continuity/step20-skins/reliability_browser.py`.
 - **`fixtures/`** — sample media the suites load.
 - Convention: `stepNN-*.py` (browser) / `stepNN-*.mjs` (geometry).
 

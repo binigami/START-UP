@@ -6,6 +6,13 @@
   const film=window.LiveVideoSurface.mount(document.getElementById('dock-video'));
   const renderer=window.DockSkins.mount(document.getElementById('dock-skin-content'));
   const host=document.getElementById('dock-wheel');
+  const skinRuntime=window.SkinRuntime?.mount('dock',{
+    root:document.documentElement,
+    tokenTargets:[document.documentElement,orb],
+    emblemHost:document.getElementById('dock-skin-pack-emblem'),
+    wheelHost:host,
+    orbEl:orb
+  });
   let wanted=false,opened=false,seq=0,contextGeneration=0,contextHost=false,hoverTimer=0,hoverBlock=false,down=false,altMove=false,flick=null;
   let conversion=null;
   let api=null,hot=false,tiltFrame=0,px=0,py=0,animator=null;
@@ -149,7 +156,7 @@
     const root=document.documentElement;
     root.style.setProperty('--orb-size',s.dock_orb_size_px+'px');
     root.style.setProperty('--orb-alpha',String(s.dock_idle_opacity_pct/100));root.style.setProperty('--orb-pop',String(s.dock_hover_scale_pct/100));
-    renderSkin(s,ctx);skin.dataset.pulse=s.dock_idle_pulse?'on':'off';if(ctx.quiet)neutral();
+    renderSkin(s,ctx);skinRuntime?.syncFromSettings(s,ctx.quiet);skin.dataset.pulse=s.dock_idle_pulse?'on':'off';if(ctx.quiet)neutral();
   }
   function neutral(){skin.style.removeProperty('--orb-hot-x');skin.style.removeProperty('--orb-hot-y');orb.style.removeProperty('--tilt-x');orb.style.removeProperty('--tilt-y');}
   function hover(v,ctx){
@@ -265,7 +272,7 @@
   const resizeObserver=new ResizeObserver(()=>api.geometry());
   resizeObserver.observe(orb);
   document.addEventListener('visibilitychange',()=>renderSkin(api.settings,api),{signal});
-  addEventListener('pagehide',()=>{ac.abort();resizeObserver.disconnect();clearTimeout(hoverTimer);conversion?.destroy();tintWatch.disconnect();tools.destroy();film.destroy();renderer.destroy();hud.destroy();wheel.destroy()},{once:true});
+  addEventListener('pagehide',()=>{ac.abort();resizeObserver.disconnect();clearTimeout(hoverTimer);conversion?.destroy();tintWatch.disconnect();tools.destroy();film.destroy();renderer.destroy();hud.destroy();wheel.destroy();skinRuntime?.destroy()},{once:true});
   orb.addEventListener('contextmenu',menu,{signal});host.addEventListener('contextmenu',menu,{signal});
   orb.addEventListener('keydown',e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){e.preventDefault();const b=orb.getBoundingClientRect();menu({clientX:b.x+b.width/2,clientY:b.bottom})}},{signal});
 })();

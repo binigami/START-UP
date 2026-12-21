@@ -5,6 +5,13 @@
   const island=document.getElementById('island'),material=island.querySelector('.bar-material');
   const film=window.LiveVideoSurface.mount(document.getElementById('bar-video'));
   const pet=window.NotchPets.mount(document.getElementById('bar-pet'),{active:false});
+  const skinRuntime=window.SkinRuntime?.mount('notch',{
+    root:island,
+    tokenTargets:[document.documentElement,island],
+    mascotHost:document.getElementById('bar-skin-mascot'),
+    backdropHost:material,
+    onApplied:()=>playback()
+  });
   let conversion=null,barShrink=null,contextWide=false,contextSeq=0;
   let api=null,open=false,over=false,maximized=false,fold=null,dwell=null,clock=null;
   let visitedLaunch=false,suppressUntilLeave=false,wasPinned=false,focusedByInput=false,focusRequest=Promise.resolve();
@@ -106,7 +113,7 @@
     const s=api.settings;
     film.update({path:s.live_video_path??null,enabled:s.glass_theme==='live_video',expanded:open||!!conversion?.active,active:api.shown&&!document.hidden,quiet:api.quiet});
     pet.update({type:s.pet_type,behavior:s.pet_behavior,quiet:document.documentElement.dataset.s8Quiet==='true',travel:true,
-      active:api.shown&&!document.hidden&&!open&&!conversion?.active&&s.resting_content==='pet'&&!strip()&&!opener.hasAttribute('data-track')&&opener.dataset.focus!=='running'&&opener.dataset.phonePeek!=='true'&&opener.dataset.phoneCall!=='true'&&opener.dataset.phoneBeam!=='true'});
+      active:api.shown&&!document.hidden&&!open&&!conversion?.active&&s.resting_content==='pet'&&island.dataset.skinMascot!=='true'&&!strip()&&!opener.hasAttribute('data-track')&&opener.dataset.focus!=='running'&&opener.dataset.phonePeek!=='true'&&opener.dataset.phoneCall!=='true'&&opener.dataset.phoneBeam!=='true'});
   }
   function strip(){return island.dataset.strip==='true'||island.dataset.slim==='true'}
   function triggerHover(inside){island.dataset.triggerHover=String(inside&&!open&&strip())}
@@ -191,6 +198,7 @@
     island.style.setProperty('--rest-radius',(({soft:7,balanced:15,pill:36})[s.corner_roundness]||15)+'px');
     island.style.setProperty('--rim',String(s.rim_intensity_pct/100));
     if(!hoverAllowed(s))stopDwell();
+    skinRuntime?.syncFromSettings(s,ctx.quiet);
     restoreRequested();
     if(!ctx.native&&over)hover(true,ctx);else if(fold!==null||(wasPinned&&!s.bar_pin_open&&!over))scheduleFold();
     wasPinned=!!s.bar_pin_open;
@@ -221,7 +229,7 @@
   const resizeObserver=new ResizeObserver(()=>api.geometry());
   resizeObserver.observe(island);
   document.addEventListener('visibilitychange',()=>{playback();updateClock()},{signal});
-  addEventListener('pagehide',()=>{ac.abort();trackObserver.disconnect();resizeObserver.disconnect();stopFold();stopDwell();clearFoldEnd();conversion?.destroy();clearTimeout(clock);phoneHud.destroy();focusHud.destroy();tools.destroy();hud.destroy();menu.destroy();film.destroy();pet.destroy()},{once:true});
+  addEventListener('pagehide',()=>{ac.abort();trackObserver.disconnect();resizeObserver.disconnect();stopFold();stopDwell();clearFoldEnd();conversion?.destroy();clearTimeout(clock);phoneHud.destroy();focusHud.destroy();tools.destroy();hud.destroy();menu.destroy();film.destroy();pet.destroy();skinRuntime?.destroy()},{once:true});
   if(!api.native){
     // Demo only. Never add a transparent DOM catcher to the desktop overlay.
     let lastOver=false;

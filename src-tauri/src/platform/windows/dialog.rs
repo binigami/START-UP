@@ -156,3 +156,42 @@ pub(crate) fn select_file(window: &WebviewWindow) -> Result<Option<PathBuf>, Str
         .ok_or("Invalid picker response.")?;
     Ok(Some(std::ffi::OsString::from_wide(&result[..n]).into()))
 }
+
+pub(crate) fn pick_startskin(window: &WebviewWindow) -> Result<Option<PathBuf>, String> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+    let filter: Vec<u16> = "Start Up Skin Pack (*.startskin)\0*.startskin\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "Import a .startskin pack\0".encode_utf16().collect();
+    let mut result = vec![0u16; 32768];
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        lpstrFilter: filter.as_ptr(),
+        nFilterIndex: 1,
+        lpstrFile: result.as_mut_ptr(),
+        nMaxFile: result.len() as u32,
+        lpstrTitle: title.as_ptr(),
+        Flags: OFN_EXPLORER
+            | OFN_FILEMUSTEXIST
+            | OFN_PATHMUSTEXIST
+            | OFN_NOCHANGEDIR
+            | OFN_DONTADDTORECENT,
+        ..Default::default()
+    };
+    if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
+        let code = unsafe { CommDlgExtendedError() };
+        return if code == 0 {
+            Ok(None)
+        } else {
+            Err(format!("Open file picker: Windows error {code:#x}"))
+        };
+    }
+    let n = result
+        .iter()
+        .position(|&x| x == 0)
+        .ok_or("Invalid picker response.")?;
+    Ok(Some(std::ffi::OsString::from_wide(&result[..n]).into()))
+}

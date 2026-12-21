@@ -1,0 +1,242 @@
+import { browserPreview } from "./tauri";
+import { call, sub } from "./studio101";
+
+export type ActiveSkinSurface = "notch" | "dock" | "settings";
+export type SkinSurface = ActiveSkinSurface | "wallpaper" | "widgets" | "taskbar";
+
+export interface SkinSlots {
+  notch: string;
+  dock: string;
+  settings: string;
+  wallpaper: string;
+  widgets: string;
+  taskbar: string;
+}
+
+export interface SkinSettings {
+  skin_slots: SkinSlots;
+}
+
+export const defaultSkinSlots: SkinSlots = {
+  notch: "default",
+  dock: "default",
+  settings: "default",
+  wallpaper: "default",
+  widgets: "default",
+  taskbar: "default",
+};
+
+export const skinDefaults: SkinSettings = {
+  skin_slots: { ...defaultSkinSlots },
+};
+
+export interface SkinTokens {
+  accent: string;
+  accent_soft: string;
+  surface_bg: string;
+  surface_border: string;
+  glow: string;
+  radius_scale: number;
+}
+
+export interface SkinSummary {
+  id: string;
+  name: string;
+  author: string;
+  version: string;
+  category: string;
+  description: string;
+  surfaces: string[];
+  builtin: boolean;
+  tokens: SkinTokens;
+  notch?: {
+    mascot_asset?: string;
+    mascot_kind?: string;
+    backdrop_asset?: string;
+    label?: string;
+    builtin_mascot?: string;
+  } | null;
+  dock?: {
+    wheel_style?: string;
+    rim_accent?: string;
+    center_asset?: string;
+    backdrop_asset?: string;
+    builtin_emblem?: string;
+  } | null;
+  settings?: {
+    backdrop_asset?: string;
+    card_tint?: string;
+    backdrop_style?: string;
+  } | null;
+}
+
+export interface ResolvedSurfaceSkin {
+  surface: string;
+  skin_id: string;
+  name: string;
+  builtin: boolean;
+  tokens: SkinTokens;
+  mascot_kind?: string | null;
+  mascot_data_url?: string | null;
+  mascot_lottie?: unknown;
+  builtin_mascot?: string | null;
+  backdrop_data_url?: string | null;
+  label?: string | null;
+  wheel_style?: string | null;
+  rim_accent?: string | null;
+  center_data_url?: string | null;
+  builtin_emblem?: string | null;
+  card_tint?: string | null;
+  backdrop_style?: string | null;
+}
+
+export const BUILTIN_SKINS: SkinSummary[] = [
+  {
+    id: "default",
+    name: "Obsidian Studio",
+    author: "Start Up Studio",
+    version: "1.0.0",
+    category: "Studio",
+    description: "Signature dark living glass with the original sleeping cat mascot.",
+    surfaces: ["notch", "dock", "settings"],
+    builtin: true,
+    tokens: {
+      accent: "#96afff",
+      accent_soft: "rgba(150, 175, 255, 0.20)",
+      surface_bg: "#0b0d14",
+      surface_border: "rgba(255, 255, 255, 0.14)",
+      glow: "rgba(150, 175, 255, 0.36)",
+      radius_scale: 1.0,
+    },
+    notch: { label: "Sleeping Cat" },
+    dock: { wheel_style: "studio-glass", rim_accent: "#96afff" },
+    settings: { card_tint: "rgba(150, 175, 255, 0.06)", backdrop_style: "obsidian-studio" },
+  },
+  {
+    id: "apex-gt",
+    name: "Apex GT",
+    author: "Start Up Studio",
+    version: "1.0.0",
+    category: "Motorsport",
+    description: "Carbon-crimson tachometer notch, alloy-spoke caliper wheel, and dark cockpit glass.",
+    surfaces: ["notch", "dock", "settings"],
+    builtin: true,
+    tokens: {
+      accent: "#ff3b4e",
+      accent_soft: "rgba(255, 59, 78, 0.22)",
+      surface_bg: "#121015",
+      surface_border: "rgba(255, 72, 92, 0.36)",
+      glow: "rgba(255, 59, 78, 0.48)",
+      radius_scale: 0.92,
+    },
+    notch: { label: "RPM Tachometer", builtin_mascot: "apex-gt" },
+    dock: { wheel_style: "alloy-caliper", rim_accent: "#ff3b4e", builtin_emblem: "apex-gt" },
+    settings: { card_tint: "rgba(255, 59, 78, 0.08)", backdrop_style: "carbon-cockpit" },
+  },
+  {
+    id: "solar-ki",
+    name: "Solar Ki",
+    author: "Start Up Studio",
+    version: "1.0.0",
+    category: "Anime Energy",
+    description: "Radiant amber-gold Ki energy orb, luminous star-core radial wheel, and twilight aura.",
+    surfaces: ["notch", "dock", "settings"],
+    builtin: true,
+    tokens: {
+      accent: "#ffb326",
+      accent_soft: "rgba(255, 179, 38, 0.24)",
+      surface_bg: "#131022",
+      surface_border: "rgba(255, 190, 64, 0.38)",
+      glow: "rgba(255, 146, 24, 0.52)",
+      radius_scale: 1.05,
+    },
+    notch: { label: "Ki Energy Orb", builtin_mascot: "solar-ki" },
+    dock: { wheel_style: "star-core", rim_accent: "#ffb326", builtin_emblem: "solar-ki" },
+    settings: { card_tint: "rgba(255, 179, 38, 0.09)", backdrop_style: "twilight-aura" },
+  },
+  {
+    id: "chrono-core",
+    name: "Chrono Core",
+    author: "Start Up Studio",
+    version: "1.0.0",
+    category: "Sci-Fi Dial",
+    description: "Emerald-core reactor emblem, sci-fi chronometer radial dial, and laboratory glass.",
+    surfaces: ["notch", "dock", "settings"],
+    builtin: true,
+    tokens: {
+      accent: "#3df58a",
+      accent_soft: "rgba(61, 245, 138, 0.22)",
+      surface_bg: "#08140e",
+      surface_border: "rgba(74, 248, 148, 0.36)",
+      glow: "rgba(61, 245, 138, 0.48)",
+      radius_scale: 1.0,
+    },
+    notch: { label: "Reactor Core", builtin_mascot: "chrono-core" },
+    dock: { wheel_style: "chrono-dial", rim_accent: "#3df58a", builtin_emblem: "chrono-core" },
+    settings: { card_tint: "rgba(61, 245, 138, 0.08)", backdrop_style: "emerald-lab" },
+  },
+];
+
+export function resolveBuiltinSurface(surface: ActiveSkinSurface, skinId: string): ResolvedSurfaceSkin {
+  const pack = BUILTIN_SKINS.find((p) => p.id === skinId) ?? BUILTIN_SKINS[0];
+  return {
+    surface,
+    skin_id: pack.id,
+    name: pack.name,
+    builtin: pack.builtin,
+    tokens: pack.tokens,
+    builtin_mascot: pack.notch?.builtin_mascot ?? null,
+    label: pack.notch?.label ?? null,
+    wheel_style: pack.dock?.wheel_style ?? null,
+    rim_accent: pack.dock?.rim_accent ?? null,
+    builtin_emblem: pack.dock?.builtin_emblem ?? null,
+    card_tint: pack.settings?.card_tint ?? null,
+    backdrop_style: pack.settings?.backdrop_style ?? null,
+  };
+}
+
+export const skinsApi = {
+  async list(): Promise<SkinSummary[]> {
+    if (browserPreview) return BUILTIN_SKINS;
+    try {
+      const rows = await call<SkinSummary[]>("skins_list");
+      return Array.isArray(rows) && rows.length > 0 ? rows : BUILTIN_SKINS;
+    } catch {
+      return BUILTIN_SKINS;
+    }
+  },
+  async importPick(): Promise<SkinSummary | null> {
+    if (browserPreview) {
+      throw new Error("Importing .startskin archives is available in the desktop app.");
+    }
+    return call<SkinSummary | null>("skins_import_pick");
+  },
+  async remove(id: string): Promise<SkinSlots> {
+    if (browserPreview) return { ...defaultSkinSlots };
+    return call<SkinSlots>("skins_delete", { id });
+  },
+  async applySlot(surface: ActiveSkinSurface, skinId: string): Promise<SkinSlots> {
+    if (browserPreview) return { ...defaultSkinSlots, [surface]: skinId };
+    return call<SkinSlots>("skins_apply_slot", { surface, skinId });
+  },
+  async applyPack(skinId: string): Promise<SkinSlots> {
+    if (browserPreview) {
+      return skinId === "default"
+        ? { ...defaultSkinSlots }
+        : { ...defaultSkinSlots, notch: skinId, dock: skinId, settings: skinId };
+    }
+    return call<SkinSlots>("skins_apply_pack", { skinId });
+  },
+  async resolvedSurface(surface: ActiveSkinSurface, fallbackId = "default"): Promise<ResolvedSurfaceSkin> {
+    if (browserPreview) return resolveBuiltinSurface(surface, fallbackId);
+    try {
+      return await call<ResolvedSurfaceSkin>("skins_resolved_surface", { surface });
+    } catch {
+      return resolveBuiltinSurface(surface, fallbackId);
+    }
+  },
+  subscribe(cb: (slots: SkinSlots) => void): Promise<() => void> {
+    if (browserPreview) return Promise.resolve(() => {});
+    return sub<SkinSlots>("skins:updated", cb);
+  },
+};

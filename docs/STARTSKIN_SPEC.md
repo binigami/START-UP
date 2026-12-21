@@ -1,0 +1,93 @@
+# `.startskin` Package Specification (Schema v1)
+
+A `.startskin` file is a standard ZIP archive containing a **100% declarative** skin pack for Start Up Notch. Skins may style one or more desktop surfaces independently (`notch`, `dock`, `settings`, plus forward-compatible metadata slots `wallpaper`, `widgets`, `taskbar`).
+
+## Zero-Executable Security Contract
+
+`.startskin` archives **never** contain executable code, raw CSS stylesheets, HTML, or active SVG markup.
+
+### Hard Archive Limits
+| Limit | Value |
+|---|---|
+| Max compressed `.startskin` size | **25 MiB** |
+| Max total uncompressed bytes | **40 MiB** |
+| Max archive entries | **48** |
+| Max single asset size | **8 MiB** |
+
+### Strict Path & File Allowlist
+- **Allowed entries:**
+  - `manifest.json` at archive root
+  - `assets/<filename>.{png,webp,jpg,jpeg,json}` (single directory level under `assets/`)
+- **Strictly rejected:**
+  - Zip-Slip / path traversal (`..`, absolute `/`, backslashes `\`, drive prefixes `:`, null bytes, duplicate case-folded paths)
+  - Unix symlinks (`S_IFLNK` mode bits)
+  - Any executable or active file extension: `.js`, `.mjs`, `.cjs`, `.html`, `.htm`, `.css`, `.svg`, `.exe`, `.bat`, `.ps1`, `.cmd`, `.dll`, `.vbs`, `.sh`
+  - Raster files whose magic bytes do not match their extension (verified via `image::guess_format`)
+  - Lottie `.json` files containing JavaScript expression keys (`"x"` strings) or script-like payloads (`<script`, `javascript:`, `foreignObject`)
+  - Any pack attempting to overwrite a built-in pack ID (`default`, `apex-gt`, `solar-ki`, `chrono-core`)
+
+### Strict CSS Token Sanitizer
+All color tokens (`tokens.*`, `dock.rim_accent`, `settings.card_tint`) accept **only**:
+- Hex colors: `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`
+- Numeric `rgb(r, g, b)` or `rgba(r, g, b, a)` with channels in `0..=255` and finite alpha in `0.0..=1.0`
+
+Any token containing `;`, `{`, `}`, `@`, `url(`, `expression(`, `javascript:`, `data:`, `var(`, quotes, or newlines is rejected at import time. `tokens.radius_scale` must be a finite float clamped to `[0.5, 2.0]`.
+
+## `manifest.json` Format
+
+```json
+{
+  "schema": 1,
+  "id": "neon-pulse",
+  "name": "Neon Pulse",
+  "author": "Creator Name",
+  "version": "1.0.0",
+  "category": "Custom",
+  "description": "Short description of the pack.",
+  "surfaces": ["notch", "dock", "settings"],
+  "tokens": {
+    "accent": "#00e5ff",
+    "accent_soft": "rgba(0, 229, 255, 0.22)",
+    "surface_bg": "#0b1018",
+    "surface_border": "rgba(0, 229, 255, 0.35)",
+    "glow": "rgba(0, 229, 255, 0.45)",
+    "radius_scale": 1.0
+  },
+  "notch": {
+    "mascot_asset": "assets/mascot.png",
+    "mascot_kind": "image",
+    "backdrop_asset": "assets/notch-bg.webp",
+    "label": "Neon Mascot"
+  },
+  "dock": {
+    "wheel_style": "neon-ring",
+    "rim_accent": "#00e5ff",
+    "center_asset": "assets/emblem.png"
+  },
+  "settings": {
+    "card_tint": "rgba(0, 229, 255, 0.08)"
+  },
+  "wallpaper": null,
+  "widgets": null,
+  "taskbar": null
+}
+```
+
+## Atomic Install & Storage Layout
+Validated user packs are staged in a temporary directory inside `<app_data>/skins/`, verified, and atomically renamed to `<app_data>/skins/<safe_id>/`. Built-in packs (`default`, `apex-gt`, `solar-ki`, `chrono-core`) are compiled into the app and cannot be overwritten or deleted.
+
+## Per-Surface Mix-and-Match
+Active assignments are stored in `settings.json` under `skin_slots`:
+
+```json
+"skin_slots": {
+  "notch": "solar-ki",
+  "dock": "chrono-core",
+  "settings": "apex-gt",
+  "wallpaper": "default",
+  "widgets": "default",
+  "taskbar": "default"
+}
+```
+
+When a user skin is deleted, any slot referencing it automatically reverts to `"default"`.

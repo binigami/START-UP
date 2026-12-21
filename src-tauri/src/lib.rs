@@ -12,6 +12,7 @@ mod platform;
 mod preferences;
 mod settings;
 mod shells;
+mod skins;
 mod studio;
 #[cfg(windows)]
 mod tray;
@@ -33,6 +34,11 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
         current: std::sync::Mutex::new(saved.clone()),
     });
     let config_dir = app.path().app_config_dir().map_err(shelf::error)?;
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| config_dir.clone());
+    app.manage(skins::SkinStore::new(&data_dir));
     app.manage(shelf::Shelf::load(&config_dir));
     app.manage(clipboard::Vault::default());
     app.manage(focus::FocusTimer::default());
@@ -99,6 +105,12 @@ pub fn run() {
             phone_bridge::phone_bridge_state,
             phone_bridge::phone_bridge_action,
             phone_bridge::phone_bridge_qr_svg,
+            skins::skins_list,
+            skins::skins_import_pick,
+            skins::skins_delete,
+            skins::skins_apply_slot,
+            skins::skins_apply_pack,
+            skins::skins_resolved_surface,
             media_hud::media_finish,
             media_hud::media_action,
             media::pick_live_video,

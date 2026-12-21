@@ -760,3 +760,34 @@ Nothing committed or pushed. Branch `dev/notch-tray-fixes` has all changes in th
   - Protected assets (`public/cat_sleeping.json`, `public/vendor/lottie.min.js`) diff: empty; attribution scan on added/modified lines: 0 hits.
 - **Deliberate defaults:** `start_with_windows = false`; `COMPANION_DOWNLOAD_URL = "https://startupnotch.app/companion"`; NSIS `installMode = "currentUser"`.
 - **Remaining live Windows 11 checks:** Live toggle of **Start with Windows** verifying `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\StartUpNotch` creation/removal and sign-in launch; live click of **Open Download Page** launching default browser; live NSIS installer build (`npx tauri build --bundles nsis -- --locked`) once NSIS (`makensis.exe`) is provisioned on `D:`/`E:`.
+
+
+---
+
+## 2026-12-21 — Step 20 · Modular Mix-and-Match `.startskin` Skin Engine, Security-Hardened Importer, Per-Surface Skin Slots & 3 Built-In Showcase Packs
+
+- **Security-Hardened `.startskin` Rust Engine (`src-tauri/src/skins/{mod,manifest,archive,builtin}.rs`, `src-tauri/src/settings/skin_fields.rs`, `settings.rs`, `platform/dialog.rs`, `platform/windows/dialog.rs`, `lib.rs`):**
+  - Implemented 100% declarative `.startskin` schema v1 (`docs/STARTSKIN_SPEC.md`) reusing the existing locked `zip` crate with zero new Cargo dependencies.
+  - Added adversarial archive validation (`archive.rs`): 25 MiB max compressed archive, 40 MiB max total uncompressed bytes, 48 max entries, 8 MiB max per asset; blocks Zip-Slip (`..`, absolute/drive/backslash paths, duplicate normalized paths, Unix symlinks); enforces strict allowlist (`manifest.json` + `assets/*.{png,webp,jpg,jpeg,json}`); verifies raster magic bytes via `image::guess_format` and rejects Lottie JS expression keys (`"x"`) and all executable/active extensions (`.js`, `.mjs`, `.html`, `.htm`, `.css`, `.svg`, `.exe`, `.bat`, `.ps1`, etc.).
+  - Added strict CSS token sanitizer (`manifest.rs`) allowing only `#RGB`/`#RGBA`/`#RRGGBB`/`#RRGGBBAA` and numeric `rgb()`/`rgba()` plus clamped finite `radius_scale` (`0.5..=2.0`), rejecting `url(...)`, `expression(...)`, `;`, `{`, `}`, and `@import`.
+  - Added atomic temp-dir → validate → rename install into `<app_data>/skins/<safe_id>/`, export/pack helper (`pack_skin_dir`), protected built-ins (`default`, `apex-gt`, `solar-ki`, `chrono-core`), native `.startskin` file picker (`pick_startskin`), and window-authorized IPC commands (`skins_list`, `skins_import_pick`, `skins_delete`, `skins_apply_slot`, `skins_apply_pack`, `skins_resolved_surface`) emitting `skins:updated`.
+  - Added `skin_slots: SkinSlots` (`notch`, `dock`, `settings`, `wallpaper`, `widgets`, `taskbar`, all defaulting to `"default"`) with lenient deserialization and automatic slot fallback when a user pack is deleted.
+- **Built-In Showcase Packs & Live Per-Surface Skin Runtime (`public/surface/skin-runtime.{js,css}`, `public/index.html`, `public/dock.html`, `public/shells/{notch,dock}.js`):**
+  - Added 3 original showcase packs alongside untouched `default` Obsidian Studio + Sleeping Cat (`cat_sleeping.json`): `apex-gt` (Motorsport carbon-crimson tachometer + sports-coupe silhouette + alloy-caliper wheel), `solar-ki` (Anime Energy radiant amber-gold Ki orb + star-core wheel), and `chrono-core` (Sci-Fi emerald-core reactor + chronometer dial).
+  - Pure CSS custom properties + DOM-API vector/image/Lottie rendering (zero `innerHTML`), auto-honoring `reduce_motion_mode` and quiet mode, with instant restoration of the Sleeping Cat on `default`.
+- **Settings "Skins" Studio Tab & Independent Settings Surface Skinning (`src/services/skins.ts`, `src/features/settings/components/SkinsStudio.tsx`, `Sidebar.tsx`, `SettingsApp.tsx`, `types.ts`, `settings.css`):**
+  - Added **Skins** tab with `"Import .startskin"`, `"Reset All to Default"`, inline rejection error banner, Mix & Match per-surface slot selectors (`Notch`, `Dock`, `Settings`) + muted `"Coming Soon"` pills (`Wallpaper`, `Widgets`, `Taskbar`), and tonal dark-glass pack cards with swatches, `Apply All`, per-surface quick buttons, and `Delete` for user-imported packs.
+- **Files touched:**
+  - Added: `src-tauri/src/skins/{mod,manifest,archive,builtin}.rs`, `src-tauri/src/settings/skin_fields.rs`, `public/surface/skin-runtime.{js,css}`, `src/services/skins.ts`, `src/features/settings/components/SkinsStudio.tsx`, `tests/step20-skins.py`, `docs/STARTSKIN_SPEC.md`
+  - Modified: `src-tauri/src/{lib,settings,platform/dialog,platform/windows/dialog}.rs`, `public/{index.html,dock.html,shells/notch.js,shells/dock.js}`, `src/features/settings/{SettingsApp.tsx,components/Sidebar.tsx,types.ts,settings.css}`, `docs/{FOLDER_STRUCTURE.md,PROGRESS.md}`
+- **Verification (2026-12-21):**
+  - `npm run typecheck`: PASS
+  - `npm run build` (475 modules) + CSP & `dist/` local asset check: PASS (`0` external CDN hits)
+  - Node geometry tests: `step9-wheel-math.mjs` 5/5 PASS; `step13-media-ring.mjs` PASS
+  - All 19 Chromium Playwright suites sequentially: **19/19 suites PASS** (including new `tests/step20-skins.py` 3/3 PASS)
+  - `cargo test --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --lib`: **189/189 PASS**
+  - `cargo clippy --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --all-targets -- -D warnings`: PASS (0 warnings)
+  - `cargo build --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup`: PASS (`D:\Caches\cargo-target\debug\startup.exe`, 24,883,200 bytes @ 2026-12-21 23:38:27)
+  - Protected assets `public/cat_sleeping.json` + `public/vendor/lottie.min.js`: byte-identical (`git diff --stat` empty); attribution scan: `0` hits.
+- **Deliberate defaults:** all 6 `skin_slots` default to `"default"` (`Obsidian Studio`); built-in packs cannot be deleted or overwritten by imported `.startskin` files.
+- **Remaining live Windows 11 checks:** live native `.startskin` file-picker import/delete round-trip on Windows 11, live hot-swap visual check across simultaneously open Notch, Dock, and Settings windows on DWM layered surfaces, and mixed-DPI verification of the 3 showcase packs.

@@ -1,0 +1,636 @@
+//! Modular mix-and-match `.startskin` Skin Engine, store, and Tauri IPC commands.
+pub mod archive;
+pub mod builtin;
+pub mod manifest;
+
+use crate::{
+    platform::dialog,
+    preferences::{self, settings_only},
+    settings::{self, SkinSlots},
+};
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use manifest::{DockSkinConfig, NotchSkinConfig, SettingsSkinConfig, SkinManifest, SkinTokens};
+use serde::Serialize;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+
+pub struct SkinStore {
+    pub root: PathBuf,
+}
+
+impl SkinStore {
+    pub fn new(app_data_dir: &Path) -> Self {
+        Self {
+            root: app_data_dir.join("skins"),
+        }
+    }
+
+    pub fn list_all(&self) -> Vec<SkinSummary> {
+        let mut out: Vec<SkinSummary> = builtin::builtin_manifests()
+            .into_iter()
+            .map(|m| SkinSummary::from_manifest(m, true))
+            .collect();
+
+        if let Ok(entries) = fs::read_dir(&self.root) {
+            let mut user_packs = Vec::new();
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let Some(dir_name) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if dir_name.starts_with('.') || builtin::is_builtin(dir_name) {
+                    continue;
+                }
+                let manifest_path = path.join("manifest.json");
+                let Ok(bytes) = fs::read(&manifest_path) else {
+                    continue;
+                };
+                if let Ok(m) = manifest::parse_and_validate(&bytes, false) {
+                    if m.id == dir_name {
+                        user_packs.push(SkinSummary::from_manifest(m, false));
+                    }
+                }
+            }
+            user_packs.sort_by_key(|a| a.name.to_lowercase());
+            out.extend(user_packs);
+        }
+        out
+    }
+
+    pub fn find(&self, id: &str) -> Option<(SkinManifest, bool, Option<PathBuf>)> {
+        if let Some(m) = builtin::find_builtin(id) {
+            return Some((m, true, None));
+        }
+        manifest::validate_skin_id(id).ok()?;
+        let dir = self.root.join(id);
+        let bytes = fs::read(dir.join("manifest.json")).ok()?;
+        let m = manifest::parse_and_validate(&bytes, false).ok()?;
+        if m.id != id {
+            return None;
+        }
+        Some((m, false, Some(dir)))
+    }
+
+    pub fn delete_user_skin(&self, id: &str) -> Result<(), String> {
+        if builtin::is_builtin(id) {
+            return Err(format!("Built-in skin '{id}' cannot be deleted."));
+        }
+        manifest::validate_skin_id(id)?;
+        let dir = self.root.join(id);
+        if !dir.exists() {
+            return Err(format!("Skin '{id}' is not installed."));
+        }
+        fs::remove_dir_all(&dir).map_err(|e| format!("Failed deleting skin '{id}': {e}"))
+    }
+
+    pub fn resolve_surface(&self, surface: &str, slots: &SkinSlots) -> ResolvedSurfaceSkin {
+        let requested_id = slots.get(surface).unwrap_or("default");
+        let (manifest, is_builtin, dir) = self
+            .find(requested_id)
+            .filter(|(m, _, _)| m.surfaces.iter().any(|s| s == surface))
+            .unwrap_or_else(|| {
+                (
+                    builtin::find_builtin("default").expect("default skin"),
+                    true,
+                    None,
+                )
+            });
+
+        let mut resolved = ResolvedSurfaceSkin {
+            surface: surface.to_string(),
+            skin_id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            builtin: is_builtin,
+            tokens: manifest.tokens.clone(),
+            mascot_kind: None,
+            mascot_data_url: None,
+            mascot_lottie: None,
+            builtin_mascot: None,
+            backdrop_data_url: None,
+            label: None,
+            wheel_style: None,
+            rim_accent: None,
+            center_data_url: None,
+            builtin_emblem: None,
+            card_tint: None,
+            backdrop_style: None,
+        };
+
+        match surface {
+            "notch" => {
+                if let Some(n) = &manifest.notch {
+                    resolved.mascot_kind = n.mascot_kind.clone();
+                    resolved.builtin_mascot = n.builtin_mascot.clone();
+                    resolved.label = n.label.clone();
+                    if let (Some(base), Some(asset)) = (&dir, &n.mascot_asset) {
+                        if n.mascot_kind.as_deref() == Some("lottie")
+                            || asset.to_ascii_lowercase().ends_with(".json")
+                        {
+                            resolved.mascot_kind = Some("lottie".into());
+                            resolved.mascot_lottie = read_safe_json_asset(base, asset);
+                        } else {
+                            resolved.mascot_kind = Some("image".into());
+                            resolved.mascot_data_url = read_safe_image_data_url(base, asset);
+                        }
+                    }
+                    if let (Some(base), Some(asset)) = (&dir, &n.backdrop_asset) {
+                        resolved.backdrop_data_url = read_safe_image_data_url(base, asset);
+                    }
+                }
+            }
+            "dock" => {
+                if let Some(d) = &manifest.dock {
+                    resolved.wheel_style = d.wheel_style.clone();
+                    resolved.rim_accent = d.rim_accent.clone();
+                    resolved.builtin_emblem = d.builtin_emblem.clone();
+                    if let (Some(base), Some(asset)) = (&dir, &d.center_asset) {
+                        resolved.center_data_url = read_safe_image_data_url(base, asset);
+                    }
+                    if let (Some(base), Some(asset)) = (&dir, &d.backdrop_asset) {
+                        resolved.backdrop_data_url = read_safe_image_data_url(base, asset);
+                    }
+                }
+            }
+            "settings" => {
+                if let Some(s) = &manifest.settings {
+                    resolved.card_tint = s.card_tint.clone();
+                    resolved.backdrop_style = s.backdrop_style.clone();
+                    if let (Some(base), Some(asset)) = (&dir, &s.backdrop_asset) {
+                        resolved.backdrop_data_url = read_safe_image_data_url(base, asset);
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        resolved
+    }
+}
+
+fn read_safe_image_data_url(base: &Path, rel: &str) -> Option<String> {
+    let clean = manifest::validate_asset_path("asset", rel).ok()?;
+    let bytes = fs::read(base.join(&clean)).ok()?;
+    if bytes.len() as u64 > archive::MAX_ASSET_BYTES {
+        return None;
+    }
+    let mime = match clean
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())?
+        .as_str()
+    {
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "jpg" | "jpeg" => "image/jpeg",
+        _ => return None,
+    };
+    Some(format!("data:{mime};base64,{}", B64.encode(&bytes)))
+}
+
+fn read_safe_json_asset(base: &Path, rel: &str) -> Option<serde_json::Value> {
+    let clean = manifest::validate_asset_path("asset", rel).ok()?;
+    let bytes = fs::read(base.join(&clean)).ok()?;
+    if bytes.len() as u64 > archive::MAX_ASSET_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SkinSummary {
+    pub id: String,
+    pub name: String,
+    pub author: String,
+    pub version: String,
+    pub category: String,
+    pub description: String,
+    pub surfaces: Vec<String>,
+    pub builtin: bool,
+    pub tokens: SkinTokens,
+    pub notch: Option<NotchSkinConfig>,
+    pub dock: Option<DockSkinConfig>,
+    pub settings: Option<SettingsSkinConfig>,
+}
+
+impl SkinSummary {
+    fn from_manifest(m: SkinManifest, builtin: bool) -> Self {
+        Self {
+            id: m.id,
+            name: m.name,
+            author: m.author,
+            version: m.version,
+            category: m.category,
+            description: m.description,
+            surfaces: m.surfaces,
+            builtin,
+            tokens: m.tokens,
+            notch: m.notch,
+            dock: m.dock,
+            settings: m.settings,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ResolvedSurfaceSkin {
+    pub surface: String,
+    pub skin_id: String,
+    pub name: String,
+    pub builtin: bool,
+    pub tokens: SkinTokens,
+    pub mascot_kind: Option<String>,
+    pub mascot_data_url: Option<String>,
+    pub mascot_lottie: Option<serde_json::Value>,
+    pub builtin_mascot: Option<String>,
+    pub backdrop_data_url: Option<String>,
+    pub label: Option<String>,
+    pub wheel_style: Option<String>,
+    pub rim_accent: Option<String>,
+    pub center_data_url: Option<String>,
+    pub builtin_emblem: Option<String>,
+    pub card_tint: Option<String>,
+    pub backdrop_style: Option<String>,
+}
+
+fn shell_or_settings(win: &WebviewWindow) -> Result<(), String> {
+    if matches!(win.label(), "notch" | "dock" | "settings") {
+        Ok(())
+    } else {
+        Err("local shell or settings window required".into())
+    }
+}
+
+fn emit_skins_updated(app: &AppHandle, slots: &SkinSlots) {
+    let _ = app.emit("skins:updated", slots);
+}
+
+#[tauri::command]
+pub fn skins_list(
+    window: WebviewWindow,
+    store: tauri::State<'_, SkinStore>,
+) -> Result<Vec<SkinSummary>, String> {
+    shell_or_settings(&window)?;
+    Ok(store.list_all())
+}
+
+#[tauri::command]
+pub fn skins_import_pick(
+    app: AppHandle,
+    window: WebviewWindow,
+    store: tauri::State<'_, SkinStore>,
+) -> Result<Option<SkinSummary>, String> {
+    settings_only(&window)?;
+    let chosen = preferences::on_main(&app, move |a| {
+        let win = a
+            .get_webview_window("settings")
+            .ok_or_else(|| "Settings window unavailable.".to_string())?;
+        dialog::pick_startskin(&win)
+    })?;
+    let Some(path) = chosen else {
+        return Ok(None);
+    };
+    let installed = archive::validate_and_install(&path, &store.root)?;
+    let slots = app
+        .state::<settings::Store>()
+        .current
+        .lock()
+        .map_err(|_| "settings lock unavailable".to_string())?
+        .skin_slots
+        .clone();
+    emit_skins_updated(&app, &slots);
+    Ok(Some(SkinSummary::from_manifest(installed.manifest, false)))
+}
+
+#[tauri::command]
+pub fn skins_delete(
+    app: AppHandle,
+    window: WebviewWindow,
+    store: tauri::State<'_, SkinStore>,
+    id: String,
+) -> Result<SkinSlots, String> {
+    settings_only(&window)?;
+    store.delete_user_skin(&id)?;
+    let updated = preferences::change(
+        &app,
+        move |s| {
+            let mut next = s.clone();
+            next.skin_slots.clear_deleted(&id);
+            Ok(next)
+        },
+        None,
+    )?;
+    emit_skins_updated(&app, &updated.skin_slots);
+    Ok(updated.skin_slots)
+}
+
+#[tauri::command]
+pub fn skins_apply_slot(
+    app: AppHandle,
+    window: WebviewWindow,
+    store: tauri::State<'_, SkinStore>,
+    surface: String,
+    skin_id: String,
+) -> Result<SkinSlots, String> {
+    settings_only(&window)?;
+    let surface_norm = surface.trim().to_ascii_lowercase();
+    if !matches!(
+        surface_norm.as_str(),
+        "notch" | "dock" | "settings" | "wallpaper" | "widgets" | "taskbar"
+    ) {
+        return Err(format!("Unsupported skin surface '{surface}'."));
+    }
+    let (manifest, _, _) = store
+        .find(&skin_id)
+        .ok_or_else(|| format!("Skin pack '{skin_id}' is not installed."))?;
+    if !manifest.surfaces.iter().any(|s| s == &surface_norm) && skin_id != "default" {
+        return Err(format!(
+            "Skin '{}' does not include a '{surface_norm}' surface.",
+            manifest.name
+        ));
+    }
+    let updated = preferences::change(
+        &app,
+        move |s| {
+            let mut next = s.clone();
+            next.skin_slots.set(&surface_norm, skin_id);
+            Ok(next)
+        },
+        None,
+    )?;
+    emit_skins_updated(&app, &updated.skin_slots);
+    Ok(updated.skin_slots)
+}
+
+#[tauri::command]
+pub fn skins_apply_pack(
+    app: AppHandle,
+    window: WebviewWindow,
+    store: tauri::State<'_, SkinStore>,
+    skin_id: String,
+) -> Result<SkinSlots, String> {
+    settings_only(&window)?;
+    let (manifest, _, _) = store
+        .find(&skin_id)
+        .ok_or_else(|| format!("Skin pack '{skin_id}' is not installed."))?;
+    let surfaces = manifest.surfaces.clone();
+    let updated = preferences::change(
+        &app,
+        move |s| {
+            let mut next = s.clone();
+            if skin_id == "default" {
+                next.skin_slots = SkinSlots::default();
+            } else {
+                for surface in &surfaces {
+                    next.skin_slots.set(surface, skin_id.clone());
+                }
+            }
+            Ok(next)
+        },
+        None,
+    )?;
+    emit_skins_updated(&app, &updated.skin_slots);
+    Ok(updated.skin_slots)
+}
+
+#[tauri::command]
+pub fn skins_resolved_surface(
+    window: WebviewWindow,
+    store: tauri::State<'_, SkinStore>,
+    settings_store: tauri::State<'_, settings::Store>,
+    surface: String,
+) -> Result<ResolvedSurfaceSkin, String> {
+    shell_or_settings(&window)?;
+    let surface_norm = surface.trim().to_ascii_lowercase();
+    if !matches!(surface_norm.as_str(), "notch" | "dock" | "settings") {
+        return Err(format!("Unsupported live skin surface '{surface}'."));
+    }
+    let slots = settings_store
+        .current
+        .lock()
+        .map_err(|_| "settings lock unavailable".to_string())?
+        .skin_slots
+        .clone();
+    Ok(store.resolve_surface(&surface_norm, &slots))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::{write::SimpleFileOptions, ZipWriter};
+
+    fn sample_png_bytes() -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 59, 78, 255]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        buf
+    }
+
+    fn valid_manifest_json(id: &str) -> String {
+        serde_json::json!({
+            "schema": 1,
+            "id": id,
+            "name": "Neon Pulse",
+            "author": "Test Creator",
+            "version": "1.2.0",
+            "category": "Custom",
+            "description": "Declarative custom test pack.",
+            "surfaces": ["notch", "dock", "settings"],
+            "tokens": {
+                "accent": "#00e5ff",
+                "accent_soft": "rgba(0, 229, 255, 0.22)",
+                "surface_bg": "#0b1018",
+                "surface_border": "rgba(0, 229, 255, 0.35)",
+                "glow": "rgba(0, 229, 255, 0.45)",
+                "radius_scale": 1.0
+            },
+            "notch": {
+                "mascot_asset": "assets/mascot.png",
+                "mascot_kind": "image",
+                "label": "Neon Mascot"
+            },
+            "dock": {
+                "wheel_style": "neon-ring",
+                "rim_accent": "#00e5ff",
+                "center_asset": "assets/mascot.png"
+            },
+            "settings": {
+                "card_tint": "rgba(0, 229, 255, 0.08)"
+            },
+            "wallpaper": { "mode": "future-ambient" }
+        })
+        .to_string()
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = fs::File::create(path).unwrap();
+        let mut w = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, data) in entries {
+            w.start_file(*name, opts).unwrap();
+            w.write_all(data).unwrap();
+        }
+        w.finish().unwrap();
+    }
+
+    #[test]
+    fn valid_startskin_import_resolve_export_delete_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SkinStore::new(tmp.path());
+        let zip_path = tmp.path().join("neon-pulse.startskin");
+        let manifest = valid_manifest_json("neon-pulse");
+        let png = sample_png_bytes();
+        write_zip(
+            &zip_path,
+            &[
+                ("manifest.json", manifest.as_bytes()),
+                ("assets/mascot.png", &png),
+            ],
+        );
+
+        let installed = archive::validate_and_install(&zip_path, &store.root).unwrap();
+        assert_eq!(installed.manifest.id, "neon-pulse");
+        assert!(installed.manifest.wallpaper.is_some());
+
+        let all = store.list_all();
+        assert_eq!(all.len(), 5); // 4 built-ins + 1 imported
+        assert!(all.iter().any(|s| s.id == "neon-pulse" && !s.builtin));
+
+        let mut slots = SkinSlots::default();
+        slots.set("notch", "neon-pulse".into());
+        slots.set("dock", "chrono-core".into());
+        slots.set("settings", "apex-gt".into());
+
+        let notch = store.resolve_surface("notch", &slots);
+        assert_eq!(notch.skin_id, "neon-pulse");
+        assert_eq!(notch.mascot_kind.as_deref(), Some("image"));
+        assert!(notch
+            .mascot_data_url
+            .as_deref()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+
+        let dock = store.resolve_surface("dock", &slots);
+        assert_eq!(dock.skin_id, "chrono-core");
+
+        let settings_skin = store.resolve_surface("settings", &slots);
+        assert_eq!(settings_skin.skin_id, "apex-gt");
+
+        // Export / pack round-trip
+        let exported = tmp.path().join("exported.startskin");
+        archive::pack_skin_dir(&installed.dir, &exported).unwrap();
+        assert!(exported.exists());
+
+        // Delete user skin works
+        store.delete_user_skin("neon-pulse").unwrap();
+        assert!(store.find("neon-pulse").is_none());
+        // Resolving deleted skin falls back cleanly to default
+        let fallback = store.resolve_surface("notch", &slots);
+        assert_eq!(fallback.skin_id, "default");
+    }
+
+    #[test]
+    fn rejects_zip_slip_and_forbidden_extensions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SkinStore::new(tmp.path());
+        let manifest = valid_manifest_json("evil-pack");
+        let png = sample_png_bytes();
+
+        // 1. Zip-Slip
+        let slip = tmp.path().join("slip.startskin");
+        write_zip(
+            &slip,
+            &[
+                ("manifest.json", manifest.as_bytes()),
+                ("../evil.png", &png),
+            ],
+        );
+        let err = archive::validate_and_install(&slip, &store.root).unwrap_err();
+        assert!(err.to_lowercase().contains("unsafe") || err.to_lowercase().contains("traversal"));
+
+        // 2. Forbidden .js, .html, .svg, .exe
+        for bad_name in [
+            "assets/payload.js",
+            "assets/page.html",
+            "assets/vector.svg",
+            "assets/run.exe",
+        ] {
+            let bad_zip = tmp.path().join("bad.startskin");
+            write_zip(
+                &bad_zip,
+                &[
+                    ("manifest.json", manifest.as_bytes()),
+                    ("assets/mascot.png", &png),
+                    (bad_name, b"alert(1)"),
+                ],
+            );
+            let err = archive::validate_and_install(&bad_zip, &store.root).unwrap_err();
+            assert!(
+                err.to_lowercase().contains("forbidden") || err.to_lowercase().contains("blocked"),
+                "expected rejection for {bad_name}, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_css_injection_in_tokens_and_builtin_delete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SkinStore::new(tmp.path());
+
+        for bad_token in [
+            "url(https://evil.example/a.png)",
+            "red; background: url(https://evil)",
+            "expression(alert(1))",
+            "#ff0000; } body { display: none",
+            "@import url(evil.css)",
+        ] {
+            let err = manifest::validate_color_token("tokens.accent", bad_token).unwrap_err();
+            assert!(!err.is_empty());
+        }
+
+        // Rejects deleting built-in skins
+        for id in builtin::BUILTIN_IDS {
+            let err = store.delete_user_skin(id).unwrap_err();
+            assert!(err.contains("cannot be deleted"));
+        }
+    }
+
+    #[test]
+    fn rejects_oversized_entry_and_spoofed_magic_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SkinStore::new(tmp.path());
+        let manifest = valid_manifest_json("spoof-pack");
+
+        // Spoofed PNG (contains JS text instead of PNG magic bytes)
+        let spoof = tmp.path().join("spoof.startskin");
+        write_zip(
+            &spoof,
+            &[
+                ("manifest.json", manifest.as_bytes()),
+                ("assets/mascot.png", b"console.log('not a png')"),
+            ],
+        );
+        let err = archive::validate_and_install(&spoof, &store.root).unwrap_err();
+        assert!(err.to_lowercase().contains("valid png") || err.to_lowercase().contains("magic"));
+
+        // Oversized asset (> 8 MiB uncompressed)
+        let big = tmp.path().join("big.startskin");
+        let huge = vec![b' '; (archive::MAX_ASSET_BYTES as usize) + 64];
+        write_zip(
+            &big,
+            &[
+                ("manifest.json", manifest.as_bytes()),
+                ("assets/mascot.json", &huge),
+            ],
+        );
+        let err = archive::validate_and_install(&big, &store.root).unwrap_err();
+        assert!(err.contains("limit"));
+    }
+}

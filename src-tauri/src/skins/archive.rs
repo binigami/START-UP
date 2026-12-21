@@ -1,0 +1,382 @@
+//! Security-hardened `.startskin` ZIP validator, atomic installer, and exporter.
+use super::builtin;
+use super::manifest::{self, SkinManifest};
+use image::ImageFormat;
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+
+pub const MAX_ARCHIVE_BYTES: u64 = 25 * 1024 * 1024;
+pub const MAX_UNCOMPRESSED_BYTES: u64 = 40 * 1024 * 1024;
+pub const MAX_ENTRIES: usize = 48;
+pub const MAX_ASSET_BYTES: u64 = 8 * 1024 * 1024;
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone)]
+pub struct InstalledSkin {
+    pub manifest: SkinManifest,
+    #[allow(dead_code)]
+    pub dir: PathBuf,
+}
+
+fn validate_entry_path(raw_name: &str) -> Result<Option<String>, String> {
+    if raw_name.is_empty()
+        || raw_name.contains('\0')
+        || raw_name.contains('\\')
+        || raw_name.starts_with('/')
+        || raw_name.contains(':')
+    {
+        return Err(format!("Blocked unsafe archive path '{raw_name}'."));
+    }
+    let parts: Vec<&str> = raw_name.split('/').collect();
+    if parts.contains(&"..") {
+        return Err(format!("Blocked Zip-Slip path traversal '{raw_name}'."));
+    }
+    // Allow benign directory entries like "assets/"
+    if raw_name.ends_with('/') {
+        let dir = raw_name.trim_end_matches('/');
+        if dir == "assets" {
+            return Ok(None);
+        }
+        return Err(format!(
+            "Unsupported directory '{raw_name}' in .startskin archive (only root and assets/ allowed)."
+        ));
+    }
+
+    if raw_name == "manifest.json" {
+        return Ok(Some(raw_name.to_string()));
+    }
+
+    if let Some(file) = raw_name.strip_prefix("assets/") {
+        if file.is_empty() || file.contains('/') || file.starts_with('.') {
+            return Err(format!(
+                "Invalid asset entry '{raw_name}' (must be a direct file in assets/)."
+            ));
+        }
+        let ext = file
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(
+            ext.as_str(),
+            "js" | "mjs" | "cjs" | "html" | "htm" | "css" | "svg" | "exe" | "bat" | "ps1" | "cmd"
+                | "dll" | "vbs" | "sh"
+        ) {
+            return Err(format!(
+                "Blocked executable or active content '{raw_name}' (.{ext} files are strictly forbidden in .startskin packs)."
+            ));
+        }
+        if !matches!(ext.as_str(), "png" | "webp" | "jpg" | "jpeg" | "json") {
+            return Err(format!(
+                "Unsupported file '{raw_name}' in .startskin archive (allowed: png, webp, jpg, jpeg, json)."
+            ));
+        }
+        return Ok(Some(raw_name.to_string()));
+    }
+
+    let ext = raw_name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(
+        ext.as_str(),
+        "js" | "mjs" | "html" | "htm" | "css" | "svg" | "exe" | "bat" | "ps1"
+    ) {
+        return Err(format!(
+            "Blocked executable or active content '{raw_name}' inside .startskin archive."
+        ));
+    }
+
+    Err(format!(
+        "Unexpected root file '{raw_name}' (only manifest.json and assets/* are allowed)."
+    ))
+}
+
+fn verify_raster_magic(name: &str, bytes: &[u8]) -> Result<(), String> {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let expected = match ext.as_str() {
+        "png" => ImageFormat::Png,
+        "webp" => ImageFormat::WebP,
+        "jpg" | "jpeg" => ImageFormat::Jpeg,
+        _ => return Ok(()),
+    };
+    let actual = image::guess_format(bytes)
+        .map_err(|_| format!("Asset '{name}' is not a valid {ext} image."))?;
+    if actual != expected {
+        return Err(format!(
+            "Asset '{name}' magic bytes do not match extension '.{ext}'."
+        ));
+    }
+    Ok(())
+}
+
+fn check_lottie_value(val: &serde_json::Value, depth: usize) -> Result<(), String> {
+    if depth > 64 {
+        return Err("Lottie JSON exceeds safe nesting depth.".into());
+    }
+    match val {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                let kl = k.to_ascii_lowercase();
+                if matches!(kl.as_str(), "script" | "eval" | "function" | "onclick" | "onerror") {
+                    return Err(format!("Lottie JSON contains forbidden key '{k}'."));
+                }
+                // Lottie stores JavaScript expressions under key "x" as a string.
+                if k == "x" && v.is_string() {
+                    return Err("Lottie JSON expressions ('x') are forbidden for security.".into());
+                }
+                check_lottie_value(v, depth + 1)?;
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                check_lottie_value(item, depth + 1)?;
+            }
+        }
+        serde_json::Value::String(s) => {
+            let sl = s.to_ascii_lowercase();
+            if sl.contains("<script") || sl.contains("javascript:") || sl.contains("foreignobject") {
+                return Err("Lottie JSON contains forbidden script-like content.".into());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn verify_lottie_json(name: &str, bytes: &[u8]) -> Result<(), String> {
+    let parsed: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|e| format!("Lottie asset '{name}' is not valid JSON: {e}"))?;
+    if !parsed.is_object() {
+        return Err(format!("Lottie asset '{name}' must be a JSON object."));
+    }
+    check_lottie_value(&parsed, 0)?;
+    Ok(())
+}
+
+/// Validates a `.startskin` ZIP archive against all security & size limits,
+/// then atomically installs it into `<skins_root>/<safe_id>/`.
+pub fn validate_and_install(
+    archive_path: &Path,
+    skins_root: &Path,
+) -> Result<InstalledSkin, String> {
+    let meta = fs::metadata(archive_path)
+        .map_err(|e| format!("Cannot read .startskin archive: {e}"))?;
+    if !meta.is_file() {
+        return Err("Selected .startskin path is not a file.".into());
+    }
+    if meta.len() == 0 || meta.len() > MAX_ARCHIVE_BYTES {
+        return Err(format!(
+            "Archive size exceeds the {} MiB safety limit.",
+            MAX_ARCHIVE_BYTES / (1024 * 1024)
+        ));
+    }
+
+    let file =
+        File::open(archive_path).map_err(|e| format!("Cannot open .startskin archive: {e}"))?;
+    let mut archive =
+        ZipArchive::new(file).map_err(|e| format!("Invalid .startskin ZIP archive: {e}"))?;
+
+    if archive.is_empty() || archive.len() > MAX_ENTRIES {
+        return Err(format!(
+            "Archive entry count ({}) exceeds the {} entry safety limit.",
+            archive.len(),
+            MAX_ENTRIES
+        ));
+    }
+
+    let mut seen_lower = HashSet::new();
+    let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut total_uncompressed: u64 = 0;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Corrupt ZIP entry #{i}: {e}"))?;
+
+        // Reject Unix symlinks (S_IFLNK = 0o120000).
+        if let Some(mode) = entry.unix_mode() {
+            if (mode & 0o170000) == 0o120000 {
+                return Err(format!(
+                    "Blocked symlink entry '{}' inside .startskin archive.",
+                    entry.name()
+                ));
+            }
+        }
+
+        if entry.name_raw() != entry.name().as_bytes() || entry.enclosed_name().is_none() {
+            return Err(format!(
+                "Blocked unsafe archive entry name '{}'.",
+                entry.name()
+            ));
+        }
+
+        let Some(clean_name) = validate_entry_path(entry.name())? else {
+            continue;
+        };
+
+        let lower = clean_name.to_ascii_lowercase();
+        if !seen_lower.insert(lower) {
+            return Err(format!(
+                "Duplicate normalized entry '{clean_name}' in .startskin archive."
+            ));
+        }
+
+        let declared_size = entry.size();
+        if declared_size > MAX_ASSET_BYTES {
+            return Err(format!(
+                "Entry '{clean_name}' exceeds the {} MiB per-asset limit.",
+                MAX_ASSET_BYTES / (1024 * 1024)
+            ));
+        }
+        if total_uncompressed.saturating_add(declared_size) > MAX_UNCOMPRESSED_BYTES {
+            return Err(format!(
+                "Archive uncompressed size exceeds the {} MiB safety limit.",
+                MAX_UNCOMPRESSED_BYTES / (1024 * 1024)
+            ));
+        }
+
+        let mut buf = Vec::with_capacity(declared_size.min(64 * 1024) as usize);
+        (&mut entry)
+            .take(MAX_ASSET_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Failed reading '{clean_name}': {e}"))?;
+
+        if buf.len() as u64 > MAX_ASSET_BYTES || buf.len() as u64 != declared_size {
+            return Err(format!(
+                "Entry '{clean_name}' size mismatch or limit exceeded."
+            ));
+        }
+        total_uncompressed = total_uncompressed.saturating_add(buf.len() as u64);
+        if total_uncompressed > MAX_UNCOMPRESSED_BYTES {
+            return Err(format!(
+                "Archive uncompressed size exceeds the {} MiB safety limit.",
+                MAX_UNCOMPRESSED_BYTES / (1024 * 1024)
+            ));
+        }
+
+        if clean_name.starts_with("assets/") {
+            if clean_name.to_ascii_lowercase().ends_with(".json") {
+                verify_lottie_json(&clean_name, &buf)?;
+            } else {
+                verify_raster_magic(&clean_name, &buf)?;
+            }
+        }
+
+        files.insert(clean_name, buf);
+    }
+
+    let manifest_bytes = files
+        .get("manifest.json")
+        .ok_or_else(|| "Archive is missing root manifest.json.".to_string())?;
+    let manifest = manifest::parse_and_validate(manifest_bytes, false)?;
+
+    if builtin::is_builtin(&manifest.id) {
+        return Err(format!(
+            "Cannot overwrite built-in skin pack '{}'. Choose a unique id.",
+            manifest.id
+        ));
+    }
+
+    for asset in manifest.referenced_assets() {
+        if !files.contains_key(asset) {
+            return Err(format!(
+                "Manifest references missing asset '{asset}' not found in archive."
+            ));
+        }
+    }
+
+    fs::create_dir_all(skins_root)
+        .map_err(|e| format!("Cannot create skins directory: {e}"))?;
+
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_dir = skins_root.join(format!(
+        ".tmp-{}-{}-{}",
+        manifest.id,
+        std::process::id(),
+        seq
+    ));
+    let final_dir = skins_root.join(&manifest.id);
+
+    let write_res: Result<(), String> = (|| {
+        fs::create_dir_all(&tmp_dir).map_err(|e| format!("Create staging dir: {e}"))?;
+        let canonical_manifest = serde_json::to_vec_pretty(&manifest)
+            .map_err(|e| format!("Serialize manifest: {e}"))?;
+        fs::write(tmp_dir.join("manifest.json"), canonical_manifest)
+            .map_err(|e| format!("Write manifest.json: {e}"))?;
+
+        for (rel, bytes) in &files {
+            if rel == "manifest.json" {
+                continue;
+            }
+            let target = tmp_dir.join(rel);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("Create assets dir: {e}"))?;
+            }
+            fs::write(&target, bytes).map_err(|e| format!("Write {rel}: {e}"))?;
+        }
+
+        if final_dir.exists() {
+            fs::remove_dir_all(&final_dir)
+                .map_err(|e| format!("Replace existing skin '{}': {e}", manifest.id))?;
+        }
+        fs::rename(&tmp_dir, &final_dir)
+            .map_err(|e| format!("Finalize skin install '{}': {e}", manifest.id))?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(err);
+    }
+
+    Ok(InstalledSkin {
+        manifest,
+        dir: final_dir,
+    })
+}
+
+/// Packs a validated skin directory into a `.startskin` ZIP archive.
+#[allow(dead_code)]
+pub fn pack_skin_dir(source_dir: &Path, output_zip: &Path) -> Result<(), String> {
+    let manifest_path = source_dir.join("manifest.json");
+    let manifest_bytes =
+        fs::read(&manifest_path).map_err(|e| format!("Read manifest.json: {e}"))?;
+    let manifest = manifest::parse_and_validate(&manifest_bytes, false)?;
+
+    let out = File::create(output_zip).map_err(|e| format!("Create archive: {e}"))?;
+    let mut writer = ZipWriter::new(out);
+    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+
+    writer
+        .start_file("manifest.json", opts)
+        .map_err(|e| format!("Write manifest entry: {e}"))?;
+    writer
+        .write_all(&manifest_bytes)
+        .map_err(|e| format!("Write manifest data: {e}"))?;
+
+    for asset in manifest.referenced_assets() {
+        let full = source_dir.join(asset);
+        let data = fs::read(&full).map_err(|e| format!("Read asset '{asset}': {e}"))?;
+        writer
+            .start_file(asset, opts)
+            .map_err(|e| format!("Write asset entry '{asset}': {e}"))?;
+        writer
+            .write_all(&data)
+            .map_err(|e| format!("Write asset data '{asset}': {e}"))?;
+    }
+
+    writer
+        .finish()
+        .map_err(|e| format!("Finalize .startskin archive: {e}"))?;
+    Ok(())
+}

@@ -1,0 +1,279 @@
+"""Step 20: Modular Mix-and-Match .startskin Skin Engine, Settings Skins Studio,
+and independent per-surface Notch / Dock / Settings skin runtime checks."""
+from pathlib import Path
+from threading import Thread
+import importlib.util
+from playwright.sync_api import expect, sync_playwright
+
+here = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("desktop", here / "step11-compression-ui.py")
+desktop = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(desktop)
+s9 = desktop.s9
+s9.baseline.DIST = here.parent / "dist"
+server = s9.baseline.make_server()
+Thread(target=server.serve_forever, daemon=True).start()
+url = "http://127.0.0.1:" + str(server.server_port)
+
+MOCK_SKINS = """
+window.skinOps = [];
+window.mockSkinSlots = {
+  notch: 'default',
+  dock: 'default',
+  settings: 'default',
+  wallpaper: 'default',
+  widgets: 'default',
+  taskbar: 'default'
+};
+const MOCK_PACKS = [
+  {
+    id: 'default', name: 'Obsidian Studio', author: 'Start Up Studio', version: '1.0.0',
+    category: 'Studio', description: 'Signature dark living glass with the original sleeping cat mascot.',
+    surfaces: ['notch', 'dock', 'settings'], builtin: true,
+    tokens: { accent: '#96afff', accent_soft: 'rgba(150, 175, 255, 0.20)', surface_bg: '#0b0d14', surface_border: 'rgba(255, 255, 255, 0.14)', glow: 'rgba(150, 175, 255, 0.36)', radius_scale: 1.0 }
+  },
+  {
+    id: 'apex-gt', name: 'Apex GT', author: 'Start Up Studio', version: '1.0.0',
+    category: 'Motorsport', description: 'Carbon-crimson tachometer notch, alloy-spoke caliper wheel, and dark cockpit glass.',
+    surfaces: ['notch', 'dock', 'settings'], builtin: true,
+    tokens: { accent: '#ff3b4e', accent_soft: 'rgba(255, 59, 78, 0.22)', surface_bg: '#121015', surface_border: 'rgba(255, 72, 92, 0.36)', glow: 'rgba(255, 59, 78, 0.48)', radius_scale: 0.92 },
+    notch: { label: 'RPM Tachometer', builtin_mascot: 'apex-gt' },
+    dock: { wheel_style: 'alloy-caliper', rim_accent: '#ff3b4e', builtin_emblem: 'apex-gt' },
+    settings: { card_tint: 'rgba(255, 59, 78, 0.08)', backdrop_style: 'carbon-cockpit' }
+  },
+  {
+    id: 'solar-ki', name: 'Solar Ki', author: 'Start Up Studio', version: '1.0.0',
+    category: 'Anime Energy', description: 'Radiant amber-gold Ki energy orb, luminous star-core radial wheel, and twilight aura.',
+    surfaces: ['notch', 'dock', 'settings'], builtin: true,
+    tokens: { accent: '#ffb326', accent_soft: 'rgba(255, 179, 38, 0.24)', surface_bg: '#131022', surface_border: 'rgba(255, 190, 64, 0.38)', glow: 'rgba(255, 146, 24, 0.52)', radius_scale: 1.05 },
+    notch: { label: 'Ki Energy Orb', builtin_mascot: 'solar-ki' },
+    dock: { wheel_style: 'star-core', rim_accent: '#ffb326', builtin_emblem: 'solar-ki' },
+    settings: { card_tint: 'rgba(255, 179, 38, 0.09)', backdrop_style: 'twilight-aura' }
+  },
+  {
+    id: 'chrono-core', name: 'Chrono Core', author: 'Start Up Studio', version: '1.0.0',
+    category: 'Sci-Fi Dial', description: 'Emerald-core reactor emblem, sci-fi chronometer radial dial, and laboratory glass.',
+    surfaces: ['notch', 'dock', 'settings'], builtin: true,
+    tokens: { accent: '#3df58a', accent_soft: 'rgba(61, 245, 138, 0.22)', surface_bg: '#08140e', surface_border: 'rgba(74, 248, 148, 0.36)', glow: 'rgba(61, 245, 138, 0.48)', radius_scale: 1.0 },
+    notch: { label: 'Reactor Core', builtin_mascot: 'chrono-core' },
+    dock: { wheel_style: 'chrono-dial', rim_accent: '#3df58a', builtin_emblem: 'chrono-core' },
+    settings: { card_tint: 'rgba(61, 245, 138, 0.08)', backdrop_style: 'emerald-lab' }
+  }
+];
+const handleSkinsMock = async (cmd, args = {}, fallback) => {
+  if (cmd === 'skins_list') return structuredClone(MOCK_PACKS);
+  if (cmd === 'skins_import_pick') {
+    throw new Error('Blocked executable or active content assets/payload.js inside .startskin archive.');
+  }
+  if (cmd === 'skins_apply_slot') {
+    window.skinOps.push({ cmd, ...args });
+    window.mockSkinSlots[args.surface] = args.skinId;
+    qa.emit('skins:updated', structuredClone(window.mockSkinSlots));
+    return structuredClone(window.mockSkinSlots);
+  }
+  if (cmd === 'skins_apply_pack') {
+    window.skinOps.push({ cmd, ...args });
+    const id = args.skinId;
+    if (id === 'default') {
+      window.mockSkinSlots = { notch: 'default', dock: 'default', settings: 'default', wallpaper: 'default', widgets: 'default', taskbar: 'default' };
+    } else {
+      window.mockSkinSlots.notch = id;
+      window.mockSkinSlots.dock = id;
+      window.mockSkinSlots.settings = id;
+    }
+    qa.emit('skins:updated', structuredClone(window.mockSkinSlots));
+    return structuredClone(window.mockSkinSlots);
+  }
+  if (cmd === 'skins_resolved_surface') {
+    const id = window.mockSkinSlots[args.surface] || 'default';
+    const p = MOCK_PACKS.find(x => x.id === id) || MOCK_PACKS[0];
+    return {
+      surface: args.surface,
+      skin_id: p.id,
+      name: p.name,
+      builtin: p.builtin,
+      tokens: p.tokens,
+      builtin_mascot: p.notch?.builtin_mascot ?? null,
+      label: p.notch?.label ?? null,
+      wheel_style: p.dock?.wheel_style ?? null,
+      rim_accent: p.dock?.rim_accent ?? null,
+      builtin_emblem: p.dock?.builtin_emblem ?? null,
+      card_tint: p.settings?.card_tint ?? null,
+      backdrop_style: p.settings?.backdrop_style ?? null
+    };
+  }
+  return fallback(cmd, args);
+};
+if (window.__TAURI__?.core?.invoke) {
+  const prevInvoke = window.__TAURI__.core.invoke;
+  window.__TAURI__.core.invoke = (cmd, args = {}) => handleSkinsMock(cmd, args, prevInvoke);
+}
+if (window.__TAURI_INTERNALS__?.invoke) {
+  const prevInternals = window.__TAURI_INTERNALS__.invoke;
+  window.__TAURI_INTERNALS__.invoke = (cmd, args = {}) => handleSkinsMock(cmd, args, prevInternals);
+}
+"""
+
+
+def test_settings_skins_studio_mix_and_match_and_import_error(page):
+    s9.ready(page, url, "settings.html")
+    s9.tab(page, "Skins")
+
+    studio = page.locator("[data-testid='skins-studio']")
+    expect(studio).to_be_visible()
+
+    # All 4 built-in packs are rendered
+    for pack_id in ("default", "apex-gt", "solar-ki", "chrono-core"):
+        expect(page.locator(f"[data-skin-card='{pack_id}']")).to_be_visible()
+
+    # Future Coming Soon pills visible
+    expect(page.get_by_text("Wallpaper Coming Soon")).to_be_visible()
+    expect(page.get_by_text("Widgets Coming Soon")).to_be_visible()
+    expect(page.get_by_text("Taskbar Coming Soon")).to_be_visible()
+
+    # Mix & Match: Notch = solar-ki, Dock = chrono-core, Settings = apex-gt
+    page.locator("[data-apply-surface='solar-ki:notch']").click()
+    page.locator("[data-apply-surface='chrono-core:dock']").click()
+    page.locator("[data-apply-surface='apex-gt:settings']").click()
+
+    summary = page.locator("[data-testid='skins-mix-summary']")
+    expect(summary).to_contain_text("Notch: Solar Ki")
+    expect(summary).to_contain_text("Dock: Chrono Core")
+    expect(summary).to_contain_text("Settings: Apex GT")
+
+    # Settings shell independently wears apex-gt
+    expect(page.locator(".shell.studio")).to_have_attribute("data-skin-pack", "apex-gt")
+
+    # Import error feedback shown cleanly inline
+    page.get_by_role("button", name="Import .startskin").click()
+    err = page.locator("[data-testid='skins-error']")
+    expect(err).to_be_visible()
+    expect(err).to_contain_text("payload.js")
+
+    # Reset All to Default clears Settings skin pack
+    page.get_by_role("button", name="Reset All to Default").click()
+    expect(summary).to_contain_text("Notch: Obsidian Studio")
+    expect(summary).to_contain_text("Dock: Obsidian Studio")
+    expect(summary).to_contain_text("Settings: Obsidian Studio")
+    expect(page.locator(".shell.studio")).not_to_have_attribute("data-skin-pack", "apex-gt")
+
+
+def test_notch_skin_tokens_mascot_and_sleeping_cat_restore(page):
+    s9.ready(page, url, "index.html?shell&click")
+    page.evaluate(
+        """window.mockSkinSlots.notch = 'solar-ki';
+        qa.publish({
+          bar_enabled: true,
+          resting_content: 'pet',
+          pet_type: 'cat',
+          pet_behavior: 'sleep',
+          reduce_motion_mode: 'off',
+          skin_slots: { notch: 'solar-ki', dock: 'chrono-core', settings: 'apex-gt', wallpaper: 'default', widgets: 'default', taskbar: 'default' }
+        })"""
+    )
+
+    island = page.locator("#island")
+    expect(island).to_have_attribute("data-skin-pack", "solar-ki")
+    expect(island).to_have_attribute("data-skin-mascot", "true")
+    expect(page.locator("#bar-skin-mascot svg.skin-mascot-svg")).to_be_visible()
+    accent = page.evaluate("getComputedStyle(document.getElementById('island')).getPropertyValue('--skin-accent').trim()")
+    assert accent == "#ffb326", f"expected solar-ki accent #ffb326, got {accent!r}"
+
+    # Switch to apex-gt
+    page.evaluate(
+        """window.mockSkinSlots.notch = 'apex-gt';
+        qa.publish({
+          bar_enabled: true,
+          resting_content: 'pet',
+          pet_type: 'cat',
+          pet_behavior: 'sleep',
+          reduce_motion_mode: 'off',
+          skin_slots: { notch: 'apex-gt', dock: 'chrono-core', settings: 'apex-gt', wallpaper: 'default', widgets: 'default', taskbar: 'default' }
+        })"""
+    )
+    expect(island).to_have_attribute("data-skin-pack", "apex-gt")
+    accent2 = page.evaluate("getComputedStyle(document.getElementById('island')).getPropertyValue('--skin-accent').trim()")
+    assert accent2 == "#ff3b4e", f"expected apex-gt accent #ff3b4e, got {accent2!r}"
+
+    # Restore default -> Sleeping Cat returns cleanly
+    page.evaluate(
+        """window.mockSkinSlots.notch = 'default';
+        qa.publish({
+          bar_enabled: true,
+          resting_content: 'pet',
+          pet_type: 'cat',
+          pet_behavior: 'sleep',
+          reduce_motion_mode: 'off',
+          skin_slots: { notch: 'default', dock: 'chrono-core', settings: 'apex-gt', wallpaper: 'default', widgets: 'default', taskbar: 'default' }
+        })"""
+    )
+    expect(island).not_to_have_attribute("data-skin-pack", "apex-gt")
+    expect(island).not_to_have_attribute("data-skin-mascot", "true")
+    expect(page.locator("#bar-pet")).to_be_visible()
+    expect(page.locator("#bar-skin-mascot svg")).to_have_count(0)
+
+
+def test_dock_independent_skin_preserves_wheel_geometry(page):
+    s9.ready(page, url, "dock.html?shell")
+    page.evaluate(
+        """window.mockSkinSlots.dock = 'chrono-core';
+        qa.publish({
+          dock_enabled: true,
+          reduce_motion_mode: 'off',
+          skin_slots: { notch: 'solar-ki', dock: 'chrono-core', settings: 'apex-gt', wallpaper: 'default', widgets: 'default', taskbar: 'default' }
+        })"""
+    )
+
+    expect(page.locator("html")).to_have_attribute("data-skin-pack", "chrono-core")
+    expect(page.locator("#orb")).to_have_attribute("data-skin-emblem", "true")
+    expect(page.locator("#dock-skin-pack-emblem svg.skin-dock-emblem-svg")).to_be_visible()
+    expect(page.locator("#dock-wheel")).to_have_attribute("data-skin-pack", "chrono-core")
+    expect(page.locator("#dock-wheel")).to_have_attribute("data-skin-wheel-style", "chrono-dial")
+
+    # Open the radial wheel and verify geometry stays intact
+    page.locator("#orb").click()
+    wheel = page.locator("#dock-wheel")
+    expect(wheel).to_have_attribute("data-open", "true")
+    box = wheel.bounding_box()
+    assert box is not None and box["width"] > 180 and abs(box["width"] - box["height"]) < 2, f"wheel geometry broken: {box}"
+
+    # Switch Dock to apex-gt independently
+    page.evaluate(
+        """window.mockSkinSlots.dock = 'apex-gt';
+        qa.publish({
+          dock_enabled: true,
+          reduce_motion_mode: 'off',
+          skin_slots: { notch: 'solar-ki', dock: 'apex-gt', settings: 'apex-gt', wallpaper: 'default', widgets: 'default', taskbar: 'default' }
+        })"""
+    )
+    expect(page.locator("html")).to_have_attribute("data-skin-pack", "apex-gt")
+    expect(page.locator("#dock-wheel")).to_have_attribute("data-skin-wheel-style", "alloy-caliper")
+
+
+def main():
+    tests = [
+        ("settings_skins_studio_mix_and_match_and_import_error", test_settings_skins_studio_mix_and_match_and_import_error),
+        ("notch_skin_tokens_mascot_and_sleeping_cat_restore", test_notch_skin_tokens_mascot_and_sleeping_cat_restore),
+        ("dock_independent_skin_preserves_wheel_geometry", test_dock_independent_skin_preserves_wheel_geometry),
+    ]
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        try:
+            for name, fn in tests:
+                ctx = browser.new_context(viewport={"width": 1120, "height": 760})
+                ctx.add_init_script(desktop.SHELL + MOCK_SKINS)
+                page = ctx.new_page()
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                fn(page)
+                assert not errors, f"{name} page errors: {errors}"
+                ctx.close()
+                print(f"PASS {name}")
+        finally:
+            browser.close()
+            server.shutdown()
+    print(f"Step 20 Skins checks passed ({len(tests)}/{len(tests)}).")
+
+
+if __name__ == "__main__":
+    main()

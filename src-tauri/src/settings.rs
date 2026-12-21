@@ -80,6 +80,8 @@ mod media_fields;
 mod menu;
 mod phone_fields;
 mod shelf_fields;
+mod skin_fields;
+pub use skin_fields::SkinSlots;
 pub use menu::{
     BarAnimSpeed, BarMenuLayout, BarOpenTrigger, BarTabTransition, MenuSlot, WheelAnimSpeed,
     WheelAtmosphere, WheelLabelMode, WheelOpenStyle, WheelShape, WheelSizePreset, WheelTrigger,
@@ -118,6 +120,8 @@ pub struct Settings {
     pub phone_call_autopause: bool,
     #[serde(deserialize_with = "phone_fields::phone_auto_open_links")]
     pub phone_auto_open_links: bool,
+    #[serde(deserialize_with = "skin_fields::skin_slots")]
+    pub skin_slots: SkinSlots,
     #[serde(deserialize_with = "shelf_fields::shelf_enabled")]
     pub shelf_enabled: bool,
     #[serde(deserialize_with = "shelf_fields::shelf_watch_downloads")]
@@ -350,6 +354,7 @@ impl Default for Settings {
             pc_notifications_enabled: true,
             phone_call_autopause: true,
             phone_auto_open_links: false,
+            skin_slots: SkinSlots::default(),
             shelf_enabled: true,
             shelf_watch_downloads: true,
             shelf_downloads_path: "".into(),
@@ -886,7 +891,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .extend(media.as_object().unwrap().clone());
-        let added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false,"start_with_windows":false});
+        let added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false,"start_with_windows":false,"skin_slots":{"notch":"default","dock":"default","settings":"default","wallpaper":"default","widgets":"default","taskbar":"default"}});
         expected
             .as_object_mut()
             .unwrap()
@@ -933,6 +938,45 @@ mod tests {
             .patch(json!({ "start_with_windows": true }))
             .unwrap();
         assert!(patched.start_with_windows);
+    }
+    #[test]
+    fn skin_slots_mix_and_match_and_lenient_deserialization() {
+        let def = Settings::default();
+        assert_eq!(def.skin_slots.notch, "default");
+        assert_eq!(def.skin_slots.dock, "default");
+        assert_eq!(def.skin_slots.settings, "default");
+
+        let mixed = decode_disk(
+            json!({
+                "skin_slots": {
+                    "notch": "solar-ki",
+                    "dock": "chrono-core",
+                    "settings": "apex-gt"
+                }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        assert_eq!(mixed.skin_slots.notch, "solar-ki");
+        assert_eq!(mixed.skin_slots.dock, "chrono-core");
+        assert_eq!(mixed.skin_slots.settings, "apex-gt");
+        assert_eq!(mixed.skin_slots.wallpaper, "default");
+        assert_eq!(mixed.skin_slots.widgets, "default");
+        assert_eq!(mixed.skin_slots.taskbar, "default");
+
+        let recovered = decode_disk(
+            json!({
+                "skin_slots": { "notch": "../evil", "dock": "apex-gt" },
+                "bar_enabled": false
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        assert!(!recovered.bar_enabled);
+        assert_eq!(recovered.skin_slots.notch, "default");
+        assert_eq!(recovered.skin_slots.dock, "apex-gt");
     }
     #[test]
     fn conversion_disk_fields_fail_independently_and_renderer_cannot_replace_engine_paths() {

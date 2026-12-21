@@ -1,6 +1,6 @@
 //! Platform-neutral interface to user-visible pickers and shell open/reveal.
 #[cfg(windows)]
-pub(crate) use super::windows::dialog::{pick, reveal, select_file, shell_open};
+pub(crate) use super::windows::dialog::{pick, pick_startskin, reveal, select_file, shell_open};
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
     Output,
@@ -17,6 +17,9 @@ mod fallback {
     pub(crate) fn select_file(_: &tauri::WebviewWindow) -> Result<Option<PathBuf>, String> {
         Err("The native video picker is available on Windows.".into())
     }
+    pub(crate) fn pick_startskin(_: &tauri::WebviewWindow) -> Result<Option<PathBuf>, String> {
+        Err("The native .startskin picker is available on Windows.".into())
+    }
     pub(crate) fn shell_open(_: &Path) -> Result<(), String> {
         Err("Opening results is available on Windows.".into())
     }
@@ -25,4 +28,4 @@ mod fallback {
     }
 }
 #[cfg(not(windows))]
-pub(crate) use fallback::{pick, reveal, select_file, shell_open};
+pub(crate) use fallback::{pick, pick_startskin, reveal, select_file, shell_open};
