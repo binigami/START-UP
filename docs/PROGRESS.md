@@ -587,3 +587,69 @@ Nothing committed or pushed. Branch `dev/notch-tray-fixes` has all changes in th
   - `cargo clippy --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --all-targets -- -D warnings`: PASS (0 warnings)
   - `cargo build --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup`: PASS (`D:\Caches\cargo-target\debug\startup.exe`, 23,306,240 bytes @ 2026-12-20 11:21:07 PM)
 - **Remaining live Windows 11 checks:** end-to-end live pairing with the upcoming Android Companion app over Wi-Fi/Hotspot TCP, native Windows Bluetooth RFCOMM (`AF_BTH`), and USB `adb forward` without console flash; live clipboard & File Shelf photo staging on Windows 11.
+
+
+## 2026-12-21 — Step 16C-1: Phone Bridge Reliability Overhaul, Fast 3-Tier Failover, 6-Digit OTP Pairing, NotchPixel-Grade Notification Peek & Studio-Glass Phone UI
+
+- **Root causes & fixes:**
+  - **Half-open socket bug & slow disconnect detection:** active sockets lacked explicit read/write timeouts and periodic keepalive probes, allowing stale `Connected` + battery badges to linger after Wi-Fi/BT/USB dropped. Added explicit `2s` socket read/write timeouts, a `3s` `ping`/`pong` keepalive loop, and a hard `7s` `last_rx_at` liveness deadline in `src-tauri/src/phone_bridge/{mod,transport,protocol}.rs`. On timeout or I/O error/EOF, the dead socket closes immediately and triggers fast 3-tier failover (`Wi-Fi 2.5s → Bluetooth 3.0s → USB 2.5s`, total `< 10s`), transitioning cleanly to `Disconnected` with zero stale battery state if all 3 fail.
+  - **Windows Bluetooth RFCOMM reliability (`src-tauri/src/platform/windows/bluetooth.rs`, `adb.rs`):** added a local Windows `RfcommListener` (`AF_BTH` / `BTHPROTO_RFCOMM`) with SDP service registration for our Start Up SPP UUID so Android phones can connect directly to the PC's real `bt_mac` even when Android hides its own MAC; added bonded-device enumeration (`BluetoothFindFirstDevice`/`Next`) to resolve paired phones by name for outbound RFCOMM; bounded outbound RFCOMM connect with non-blocking `select()` and bounded `adb.exe` child execution within the 2.5s budget; exposed `transports: { wifi_ready, bt_ready, usb_ready, active }` + `bt_verified` in state snapshots.
+  - **Larger QR + Manual 6-Digit OTP Pairing (`pairing.rs`, `protocol.rs`, `mod.rs`, `public/tools/phone-panel.{js,css}`, `src/features/settings/components/PhoneFeatures.tsx`):** enlarged the Notch offline QR container to `152×152px` (`>= 148×148px`) with a 1-click **Enlarge QR** toggle (`196×196px` centered card) and added a 6-digit numeric OTP mode (`Show Code`, valid 120s) with unauthenticated `pair_otp_request` / `pair_otp_response` token issuance and instant session promotion over LAN/BT/USB.
+  - **Bidirectional Shared Clipboard (`settings.rs`, `settings/phone_fields.rs`, `src/services/phone.ts`, `phone_bridge/mod.rs`, `phone-panel.js`):** changed default `phone_auto_clipboard` to `true` for new setups (preserving explicit `false`), added `clipboard_ack` confirmation for `PC → Phone` sends (`"Sent to <phone> ✓"`), and added sleek living-glass Notch peek toasts for `Phone → PC` clipboard arrivals.
+  - **NotchPixel-Grade Living-Glass Notification Peek (`public/shells/notch.js`, `public/shells/island.css`, `public/tools/phone-panel.{js,css}`):** upgraded collapsed notification peeks to expand `#island` to `404×80px` with `cubic-bezier(.22, 1, .36, 1)` spring motion, sanitized `icon_b64` (`<= 24 KiB` PNG/WebP data URL) + `accent_hex` rendering in a `40×40px` glowing app icon badge, 2-line clamped body, hover-to-pause `5.5s` auto-dismiss, click-to-open Notifications, and tactile Dismiss button.
+  - **Studio-Glass Phone Tab & Gallery Pagination (`phone-panel.{js,css}`, `protocol.rs`, `mod.rs`):** removed duplicate top-right transport pills, introduced a compact Studio-Hardware header with 3-tier `Wi-Fi / BT / USB` micro-dots and SVG battery micro-ring, added a persistent Live Clipboard Strip, calm empty notification card, and paginated Recent Photos (`offset`, `limit: 24`, `has_more`, **"Load more photos"** button + `✓ Saved` checkmark feedback).
+- **Files touched:**
+  - `src-tauri/src/phone_bridge/{mod,pairing,protocol,transport}.rs`
+  - `src-tauri/src/platform/windows/{bluetooth,adb}.rs`
+  - `src-tauri/src/settings.rs`, `src-tauri/src/settings/phone_fields.rs`
+  - `public/shells/{notch.js,island.css}`, `public/tools/phone-panel.{js,css}`
+  - `src/services/phone.ts`, `src/features/settings/components/PhoneFeatures.tsx`
+  - `docs/PHONE_BRIDGE_PROTOCOL.md`, `tests/step16-phone-focus.py`, `docs/PROGRESS.md`
+- **Verification (2026-12-21):**
+  - `npm run typecheck`: PASS
+  - `npm run build` + CSP & local `dist/` asset check: PASS (`0` external CDN hits)
+  - Node geometry tests: `step9-wheel-math.mjs` 5/5 PASS; `step13-media-ring.mjs` PASS
+  - All 17 Chromium suites sequentially: **166/166 PASS** (`step16-phone-focus.py` 3/3, `step82-browser.py` 10/10, `step9-browser.py` 16/16, `step10-browser.py` 6/6, `step10-shells.py` 18/18, `step101-conversion.py` 6/6, `step101-settings.py` 10/10, `step101-shell-effects.py` 4/4, `step101-wheel.py` 6/6, `step11-compression-ui.py` 14/14, `step11-motion.py` 6/6, `step12-inline.py` 28/28, `step12-motion.py` 10/10, `step13-media-ui.py` 6/6, `step14-ui.py` 16/16, `step15-focus-motion.py` 3/3, `reliability_browser.py` 4/4)
+  - `cargo test --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --lib`: **157/157 PASS**
+  - `cargo clippy --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --all-targets -- -D warnings`: PASS (0 warnings)
+  - `cargo build --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup`: PASS (`D:\Caches\cargo-target\debug\startup.exe`, 23,429,120 bytes @ 2026-12-21 1:35:15 AM)
+- **Deliberate defaults:** `phone_auto_clipboard` defaults to `true` for new setups (respects explicit `false`); gallery page size defaults to `24` (`MAX_GALLERY_TOTAL = 200`); notification peek auto-dismiss is `5.5s` (paused on hover); OTP TTL is `120s`.
+- **Remaining live Windows 11 checks:** end-to-end live pairing with Step 16C-2 Android Companion via QR and 6-digit OTP over Wi-Fi/Hotspot TCP, PC RFCOMM SDP server (`AF_BTH`), and USB ADB; live 7s unplug/airplane-mode failover timing; live bidirectional clipboard & app-icon notification peek rendering on Windows 11.
+
+
+### 2026-12-21 — Step 16D-1: Multi-Audit P0/P1 Hardening (USB Audio eMultimedia, Gallery Data Safety, Framing/Session Reliability, Pairing Leases/CSPRNG & Combined-Feature UI Collisions)
+- **What changed (root cause + fix):**
+  - **USB Audio Volume (`src-tauri/src/platform/windows/audio_output.rs`):** root cause was hardcoded `eConsole` endpoint activation, a duplicate `Self::console()` call in `volume_op`, and silent `SendInput` fallback masking failed Core Audio writes. Fixed endpoint resolution to prefer explicit selected device ID, then `eMultimedia`, then `eConsole`; removed `SendInput` fallback so stalled/unsupported writes return explicit `Err`; hardened `Policy::new()` with `IUnknown::query` (`QueryInterface`) and null vtable/slot validation; added unit tests for role fallback and error reporting.
+  - **Gallery Data Safety & Honest Save Receipts (`src-tauri/src/phone_bridge/mod.rs`, `public/tools/phone-panel.js`):** root cause was overwriting files with duplicate display names, accepting unsolicited `gallery_file` frames, trusting wire extensions, and marking photos `"✓ Saved"` when merely queued. Fixed with `(session_gen, photo_id)` pending-request tracking, image magic-byte validation (`JPEG/PNG/WebP/GIF/BMP`, `<= 16 MiB`) with locally derived extensions, atomic temp-file + `persist_noclobber` sequential naming in `phone_gallery/`, rollback on disabled Shelf or failed `shelf::land`, and distinct `phone:gallery_save_result { id, ok, reason? }` events driving `"Saving…"` → `"✓ Saved"` in the UI.
+  - **Phone Bridge Framing, Liveness, Sessions, Pairing, CSPRNG & Clipboard (`src-tauri/src/phone_bridge/{mod,pairing,protocol,transport}.rs`, `src-tauri/src/platform/windows/{crypto,net,adb,mod}.rs`, `src/features/settings/components/PhoneFeatures.tsx`):**
+    - Replaced `read_frame` in the active session loop with stateful incremental `FrameReader` so 2s mid-frame timeouts never discard partial bytes and healthy slow transfers (> 7s RFCOMM) refresh liveness while allowing `ping`/`pong`.
+    - Added monotonic `session_generation` guards across state commits, incoming frames, and exit cleanup; added bounded best-effort `unpair` flush, consistent state clearing (`last_clipboard`, notifications, gallery, pending fetches) on local/remote unpair and disable, and surfaced config persistence errors.
+    - Made `LinkLost` respect backoff (no tight spin loop); updated `adb.rs` to filter emulators/wireless ADB, target `-s <serial>`, and clean up owned forwards on disconnect/drop; updated `net.rs` via `GetIfTable2` to exclude virtual adapters (WSL/Hyper-V/vEthernet/Docker/VPN/TAP/TUN) and rank physical Wi-Fi/Hotspot IPv4s first.
+    - Replaced single boolean `pairing_listening` with per-window `pairing_leases` (`notch`, `settings`), narrowed pairing/unpair actions away from `dock`, redacted pairing secrets from routine `phone:updated` broadcasts, and updated `PhoneFeatures.tsx` to acquire/release the `settings` lease and show real IPC errors instead of a demo QR.
+    - Added Windows OS CSPRNG (`BCryptGenRandom` in `platform/windows/crypto.rs`, zero new crates) for 256-bit tokens and unbiased rejection-sampled 6-digit OTPs, with strict 5-attempt lockout + 15s cooldown.
+    - Added `op_id` + `status` (`copied` / `stored_only` / `write_failed`) to `clipboard_push`/`clipboard_ack`, enforced 256 KiB cap before queueing, made `phone_bridge_action` `async` with `spawn_blocking` ACK wait, preserved full notification IDs (no 96-char truncation), and skipped redundant `phone:updated` broadcasts on unchanged 3s heartbeats.
+  - **5 Combined-Feature UI & Motion Collisions (`public/shells/notch.js`, `public/tools/{desktop-tools,focus-panel,phone-panel,conversion-shell}.js`, `public/surface/living-glass.js`, `public/menus/bar-menu.js`, `public/media/media-panel.js`):**
+    1. Clear active/paused Phone Peek on `conversion:drag` and `visibility(false)`.
+    2. Close `PhoneHUD` and `FocusHUD` whenever `DesktopTools` opens `shelf`/`clipboard` (via `tools:opened`).
+    3. Keep Notch open during Focus inline `MM:SS` editing (`!focusHud.editing` in `scheduleFold()`).
+    4. Route all `tool-tab` switches through one shell-owned `openTab` router in `notch.js` (zero recursive re-dispatch).
+    5. Honor explicit `reduce_motion_mode: "off"` across `living-glass.js` and sibling motion modules instead of blindly OR-ing OS `prefers-reduced-motion`.
+  - **Docs & scaffold cleanup:** removed unused 0-byte `src/services/events.ts`; updated `docs/PHONE_BRIDGE_PROTOCOL.md` and `docs/FOLDER_STRUCTURE.md`.
+- **Files touched:**
+  - `src-tauri/src/platform/windows/{audio_output,crypto,net,adb,mod}.rs`
+  - `src-tauri/src/phone_bridge/{mod,pairing,protocol,transport}.rs`
+  - `public/tools/{phone-panel,focus-panel,desktop-tools,conversion-shell}.js`
+  - `public/shells/notch.js`, `public/surface/living-glass.js`, `public/menus/bar-menu.js`, `public/media/media-panel.js`
+  - `src/features/settings/components/PhoneFeatures.tsx`, deleted `src/services/events.ts`
+  - `docs/{PHONE_BRIDGE_PROTOCOL,FOLDER_STRUCTURE,PROGRESS}.md`, `tests/{step15-focus-motion,step16-phone-focus}.py`
+- **Verification (2026-12-21):**
+  - `npm run typecheck`: PASS
+  - `npm run build` + CSP & `dist/` local asset check: PASS (`0` external URL hits)
+  - Node geometry tests: `step9-wheel-math.mjs` 5/5 PASS; `step13-media-ring.mjs` PASS
+  - All 17 Chromium suites sequentially: **17/17 suites PASS** (including `step15-focus-motion.py` 3/3 and `step16-phone-focus.py` 3/3 with new regression checks for honest gallery save receipt, Phone Peek clear on drag, non-recursive tab switching, and Focus mouse-out during inline edit)
+  - `cargo test --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --lib`: **163/163 PASS**
+  - `cargo clippy --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --all-targets -- -D warnings`: PASS (0 warnings)
+  - `cargo build --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup`: PASS (`D:\Caches\cargo-target\debug\startup.exe`, 23,549,952 bytes @ 2026-12-21 15:30:45)
+  - Protected assets (`public/cat_sleeping.json`, `public/vendor/lottie.min.js`) diff empty; attribution scan `0` hits.
+- **Deliberate defaults:** OTP max attempts `5` with `15s` lockout cooldown; clipboard text cap `256 KiB`; gallery file cap `16 MiB` with magic-byte MIME validation and no-clobber naming; routine `phone:updated` broadcasts always redact pairing secrets.
+- **Remaining live Windows 11 checks:** USB audio DAC/headset volume control with `eMultimedia` role; live Step 16D-2 Android Companion pairing via Settings lease + 6-digit OTP lockout + slow RFCOMM gallery download (> 7s) + `op_id` clipboard ACK round-trip; live physical NIC filtering when WSL/Hyper-V/VPN adapters are active.

@@ -13,4 +13,5 @@ pub(crate) mod transfer;
 pub(crate) mod watchers;
 pub(crate) mod bluetooth;
 pub(crate) mod adb;
+pub(crate) mod crypto;
 pub(crate) mod net;

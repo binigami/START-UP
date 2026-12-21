@@ -47,12 +47,10 @@
  }
  function open(k,auto=false){
  if(k==='settings'){stop();settings();return}
- if(k==='media'){close();media.open();return}
- if(k==='focus'){close();host.dispatchEvent(new CustomEvent('tool-tab',{bubbles:true,detail:'focus'}));return}
- if(k==='phone'){close();host.dispatchEvent(new CustomEvent('tool-tab',{bubbles:true,detail:'phone'}));return}
  if(!['shelf','clipboard'].includes(k))return;
  if(!auto){stop();highlight='';peek=false}
- media.close();view=k;rows=[];index=0;filter='All';search='';selected=[];confirm=false;
+ media.close();host.dispatchEvent(new CustomEvent('tools:opened',{detail:k}));
+ view=k;rows=[];index=0;filter='All';search='';selected=[];confirm=false;
  if(radial)root.classList.add('mh','mh-wheel');host.dataset.tools=k;root.hidden=false;render();void refresh()
  }
  async function refresh(){
@@ -110,7 +108,7 @@
  const header=node('div','dt-header');root.append(header);
  header.append(button('Back',back,'grid'));
  for(const [k,title,glyph] of [['media','Media','music'],['shelf','Shelf','shelf'],['clipboard','Clipboard','clipboard'],...(get()?.focus_enabled!==false?[['focus','Focus','focus']]:[]),...(get()?.phone_bridge_enabled!==false?[['phone','Phone','phone']]:[]),['settings','Settings','settings']]){
- const b=button(title,()=>open(k),glyph);b.dataset.active=String(current()===k);header.append(b)
+ const b=button(title,()=>host.dispatchEvent(new CustomEvent('tool-tab',{bubbles:true,detail:k})),glyph);b.dataset.active=String(current()===k);header.append(b)
  }
  header.append(node('b','dt-caption',view==='merge'?'Merge PDF':view==='shelf'?'Shelf':'Clipboard'));
  if(disabled(current())){root.append(button('Enable '+view+' in Settings',settings));return}
@@ -132,7 +130,6 @@
  root.addEventListener('pointerup',schedule,{signal});
  root.addEventListener('focusin',()=>clearTimeout(timeout),{signal});
  root.addEventListener('focusout',schedule,{signal});
- host.addEventListener('tool-tab',e=>open(e.detail),{signal});
  window.addEventListener('keydown',e=>{if(view&&e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();back()}},{capture:true,signal});
  async function landed(payload){
  if(current()==='shelf')await refresh();

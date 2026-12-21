@@ -2,13 +2,16 @@
 //! Strictly applies `CREATE_NO_WINDOW` (`0x0800_0000`) so no console window ever flashes.
 
 use std::{
+    io::Read,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     os::windows::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const ADB_CMD_TIMEOUT: Duration = Duration::from_millis(1200);
 
 /// Locates `adb.exe` on PATH or common Android SDK install directories.
 pub fn find_adb() -> Option<PathBuf> {
@@ -34,58 +37,147 @@ pub fn find_adb() -> Option<PathBuf> {
 }
 
 fn run_adb_silent(adb: &PathBuf, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(adb)
+    let mut child = Command::new(adb)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
+        .spawn()
         .map_err(|e| format!("ADB launch failed: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            "ADB command failed".into()
-        } else {
-            err
-        });
+
+    let deadline = Instant::now() + ADB_CMD_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let mut stdout_buf = Vec::new();
+                let mut stderr_buf = Vec::new();
+                if let Some(mut out) = child.stdout.take() {
+                    let _ = out.read_to_end(&mut stdout_buf);
+                }
+                if let Some(mut err) = child.stderr.take() {
+                    let _ = err.read_to_end(&mut stderr_buf);
+                }
+                if !status.success() {
+                    let err = String::from_utf8_lossy(&stderr_buf).trim().to_string();
+                    return Err(if err.is_empty() {
+                        "ADB command failed".into()
+                    } else {
+                        err
+                    });
+                }
+                return Ok(String::from_utf8_lossy(&stdout_buf).into_owned());
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("ADB timed out".into());
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("ADB wait failed: {e}"));
+            }
+        }
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Parses `adb devices` output and returns true if at least one authorized `device` is connected.
-pub fn has_authorized_device(devices_output: &str) -> bool {
+/// Parses `adb devices` output and returns authorized physical USB device serials
+/// (excluding emulators and wireless ADB endpoints).
+pub fn parse_physical_serials(devices_output: &str) -> Vec<String> {
     devices_output
         .lines()
         .skip(1)
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .any(|line| {
+        .filter_map(|line| {
             let mut parts = line.split_whitespace();
-            let _serial = parts.next();
-            matches!(parts.next(), Some("device"))
+            let serial = parts.next()?;
+            let state = parts.next()?;
+            if state != "device" {
+                return None;
+            }
+            // Exclude emulators and wireless TCP/mDNS ADB endpoints
+            if serial.starts_with("emulator-")
+                || serial.contains(':')
+                || serial.contains("._adb-tls-")
+            {
+                return None;
+            }
+            Some(serial.to_string())
         })
+        .collect()
 }
 
-/// Checks for an attached USB Android device, sets up `adb forward tcp:<port> tcp:<port>`,
-/// and returns `127.0.0.1:<port>` ready for TCP connection.
-pub fn probe_and_forward(adb_port: u16) -> Result<SocketAddr, String> {
-    let adb = find_adb().ok_or_else(|| "ADB not installed".to_string())?;
-    let devices = run_adb_silent(&adb, &["devices"])?;
-    if !has_authorized_device(&devices) {
+/// Selects the explicit target USB serial from `adb devices` output.
+pub fn select_physical_serial(
+    devices_output: &str,
+    preferred_serial: Option<&str>,
+) -> Result<String, String> {
+    let serials = parse_physical_serials(devices_output);
+    if serials.is_empty() {
         return Err("No USB phone detected".into());
     }
+    if let Some(pref) = preferred_serial.filter(|s| !s.trim().is_empty()) {
+        if serials.iter().any(|s| s == pref) {
+            return Ok(pref.to_string());
+        }
+    }
+    if serials.len() == 1 {
+        return Ok(serials[0].clone());
+    }
+    Err("Multiple USB devices attached — unable to determine paired phone".into())
+}
+
+/// Fast non-blocking check for whether an authorized physical USB Android device is attached via ADB.
+pub fn is_usb_device_ready() -> bool {
+    let Some(adb) = find_adb() else {
+        return false;
+    };
+    run_adb_silent(&adb, &["devices"])
+        .map(|out| has_authorized_device(&out))
+        .unwrap_or(false)
+}
+
+/// Parses `adb devices` output and returns true if at least one authorized physical `device` is connected.
+pub fn has_authorized_device(devices_output: &str) -> bool {
+    !parse_physical_serials(devices_output).is_empty()
+}
+
+/// Checks for an attached physical USB Android device, sets up `adb -s <serial> forward tcp:<port> tcp:<port>`,
+/// and returns `(127.0.0.1:<port>, serial)` ready for TCP connection.
+pub fn probe_and_forward(
+    adb_port: u16,
+    preferred_serial: Option<&str>,
+) -> Result<(SocketAddr, String), String> {
+    let adb = find_adb().ok_or_else(|| "ADB not installed".to_string())?;
+    let devices = run_adb_silent(&adb, &["devices"])?;
+    let serial = select_physical_serial(&devices, preferred_serial)?;
     let spec = format!("tcp:{adb_port}");
-    run_adb_silent(&adb, &["forward", &spec, &spec])?;
-    Ok(SocketAddr::V4(SocketAddrV4::new(
-        Ipv4Addr::LOCALHOST,
-        adb_port,
-    )))
+    run_adb_silent(&adb, &["-s", &serial, "forward", &spec, &spec])?;
+    Ok((
+        SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, adb_port)),
+        serial,
+    ))
+}
+
+/// Best-effort cleanup of an owned `adb forward` rule on disconnect or shutdown.
+pub fn remove_forward(serial: &str, adb_port: u16) {
+    if serial.trim().is_empty() {
+        return;
+    }
+    let Some(adb) = find_adb() else {
+        return;
+    };
+    let spec = format!("tcp:{adb_port}");
+    let _ = run_adb_silent(&adb, &["-s", serial, "forward", "--remove", &spec]);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::has_authorized_device;
+    use super::{has_authorized_device, parse_physical_serials, select_physical_serial};
 
     #[test]
     fn parses_adb_devices_output() {
@@ -97,5 +189,24 @@ mod tests {
 
         let empty = "List of devices attached\n\n";
         assert!(!has_authorized_device(empty));
+    }
+
+    #[test]
+    fn filters_emulators_wireless_and_selects_explicit_serial() {
+        let mixed = "List of devices attached\n\
+            emulator-5554\tdevice\n\
+            192.168.1.44:5555\tdevice\n\
+            R58N123456A\tdevice\n";
+        assert_eq!(parse_physical_serials(mixed), vec!["R58N123456A"]);
+        assert_eq!(select_physical_serial(mixed, None).unwrap(), "R58N123456A");
+
+        let multi = "List of devices attached\n\
+            R58N111111A\tdevice\n\
+            R58N222222B\tdevice\n";
+        assert!(select_physical_serial(multi, None).is_err());
+        assert_eq!(
+            select_physical_serial(multi, Some("R58N222222B")).unwrap(),
+            "R58N222222B"
+        );
     }
 }

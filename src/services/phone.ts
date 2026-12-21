@@ -9,7 +9,7 @@ export interface PhoneSettings {
 
 export const phoneDefaults: PhoneSettings = {
   phone_bridge_enabled: true,
-  phone_auto_clipboard: false,
+  phone_auto_clipboard: true,
   phone_notifications_enabled: true,
 };
 
@@ -31,6 +31,19 @@ export type PhoneConnectionState =
       tried: { wifi: string; bluetooth: string; usb: string };
     };
 
+export interface TransportReadiness {
+  wifi_ready: boolean;
+  bt_ready: boolean;
+  usb_ready: boolean;
+  active: "wifi" | "bluetooth" | "usb" | "none" | string;
+}
+
+export interface OtpChallenge {
+  code: string;
+  formatted: string;
+  expires_at: number;
+}
+
 export interface PairedPhoneDevice {
   phone_name: string;
   phone_bt_mac?: string | null;
@@ -41,6 +54,8 @@ export interface PairedPhoneDevice {
 export interface PhoneBridgeSnapshot {
   enabled: boolean;
   connection: PhoneConnectionState;
+  transports: TransportReadiness;
+  bt_verified: boolean;
   paired: PairedPhoneDevice | null;
   notifications: Array<{
     id: string;
@@ -48,6 +63,8 @@ export interface PhoneBridgeSnapshot {
     title: string;
     text: string;
     timestamp: number;
+    icon_b64?: string | null;
+    accent_hex?: string | null;
   }>;
   gallery: Array<{
     id: string;
@@ -58,9 +75,15 @@ export interface PhoneBridgeSnapshot {
     timestamp: number;
     thumb_data_url: string;
   }>;
-  last_clipboard: { text: string; timestamp: number } | null;
+  gallery_has_more: boolean;
+  last_clipboard: {
+    text: string;
+    timestamp: number;
+    direction?: "from_phone" | "from_pc" | string;
+  } | null;
   qr_svg: string;
   manual_code: string;
+  otp: OtpChallenge | null;
   pc_name: string;
   port: number;
   adb_port: number;
@@ -77,12 +100,16 @@ const PREVIEW_QR_SVG =
 export const previewPhoneSnapshot: PhoneBridgeSnapshot = {
   enabled: true,
   connection: { status: "unpaired" },
+  transports: { wifi_ready: true, bt_ready: true, usb_ready: false, active: "none" },
+  bt_verified: false,
   paired: null,
   notifications: [],
   gallery: [],
+  gallery_has_more: false,
   last_clipboard: null,
   qr_svg: PREVIEW_QR_SVG,
   manual_code: "STARTUP-PAIR-PREVIEW",
+  otp: null,
   pc_name: "This PC",
   port: 47821,
   adb_port: 47822,
@@ -95,13 +122,14 @@ export const phoneBridgeApi = {
   },
   async action(
     action: string,
-    extra?: { id?: string; text?: string },
+    extra?: { id?: string; text?: string; offset?: number },
   ): Promise<PhoneBridgeSnapshot> {
     if (browserPreview) return previewPhoneSnapshot;
     return call<PhoneBridgeSnapshot>("phone_bridge_action", {
       action,
       id: extra?.id ?? null,
       text: extra?.text ?? null,
+      offset: extra?.offset ?? null,
     });
   },
   subscribe(cb: (snap: PhoneBridgeSnapshot) => void): Promise<() => void> {

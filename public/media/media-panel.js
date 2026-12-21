@@ -124,7 +124,8 @@
  root.dataset.playing=String(t.playing&&!document.hidden);root.dataset.fluid=String(s.motion_profile==='fluid');
  root.dataset.view=output?'output':'player';
  root.replaceChildren();root.dataset.style=s.media_progress_style||'wave';
- root.dataset.quiet=String(s.reduce_motion_mode==='on'||s.motion_profile==='battery'||document.documentElement.dataset.quiet==='true'||document.documentElement.dataset.coreReduced==='true');
+ const motionMode=s.reduce_motion_mode??document.documentElement.dataset.motionMode;
+ root.dataset.quiet=String(motionMode==='on'||s.motion_profile==='battery'||document.documentElement.dataset.quiet==='true'||document.documentElement.dataset.coreReduced==='true'||(motionMode!=='off'&&matchMedia('(prefers-reduced-motion: reduce)').matches));
  root.dataset.omni=String(s.dock_skin==='omnitrix'&&s.wheel_omnitrix_green_ring!==false);
  const names={prev:'Previous',play:t.playing?'Pause':'Play',next:'Next',loop:'Loop '+(t.repeat||'off'),down:'Vol −',up:'Vol +',mute:volume.muted?'Muted':volume.level+'%',output:'Output'};
  function button(k,fn=()=>send(k),title=names[k]){
@@ -180,12 +181,12 @@
  const [x,y]=coords(f,phase);dot.setAttribute(ring?'cx':'x',ring?x:x-2);if(ring)dot.setAttribute('cy',y)
  }
  draw=n=>{f=t.duration_ms?Math.min(1,n/t.duration_ms):0;paint(false)};
- if(!ring&&flatten&&style==='wave'&&root.dataset.quiet==='false'&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+ if(!ring&&flatten&&style==='wave'&&root.dataset.quiet==='false'){
  const start=performance.now();
  function settle(now){amplitude=Math.max(0,1-(now-start)/230);paint(true);if(amplitude)frame=requestAnimationFrame(settle)}
  frame=requestAnimationFrame(settle)
  }
- if(style==='wave'&&t.playing&&t.duration_ms&&s.media_progress_wave_animate!==false&&root.dataset.quiet==='false'&&!document.hidden&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+ if(style==='wave'&&t.playing&&t.duration_ms&&s.media_progress_wave_animate!==false&&root.dataset.quiet==='false'&&!document.hidden){
  function stepWave(){
  waveTimer=null;
  if(!active||document.hidden||!root.isConnected||root.closest('[data-quiet=true]')||document.documentElement.dataset.shown==='false')return;

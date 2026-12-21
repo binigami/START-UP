@@ -88,12 +88,13 @@
 
     const isQuiet = () => {
       const s = getSettings?.() || {};
+      const mode = s.reduce_motion_mode ?? document.documentElement.dataset.motionMode;
       return (
-        s.reduce_motion_mode === 'on' ||
+        mode === 'on' ||
         s.motion_profile === 'battery' ||
         document.documentElement.dataset.quiet === 'true' ||
         document.documentElement.dataset.coreReduced === 'true' ||
-        matchMedia('(prefers-reduced-motion: reduce)').matches
+        (mode !== 'off' && matchMedia('(prefers-reduced-motion: reduce)').matches)
       );
     };
 
@@ -234,11 +235,13 @@
       const clamped = Math.max(0, Math.floor(Number(state.remaining_secs) || 0));
       const m = Math.floor(clamped / 60);
       const s = clamped % 60;
+      const wasEditing = !!editing;
       if (!editing) {
         draftMin = String(m).padStart(2, '0');
         draftSec = String(s).padStart(2, '0');
       }
       editing = part;
+      if (!wasEditing) hooks.onEditChange?.(true);
       if (state.phase === 'running') {
         void dispatch('pause');
       }
@@ -254,6 +257,7 @@
       if (!editing) return;
       editing = null;
       switchingField = false;
+      hooks.onEditChange?.(false);
       render();
     }
 
@@ -266,6 +270,7 @@
       const finalSec = total % 60;
       editing = null;
       switchingField = false;
+      hooks.onEditChange?.(false);
       void dispatch('set_custom', null, finalMin, finalSec);
     }
 
@@ -490,12 +495,14 @@
 
     function close() {
       if (!active) return;
+      const wasEditing = !!editing;
       editing = null;
       switchingField = false;
       active = false;
       root.hidden = true;
       root.replaceChildren();
       delete host.dataset.focusPanel;
+      if (wasEditing) hooks.onEditChange?.(false);
     }
 
     function back() {
@@ -548,6 +555,7 @@
       sync,
       destroy,
       get active() { return active; },
+      get editing() { return !!editing; },
       get running() { return state.phase === 'running'; },
     };
   }

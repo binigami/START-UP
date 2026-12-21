@@ -31,7 +31,7 @@
     let settings={},enabled=[],selected='',moreId='',lastSig='',open=false,clearTimer=0,activeFx;
     const controller=new AbortController(),signal=controller.signal;
     const prefers=matchMedia('(prefers-reduced-motion: reduce)');
-    const quiet=()=>root.dataset.quiet==='true'||prefers.matches;
+    const quiet=()=>root.dataset.quiet==='true'||(settings.reduce_motion_mode!=='off'&&document.documentElement.dataset.motionMode!=='off'&&prefers.matches);
     function choose(){
       const want=settings.bar_default_slot&&settings.bar_default_slot!=='last_used'?settings.bar_default_slot:previous;
       return enabled.find(s=>s.id===want)?.id||enabled[0]?.id||'';

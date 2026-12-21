@@ -352,3 +352,34 @@ html[data-theme="glass"] .island[data-s="idle"][data-trigger-hover="true"]:is([d
 #bar-conversion{position:absolute;inset:0;z-index:6;pointer-events:auto;border-radius:inherit;container-type:size}
 .island[data-converting=true] #bar-menu{visibility:hidden;pointer-events:none}
 .island[data-s=expanded][data-converting=true]{--w:min(calc(max(var(--bar-panel-width,420px),360px) * var(--open-scale,1)),calc(100vw - 2 * var(--e)));--h:min(calc(max(var(--bar-panel-height,156px),144px) * var(--open-scale,1)),100vh)}
+
+/* Step 16C-1: NotchPixel-grade living-glass notification peek & spacious Phone Bridge modes */
+.island[data-s="idle"][data-phone-peek="true"] {
+  --w: min(404px, calc(100vw - 2 * var(--e)));
+  --h: 80px;
+  --r: 24px;
+  --e: 18px;
+  transition:
+    --w 0.52s cubic-bezier(.22, 1, .36, 1),
+    --h 0.52s cubic-bezier(.22, 1, .36, 1),
+    --r 0.42s ease,
+    --e 0.52s cubic-bezier(.22, 1, .36, 1),
+    opacity .12s ease;
+}
+.island[data-s="idle"][data-phone-peek="true"] .clip,
+.island[data-s="idle"][data-phone-peek="true"] .bar-material {
+  opacity: 1;
+  visibility: visible;
+}
+.island[data-s="expanded"][data-phone-mode="pairing"] {
+  --w: min(calc(max(var(--bar-panel-width, 420px), 456px) * var(--open-scale, 1)), calc(100vw - 2 * var(--e)));
+  --h: min(calc(max(var(--bar-panel-height, 156px), 220px) * var(--open-scale, 1)), 100vh);
+}
+.island[data-s="expanded"][data-phone-mode="qr-large"] {
+  --w: min(calc(max(var(--bar-panel-width, 420px), 420px) * var(--open-scale, 1)), calc(100vw - 2 * var(--e)));
+  --h: min(calc(max(var(--bar-panel-height, 156px), 282px) * var(--open-scale, 1)), 100vh);
+}
+.island[data-s="expanded"][data-phone-mode="connected"] {
+  --w: min(calc(max(var(--bar-panel-width, 420px), 456px) * var(--open-scale, 1)), calc(100vw - 2 * var(--e)));
+  --h: min(calc(max(var(--bar-panel-height, 156px), 238px) * var(--open-scale, 1)), 100vh);
+}

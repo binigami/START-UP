@@ -97,7 +97,7 @@
     function update(next={}){
       const changed=JSON.stringify(next.targets||[])!==JSON.stringify(targets);
       data=next;targets=Array.isArray(next.targets)?next.targets:[];if(changed)pageIdx=0;
-      const s=next.settings||{};host.dataset.quiet=String(s.motion_profile==='battery'||document.documentElement.dataset.tier==='legacy'||s.reduce_motion_mode==='on'||matchMedia('(prefers-reduced-motion: reduce)').matches);
+      const s=next.settings||{};const mode=s.reduce_motion_mode??document.documentElement.dataset.motionMode;host.dataset.quiet=String(s.motion_profile==='battery'||document.documentElement.dataset.tier==='legacy'||mode==='on'||(mode!=='off'&&matchMedia('(prefers-reduced-motion: reduce)').matches));
       host.dataset.chrome=s.chrome_intensity||'minimal';if(!radial)for(const b of buttons)ro.unobserve(b);
       render();
       // Settings specimens open immediately. Desktop can stage an invisible wheel

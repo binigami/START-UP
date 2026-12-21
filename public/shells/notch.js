@@ -10,29 +10,38 @@
   let visitedLaunch=false,suppressUntilLeave=false,wasPinned=false,focusedByInput=false,focusRequest=Promise.resolve();
   const opener=document.getElementById('bar-opener'),menuHost=document.getElementById('bar-menu');
   const ac=new AbortController(),signal=ac.signal;
+  function openTab(k){
+    if(k==='settings'){void focusRequest.then(()=>api.action('open_settings'));return}
+    focusHud.close();phoneHud.close();tools.close();hud.close();
+    if(k==='media'){hud.open();window.LivingGlass?.sweep?.(island)}
+    else if(k==='focus'){focusHud.open()}
+    else if(k==='phone'){phoneHud.open()}
+    else if(k==='shelf'||k==='clipboard'){tools.open(k);window.LivingGlass?.sweep?.(island)}
+  }
   const menu=window.StartupBarMenu.mount(menuHost,{
-    onTool:k=>{focusHud.close();phoneHud.close();tools.open(k);window.LivingGlass?.sweep?.(island)},
-    onMedia:()=>{focusHud.close();phoneHud.close();tools.close();hud.open();window.LivingGlass?.sweep?.(island)},
-    onFocus:()=>{phoneHud.close();tools.close();hud.close();focusHud.open()},
-    onPhone:()=>{focusHud.close();tools.close();hud.close();phoneHud.open()},
+    onTool:k=>openTab(k),
+    onMedia:()=>openTab('media'),
+    onFocus:()=>openTab('focus'),
+    onPhone:()=>openTab('phone'),
     clockElement:island.querySelector('.bar-time-block'),remember:true,
-    onSettings:()=>void focusRequest.then(()=>api.action('open_settings')),onClose:()=>dismiss('escape')
+    onSettings:()=>openTab('settings'),onClose:()=>dismiss('escape')
   });
   const hud=MediaHUD.mount(menuHost,'bar',()=>api?.settings);
   const tools=DesktopTools.mount(menuHost,'bar',()=>api?.settings,hud,()=>expand('keyboard',false),()=>{if(!api.settings.bar_pin_open)collapse()},()=>conversion,()=>api.action('open_settings'));
   const focusHud=window.FocusHUD.mount(menuHost,()=>api?.settings,{
-    onTab:k=>{focusHud.close();if(k==='media'){tools.close();phoneHud.close();hud.open();window.LivingGlass?.sweep?.(island)}else if(k==='phone'){tools.close();hud.close();phoneHud.open()}else{phoneHud.close();tools.open(k);window.LivingGlass?.sweep?.(island)}},
-    onSettings:()=>void focusRequest.then(()=>api.action('open_settings'))
+    onTab:k=>openTab(k),
+    onEditChange:editing=>{if(editing)stopFold();else if(!over)scheduleFold()},
+    onSettings:()=>openTab('settings')
   });
   const phoneHud=window.PhoneHUD.mount(menuHost,()=>api?.settings,{
-    onTab:k=>{phoneHud.close();if(k==='media'){tools.close();focusHud.close();hud.open();window.LivingGlass?.sweep?.(island)}else if(k==='focus'){tools.close();hud.close();focusHud.open()}else{focusHud.close();tools.open(k);window.LivingGlass?.sweep?.(island)}},
-    onSettings:()=>void focusRequest.then(()=>api.action('open_settings'))
+    onTab:k=>openTab(k),
+    onSettings:()=>openTab('settings'),
+    onPeekChange:on=>{if(on)island.dataset.phonePeek='true';else delete island.dataset.phonePeek;playback();api?.geometry(effectDuration()+60)},
+    onModeChange:mode=>{if(mode)island.dataset.phoneMode=mode;else delete island.dataset.phoneMode;api?.geometry(effectDuration()+60)},
+    onOpenFromPeek:async()=>{if(!open)await expand('click',true);if(open)openTab('phone')}
   });
-  menuHost.addEventListener('tool-tab',e=>{
-    if(e.detail==='focus'){phoneHud.close();tools.close();hud.close();focusHud.open()}
-    else if(e.detail==='phone'){focusHud.close();tools.close();hud.close();phoneHud.open()}
-    else if(['media','shelf','clipboard'].includes(e.detail)){focusHud.close();phoneHud.close();window.LivingGlass?.sweep?.(island)}
-  },{signal});
+  menuHost.addEventListener('tool-tab',e=>openTab(e.detail),{signal});
+  menuHost.addEventListener('tools:opened',()=>{focusHud.close();phoneHud.close()},{signal});
   document.addEventListener('media-toggle',async e=>{
     if(e.detail!=='bar'||conversion?.active)return;
     if(hud.active){hud.close();dismiss('escape');return}
@@ -126,11 +135,12 @@
     suppressUntilLeave=over;collapse(reason);
   }
   function scheduleFold(){
-    stopFold();if(open&&!tools.hold&&!api.settings.bar_pin_open&&!api.menuOpen&&!api.dragging)
-      fold=setTimeout(()=>{if(!over&&!tools.hold&&!api.settings.bar_pin_open)collapse()},api.settings.auto_collapse_delay_ms);
+    stopFold();if(open&&!tools.hold&&!focusHud.editing&&!api.settings.bar_pin_open&&!api.menuOpen&&!api.dragging)
+      fold=setTimeout(()=>{if(!over&&!tools.hold&&!focusHud.editing&&!api.settings.bar_pin_open)collapse()},api.settings.auto_collapse_delay_ms);
   }
   function hover(inside,ctx){
     api=ctx;over=inside;tools.hover(inside);stopDwell();if(conversion?.active)return;
+    if(!open&&island.dataset.phonePeek==='true'){phoneHud.peekHover?.(inside);return;}
     if(inside){stopFold();if(!hoverAllowed(ctx.settings)||suppressUntilLeave)return;
       if(ctx.native||!ctx.settings.hover_expand_delay_ms)expand('hover');
       else dwell=setTimeout(()=>expand('hover'),ctx.settings.hover_expand_delay_ms);
@@ -168,16 +178,16 @@
     playback();updateClock();
   }
   api=window.ShellRuntime.create('bar',{
-    apply:surface,menuItems,conversion:p=>conversion?.drag(p),conversionProgress:p=>conversion?.progress(p),expanded:()=>open||!!conversion?.active,hover,trigger,triggerHover,
+    apply:surface,menuItems,conversion:p=>{phoneHud.clearPeek();return conversion?.drag(p)},conversionProgress:p=>conversion?.progress(p),expanded:()=>open||!!conversion?.active,hover,trigger,triggerHover,
     menuClose:p=>{if(phoneHud.active&&p?.reason==='escape'){phoneHud.back();return}if(focusHud.active&&p?.reason==='escape'){focusHud.back();return}if(tools.active&&p?.reason==='escape'){tools.back();return}if(hud.output&&p?.reason==="escape"){hud.back();return}if(conversion?.active){if(p?.reason==='escape')void conversion.close();return;}if(p?.reason==='escape'||p?.reason==='outside')dismiss(p.reason)},
-    visibility:(shown,ctx)=>{api=ctx;if(!shown){if(conversion?.active)void conversion.close(true);++contextSeq;over=false;suppressUntilLeave=false;triggerHover(false);collapse('hidden');stopDwell();stopFold()}else restoreRequested();playback();updateClock()},
+    visibility:(shown,ctx)=>{api=ctx;if(!shown){phoneHud.clearPeek();if(conversion?.active)void conversion.close(true);++contextSeq;over=false;suppressUntilLeave=false;triggerHover(false);collapse('hidden');stopDwell();stopFold()}else restoreRequested();playback();updateClock()},
     maximized:(v,ctx)=>{maximized=v;island.dataset.slim=String(v&&ctx.settings.slim_on_maximized);if(!strip())triggerHover(false);playback();ctx.geometry(950)},
     menu:on=>{stopFold();if(!on&&contextWide){contextWide=false;void api.menuState(false,false,true);}if(!on&&!over)scheduleFold()},
     geometry:()=>{const b=island.getBoundingClientRect(),s=getComputedStyle(island),r=Math.min(parseFloat(s.borderBottomLeftRadius)||0,b.width/2,b.height/(island.dataset.shape==='island'?2:1));
       return {x:b.x,y:b.y,w:b.width,h:b.height,r,topRadius:island.dataset.shape==='island'?r:0,ears:Math.min(parseFloat(s.getPropertyValue('--e'))||0,b.height)}}
   });
   conversion=window.StartupConversion.connect('bar',document.getElementById('bar-conversion'),()=>api.settings,async()=>{
-    ++motionGeneration;pendingWhy=null;clearFoldEnd();stopFold();stopDwell();++contextSeq;api.closeMenu();opener.inert=true;
+    phoneHud.clearPeek();++motionGeneration;pendingWhy=null;clearFoldEnd();stopFold();stopDwell();++contextSeq;api.closeMenu();opener.inert=true;
     await api.menuState(true,false);if(!conversion.active)return;
     island.dataset.converting='true';island.dataset.s='expanded';menuHost.inert=true;api.geometry(effectDuration());playback();updateClock();
   },async(reason)=>{

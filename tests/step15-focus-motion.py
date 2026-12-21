@@ -57,8 +57,9 @@ def boot_bar(page, reduced=False):
     if reduced:
         page.emulate_media(reduced_motion="reduce")
     s9.ready(page, url, "index.html?shell&click")
+    mode = "system" if reduced else "off"
     page.evaluate(
-        """qa.publish({
+        f"""qa.publish({{
           bar_enabled: true,
           focus_enabled: true,
           focus_chime_enabled: true,
@@ -66,12 +67,12 @@ def boot_bar(page, reduced=False):
           shelf_enabled: true,
           clipboard_enabled: true,
           bar_pin_open: false,
-          reduce_motion_mode: 'off',
+          reduce_motion_mode: '{mode}',
           motion_profile: 'fluid',
           bar_anim_speed: 'standard',
           bar_expanded_width: 430,
           bar_expanded_height: 164
-        })"""
+        }})"""
     )
 
 

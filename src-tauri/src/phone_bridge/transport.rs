@@ -1,7 +1,7 @@
 //! 3-Tier Automatic Transport Failover state machine:
-//! Priority 1: Wi-Fi / Phone Hotspot LAN (TCP)
-//! Priority 2: Bluetooth RFCOMM (Windows Winsock AF_BTH)
-//! Priority 3: USB Cable (silent ADB forward to 127.0.0.1)
+//! Priority 1: Wi-Fi / Phone Hotspot LAN (TCP, 2.5s budget)
+//! Priority 2: Bluetooth RFCOMM (Windows Winsock AF_BTH, 3.0s budget)
+//! Priority 3: USB Cable (silent ADB forward to 127.0.0.1, 2.5s budget)
 
 use super::{
     pairing::{PairedDevice, PairingConfig, STARTUP_SPP_UUID},
@@ -17,11 +17,50 @@ use std::{
 pub const DISCOVERY_PROBE: &[u8] = b"STARTUP_DISCOVER_V1";
 pub const DISCONNECTED_MESSAGE: &str = "Phone disconnected — no way to reach phone";
 
+pub const ACTIVE_READ_TIMEOUT: Duration = Duration::from_secs(2);
+pub const ACTIVE_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+pub const PING_INTERVAL: Duration = Duration::from_secs(3);
+pub const LIVENESS_TIMEOUT: Duration = Duration::from_secs(7);
+
+pub const WIFI_CONNECT_BUDGET: Duration = Duration::from_millis(2500);
+pub const BT_CONNECT_BUDGET: Duration = Duration::from_millis(3000);
+pub const USB_CONNECT_BUDGET: Duration = Duration::from_millis(2500);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TransportAttempts {
     pub wifi: String,
     pub bluetooth: String,
     pub usb: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransportReadiness {
+    pub wifi_ready: bool,
+    pub bt_ready: bool,
+    pub usb_ready: bool,
+    /// `"wifi"` | `"bluetooth"` | `"usb"` | `"none"`
+    pub active: String,
+}
+
+impl Default for TransportReadiness {
+    fn default() -> Self {
+        Self {
+            wifi_ready: false,
+            bt_ready: false,
+            usb_ready: false,
+            active: "none".into(),
+        }
+    }
+}
+
+impl TransportKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TransportKind::Wifi => "wifi",
+            TransportKind::Bluetooth => "bluetooth",
+            TransportKind::Usb => "usb",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,8 +91,62 @@ pub fn backoff_duration(attempt: u32) -> Duration {
     }
 }
 
-pub trait BridgeStream: Read + Write + Send + 'static {}
-impl<T: Read + Write + Send + 'static> BridgeStream for T {}
+pub trait BridgeStream: Read + Write + Send + 'static {
+    fn set_io_timeouts(&self, _read: Duration, _write: Duration) {}
+}
+
+impl BridgeStream for TcpStream {
+    fn set_io_timeouts(&self, read: Duration, write: Duration) {
+        let _ = self.set_read_timeout(Some(read));
+        let _ = self.set_write_timeout(Some(write));
+    }
+}
+
+#[cfg(windows)]
+impl BridgeStream for crate::platform::windows::bluetooth::RfcommStream {
+    fn set_io_timeouts(&self, read: Duration, write: Duration) {
+        self.set_timeouts(Some(read), Some(write));
+    }
+}
+
+#[cfg(windows)]
+pub struct UsbAdbStream {
+    inner: TcpStream,
+    serial: String,
+    adb_port: u16,
+}
+
+#[cfg(windows)]
+impl Read for UsbAdbStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+#[cfg(windows)]
+impl Write for UsbAdbStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+#[cfg(windows)]
+impl BridgeStream for UsbAdbStream {
+    fn set_io_timeouts(&self, read: Duration, write: Duration) {
+        let _ = self.inner.set_read_timeout(Some(read));
+        let _ = self.inner.set_write_timeout(Some(write));
+    }
+}
+
+#[cfg(windows)]
+impl Drop for UsbAdbStream {
+    fn drop(&mut self) {
+        crate::platform::windows::adb::remove_forward(&self.serial, self.adb_port);
+    }
+}
 
 pub struct ConnectedStream {
     pub transport: TransportKind,
@@ -76,7 +169,7 @@ pub fn try_connect_failover(
 ) -> Result<(ConnectedStream, TransportAttempts), TransportAttempts> {
     let mut tried = TransportAttempts::default();
 
-    // Priority 1: Wi-Fi / Phone Hotspot LAN
+    // Priority 1: Wi-Fi / Phone Hotspot LAN (2.5s budget)
     match connector.try_wifi(cfg, paired) {
         Ok(stream) => {
             tried.wifi = "connected".into();
@@ -93,7 +186,7 @@ pub fn try_connect_failover(
         }
     }
 
-    // Priority 2: Bluetooth RFCOMM Backup
+    // Priority 2: Bluetooth RFCOMM Backup (3.0s budget)
     match connector.try_bluetooth(cfg, paired) {
         Ok(stream) => {
             tried.bluetooth = "connected".into();
@@ -110,7 +203,7 @@ pub fn try_connect_failover(
         }
     }
 
-    // Priority 3: USB Cable Backup (ADB)
+    // Priority 3: USB Cable Backup (ADB, 2.5s budget)
     match connector.try_usb(cfg, paired) {
         Ok(stream) => {
             tried.usb = "connected".into();
@@ -132,14 +225,18 @@ pub fn try_connect_failover(
 
 pub struct SystemConnector {
     pub pc_name: String,
-    pub timeout: Duration,
+    pub wifi_budget: Duration,
+    pub bt_budget: Duration,
+    pub usb_budget: Duration,
 }
 
 impl SystemConnector {
     pub fn new(pc_name: String) -> Self {
         Self {
             pc_name,
-            timeout: Duration::from_millis(1800),
+            wifi_budget: WIFI_CONNECT_BUDGET,
+            bt_budget: BT_CONNECT_BUDGET,
+            usb_budget: USB_CONNECT_BUDGET,
         }
     }
 }
@@ -158,10 +255,10 @@ impl TransportConnector for SystemConnector {
         let addr: SocketAddr = format!("{ip}:{}", cfg.port)
             .parse()
             .map_err(|_| "Invalid phone IP".to_string())?;
-        let mut stream = TcpStream::connect_timeout(&addr, self.timeout)
+        let mut stream = TcpStream::connect_timeout(&addr, self.wifi_budget)
             .map_err(|_| "Wi-Fi / hotspot unreachable".to_string())?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_read_timeout(Some(ACTIVE_READ_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(ACTIVE_WRITE_TIMEOUT));
         authenticate_outbound(&mut stream, &cfg.token, &self.pc_name)?;
         Ok(Box::new(stream))
     }
@@ -171,21 +268,30 @@ impl TransportConnector for SystemConnector {
         cfg: &PairingConfig,
         paired: &PairedDevice,
     ) -> Result<Box<dyn BridgeStream>, String> {
-        let mac = paired
-            .phone_bt_mac
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| "No Bluetooth MAC paired".to_string())?;
         #[cfg(windows)]
         {
-            let mut stream =
-                crate::platform::windows::bluetooth::connect_rfcomm(mac, STARTUP_SPP_UUID, self.timeout)?;
+            let resolved_mac = paired
+                .phone_bt_mac
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    crate::platform::windows::bluetooth::find_bonded_mac_by_name(&paired.phone_name)
+                })
+                .ok_or_else(|| "No bonded Bluetooth phone MAC found".to_string())?;
+
+            let mut stream = crate::platform::windows::bluetooth::connect_rfcomm(
+                &resolved_mac,
+                STARTUP_SPP_UUID,
+                self.bt_budget,
+            )?;
+            stream.set_timeouts(Some(ACTIVE_READ_TIMEOUT), Some(ACTIVE_WRITE_TIMEOUT));
             authenticate_outbound(&mut stream, &cfg.token, &self.pc_name)?;
             Ok(Box::new(stream))
         }
         #[cfg(not(windows))]
         {
-            let _ = (cfg, mac);
+            let _ = (cfg, paired);
             Err("Bluetooth RFCOMM requires Windows".into())
         }
     }
@@ -193,21 +299,34 @@ impl TransportConnector for SystemConnector {
     fn try_usb(
         &self,
         cfg: &PairingConfig,
-        _paired: &PairedDevice,
+        paired: &PairedDevice,
     ) -> Result<Box<dyn BridgeStream>, String> {
         #[cfg(windows)]
         {
-            let addr = crate::platform::windows::adb::probe_and_forward(cfg.adb_port)?;
-            let mut stream = TcpStream::connect_timeout(&addr, self.timeout)
-                .map_err(|_| "USB bridge port unreachable".to_string())?;
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+            let (addr, serial) = crate::platform::windows::adb::probe_and_forward(
+                cfg.adb_port,
+                paired.usb_serial.as_deref(),
+            )?;
+            let inner = match TcpStream::connect_timeout(&addr, self.usb_budget) {
+                Ok(s) => s,
+                Err(_) => {
+                    crate::platform::windows::adb::remove_forward(&serial, cfg.adb_port);
+                    return Err("USB bridge port unreachable".to_string());
+                }
+            };
+            let _ = inner.set_read_timeout(Some(ACTIVE_READ_TIMEOUT));
+            let _ = inner.set_write_timeout(Some(ACTIVE_WRITE_TIMEOUT));
+            let mut stream = UsbAdbStream {
+                inner,
+                serial,
+                adb_port: cfg.adb_port,
+            };
             authenticate_outbound(&mut stream, &cfg.token, &self.pc_name)?;
             Ok(Box::new(stream))
         }
         #[cfg(not(windows))]
         {
-            let _ = cfg;
+            let _ = (cfg, paired);
             Err("USB ADB bridge requires Windows".into())
         }
     }

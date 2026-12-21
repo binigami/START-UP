@@ -1,4 +1,4 @@
-"""Step 16A: Inline Custom Focus Timer + Living-Glass Phone Bridge UI checks."""
+"""Step 16A / 16C-1: Inline Custom Focus Timer + Studio-Glass Phone Bridge & Notification Peek checks."""
 from pathlib import Path
 from threading import Thread
 import importlib.util
@@ -25,18 +25,21 @@ window.phoneOps = [];
 window.phoneState = {
   enabled: true,
   connection: { status: 'unpaired' },
+  transports: { wifi_ready: true, bt_ready: true, usb_ready: false, active: 'none' },
+  bt_verified: false,
   paired: null,
   notifications: [],
   gallery: [],
+  gallery_has_more: false,
   last_clipboard: null,
   qr_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" shape-rendering="crispEdges"><rect width="21" height="21" fill="#ffffff"/><path fill="#0b0e16" d="M2,2h5v5h-5zM14,2h5v5h-5zM2,14h5v5h-5zM9,9h3v3h-3z"/></svg>',
   manual_code: 'TEST-MANUAL-CODE-1234',
+  otp: null,
   pc_name: 'Studio-PC',
   port: 47821,
   adb_port: 47822
 };
-const prevInvoke = window.__TAURI__.core.invoke;
-window.__TAURI__.core.invoke = async (cmd, args = {}) => {
+const handlePhoneMock = async (cmd, args = {}, fallback) => {
   if (cmd === 'focus_action') {
     const act = args.action;
     if (act === 'set_custom') {
@@ -60,13 +63,33 @@ window.__TAURI__.core.invoke = async (cmd, args = {}) => {
     window.phoneOps.push(args);
     if (args.action === 'dismiss_notification' && args.id) {
       window.phoneState.notifications = window.phoneState.notifications.filter(n => n.id !== args.id);
+    } else if (args.action === 'generate_otp') {
+      window.phoneState.otp = {
+        code: '482916',
+        formatted: '482 916',
+        expires_at: Math.floor(Date.now() / 1000) + 120
+      };
+    } else if (args.action === 'send_clipboard') {
+      window.phoneState.last_clipboard = {
+        text: 'Design spec link',
+        timestamp: Math.floor(Date.now() / 1000),
+        direction: 'from_pc'
+      };
     }
     const snap = structuredClone(window.phoneState);
     qa.emit('phone:updated', snap);
     return snap;
   }
-  return prevInvoke(cmd, args);
+  return fallback(cmd, args);
 };
+if (window.__TAURI__?.core?.invoke) {
+  const prevInvoke = window.__TAURI__.core.invoke;
+  window.__TAURI__.core.invoke = (cmd, args = {}) => handlePhoneMock(cmd, args, prevInvoke);
+}
+if (window.__TAURI_INTERNALS__?.invoke) {
+  const prevInternals = window.__TAURI_INTERNALS__.invoke;
+  window.__TAURI_INTERNALS__.invoke = (cmd, args = {}) => handlePhoneMock(cmd, args, prevInternals);
+}
 """
 
 
@@ -78,7 +101,7 @@ def boot_bar(page):
           focus_enabled: true,
           focus_chime_enabled: true,
           phone_bridge_enabled: true,
-          phone_auto_clipboard: false,
+          phone_auto_clipboard: true,
           phone_notifications_enabled: true,
           media_enabled: true,
           shelf_enabled: true,
@@ -156,50 +179,91 @@ def test_phone_tab_states_and_peek(page):
     panel = page.locator(".ph-panel")
     expect(panel).to_be_visible()
 
-    # 1. Unpaired offline QR view (zero external URLs)
-    qr = panel.locator("[data-phone-qr='true'] svg")
-    expect(qr).to_be_visible()
-    qr_html = panel.locator("[data-phone-qr='true']").inner_html()
+    # 1. Unpaired offline QR view (>= 148x148px container, zero external URLs) + 6-digit OTP
+    qr_box = panel.locator("[data-phone-qr='true']")
+    expect(qr_box.locator("svg")).to_be_visible()
+    qr_rect = qr_box.bounding_box()
+    assert qr_rect is not None and qr_rect["width"] >= 148 and qr_rect["height"] >= 148, (
+        f"Expected QR container >= 148x148px, got {qr_rect}"
+    )
+    qr_html = qr_box.inner_html()
     assert "http://" not in qr_html and "https://" not in qr_html, "QR must be 100% offline"
 
-    # 2. Connected view: transport badge, battery, clipboard send, notifications, recent gallery
+    # Trigger 6-digit OTP code
+    panel.locator("[data-phone-action='generate_otp']").click()
+    expect(panel.locator("[data-phone-otp='true']")).to_have_text("482 916")
+
+    # Toggle Enlarge QR mode and back
+    panel.locator("[data-phone-action='toggle_enlarge_qr']").click()
+    expect(island).to_have_attribute("data-phone-mode", "qr-large")
+    panel.locator("[data-phone-action='toggle_enlarge_qr']").click()
+    expect(island).to_have_attribute("data-phone-mode", "pairing")
+
+    # 2. Connected view: zero duplicate strip pills, 3-tier readiness dots, battery ring,
+    #    live clipboard bar, notifications + calm empty state, gallery "Load more"
     page.evaluate(
         """(thumb) => {
           window.phoneState = {
             ...window.phoneState,
             connection: { status: 'connected', transport: 'wifi', phone_name: 'Pixel 9 Pro', battery_pct: 86, charging: true },
+            transports: { wifi_ready: true, bt_ready: true, usb_ready: false, active: 'wifi' },
+            bt_verified: true,
             paired: { phone_name: 'Pixel 9 Pro', paired_at: 100 },
-            last_clipboard: { text: 'Hello from phone', timestamp: 101 },
+            last_clipboard: { text: 'Hello from phone', timestamp: 101, direction: 'from_phone' },
             notifications: [
-              { id: 'n1', app: 'Messages', title: 'Sam', text: 'On my way!', timestamp: 102 }
+              { id: 'n1', app: 'Messages', title: 'Sam', text: 'On my way!', timestamp: 102, icon_b64: thumb, accent_hex: '#25D366' }
             ],
             gallery: [
               { id: 'g1', name: 'IMG_01.png', mime: 'image/png', width: 100, height: 100, timestamp: 103, thumb_data_url: thumb }
-            ]
+            ],
+            gallery_has_more: true
           };
           qa.emit('phone:updated', structuredClone(window.phoneState));
         }""",
         TINY_PNG,
     )
+    expect(panel.locator(".ph-strip-badge")).to_have_count(0)
     expect(panel.locator(".ph-device-name")).to_have_text("Pixel 9 Pro")
-    expect(panel.locator(".ph-transport")).to_have_text("Wi-Fi")
-    expect(panel.locator(".ph-battery")).to_contain_text("86%")
+    expect(panel.locator("[data-tier='wifi']")).to_have_attribute("data-state", "active")
+    expect(panel.locator("[data-tier='bluetooth']")).to_have_attribute("data-state", "ready")
+    expect(panel.locator("[data-tier='usb']")).to_have_attribute("data-state", "off")
+    expect(panel.locator(".ph-batt-ring .ph-battery")).to_contain_text("86%")
 
-    panel.locator("[data-phone-action='send_clipboard']").click()
-    expect(panel.locator(".ph-toast")).to_contain_text("Clipboard sent")
+    # Live clipboard bar + Send PC confirmation
+    clip_bar = panel.locator("[data-phone-clipboard-bar='true']")
+    expect(clip_bar).to_be_visible()
+    expect(clip_bar).to_contain_text("Hello from phone")
+    clip_bar.locator("[data-phone-action='send_clipboard']").click()
+    expect(clip_bar).to_contain_text("Sent to Pixel 9 Pro")
 
-    # Notification list & dismiss
+    # Notification list with icon & dismiss -> calm empty card
     expect(panel.locator(".ph-notif-item")).to_have_count(1)
+    expect(panel.locator(".ph-notif-item img.ph-app-img")).to_be_visible()
     panel.locator("[data-phone-dismiss='n1']").click()
     expect(panel.locator(".ph-notif-item")).to_have_count(0)
+    expect(panel.locator(".ph-calm-empty")).to_contain_text("All caught up")
 
-    # Switch to Recent Photos sub-tab & click Save to Shelf
+    # Switch to Photos sub-tab: Save to Shelf shows pending "Saving…" until durable receipt arrives
     panel.locator("[data-phone-subtab='gallery']").click()
     expect(panel.locator("[data-phone-gallery='true'] .ph-thumb")).to_have_count(1)
-    panel.locator("[data-phone-save='g1']").click()
+    save_btn = panel.locator("[data-phone-save='g1']")
+    save_btn.click()
+    expect(save_btn).to_have_attribute("data-saving", "true")
+    expect(save_btn).to_have_attribute("data-saved", "false")
+    expect(save_btn).to_have_text("Saving…")
     assert page.evaluate("window.phoneOps.some(o => o.action === 'save_to_shelf' && o.id === 'g1')")
 
-    # 3. Disconnected view ("Phone disconnected" + Retry)
+    # Emit durable gallery_save_result -> flips to "✓ Saved"
+    page.evaluate("qa.emit('phone:gallery_save_result', { id: 'g1', ok: true })")
+    expect(save_btn).to_have_attribute("data-saved", "true")
+    expect(save_btn).to_have_text("✓ Saved")
+
+    load_more = panel.locator("[data-phone-action='load_more_gallery']")
+    expect(load_more).to_be_visible()
+    load_more.click()
+    assert page.evaluate("window.phoneOps.some(o => o.action === 'load_more_gallery')")
+
+    # 3. Disconnected view ("Phone disconnected" + 3 diagnostic pills + Reconnect)
     page.evaluate(
         """() => {
           window.phoneState = {
@@ -208,7 +272,8 @@ def test_phone_tab_states_and_peek(page):
               status: 'disconnected',
               reason: 'Phone disconnected — no way to reach phone',
               tried: { wifi: 'Wi-Fi off', bluetooth: 'BT off', usb: 'No USB cable' }
-            }
+            },
+            transports: { wifi_ready: false, bt_ready: false, usb_ready: false, active: 'none' }
           };
           qa.emit('phone:updated', structuredClone(window.phoneState));
         }"""
@@ -218,18 +283,75 @@ def test_phone_tab_states_and_peek(page):
     panel.locator("[data-phone-action='reconnect']").click()
     assert page.evaluate("window.phoneOps.some(o => o.action === 'reconnect')")
 
-    # 4. Collapsed live notification peek banner
+    # 4. Wide living-glass Notification Peek (>= 340px wide, app icon, Dismiss button)
     page.keyboard.press("Escape")  # back to Quick Menu
     page.keyboard.press("Escape")  # collapse to resting pill
     expect(island).to_have_attribute("data-s", "idle")
     page.evaluate(
-        "qa.emit('phone:notification', { id: 'n2', app: 'WhatsApp', title: 'Maya', text: 'Dinner at 8?', timestamp: 200 })"
+        """(icon) => qa.emit('phone:notification', {
+          id: 'n2',
+          app: 'WhatsApp',
+          title: 'Maya',
+          text: 'Dinner at 8? Let me know if you need anything on the way.',
+          timestamp: Math.floor(Date.now() / 1000),
+          icon_b64: icon,
+          accent_hex: '#25D366'
+        })""",
+        TINY_PNG,
     )
     opener = page.locator("#bar-opener")
+    expect(island).to_have_attribute("data-phone-peek", "true")
     expect(opener).to_have_attribute("data-phone-peek", "true")
-    expect(opener.locator(".ph-peek-title")).to_contain_text("WhatsApp")
+    expect(opener.locator(".ph-peek-icon img.ph-app-img")).to_be_visible()
+    expect(opener.locator(".ph-peek-title")).to_have_text("Maya")
+    # Wait for spring width transition to settle and verify wide banner >= 340px
+    page.wait_for_timeout(600)
+    peek_rect = island.bounding_box()
+    assert peek_rect is not None and peek_rect["width"] >= 340, (
+        f"Expected wide notification peek >= 340px, got {peek_rect}"
+    )
     opener.locator(".ph-peek-close").click()
     expect(opener).not_to_have_attribute("data-phone-peek", "true")
+    expect(island).not_to_have_attribute("data-phone-peek", "true")
+
+    # 5. Regression: Phone Peek clears cleanly on conversion:drag so hover-expand never locks
+    page.evaluate(
+        """(icon) => qa.emit('phone:notification', {
+          id: 'n3',
+          app: 'Slack',
+          title: 'Build',
+          text: 'Green build',
+          timestamp: Math.floor(Date.now() / 1000),
+          icon_b64: icon,
+          accent_hex: '#4A154B'
+        })""",
+        TINY_PNG,
+    )
+    expect(island).to_have_attribute("data-phone-peek", "true")
+    page.evaluate("qa.emit('conversion:drag', { phase: 'leave' })")
+    expect(island).not_to_have_attribute("data-phone-peek", "true")
+    expect(opener).not_to_have_attribute("data-phone-peek", "true")
+
+    # 6. Regression: Non-recursive tool-tab switching from Shelf -> Phone -> Focus
+    island.click()
+    expect(island).to_have_attribute("data-s", "expanded")
+    island.locator(".sb9-slot", has_text="Shelf").click()
+    expect(page.locator(".dt-panel")).to_be_visible()
+    page.locator(".dt-header button[title='Phone']").click()
+    expect(page.locator(".ph-panel")).to_be_visible()
+    expect(page.locator(".dt-panel")).to_be_hidden()
+    page.locator(".ph-strip button[title='Focus']").click()
+    expect(page.locator(".fc-panel")).to_be_visible()
+    expect(page.locator(".ph-panel")).to_be_hidden()
+
+    # 7. Regression: Focus inline MM:SS edit stays open on mouse-out until committed
+    page.locator(".fc-panel [data-focus-edit='min']").click()
+    expect(page.locator(".fc-panel [data-focus-input='min']")).to_be_visible()
+    page.evaluate("qa.emit('shell:hover', { inside: false })")
+    page.wait_for_timeout(500)
+    expect(island).to_have_attribute("data-s", "expanded")
+    expect(page.locator(".fc-panel [data-focus-input='min']")).to_be_visible()
+    page.locator(".fc-panel [data-focus-input='min']").press("Escape")
 
     assert page.evaluate("qa.csp") == [], "CSP violation detected"
 
@@ -242,11 +364,12 @@ def test_settings_phone_bridge(page):
     clip_toggle = page.get_by_role("switch", name="Auto-copy phone clipboard")
     notif_toggle = page.get_by_role("switch", name="Live phone notifications")
     expect(bridge_toggle).to_have_attribute("aria-checked", "true")
-    expect(clip_toggle).to_have_attribute("aria-checked", "false")
+    expect(clip_toggle).to_have_attribute("aria-checked", "true")
     expect(notif_toggle).to_have_attribute("aria-checked", "true")
     expect(page.locator("[aria-label='Offline pairing QR code'] svg")).to_be_visible()
+    expect(page.get_by_role("button", name="Show 6-digit code")).to_be_visible()
     clip_toggle.click()
-    expect(clip_toggle).to_have_attribute("aria-checked", "true")
+    expect(clip_toggle).to_have_attribute("aria-checked", "false")
     assert page.evaluate("qa.csp") == [], "CSP violation detected"
 
 

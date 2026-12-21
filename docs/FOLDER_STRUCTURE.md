@@ -14,7 +14,7 @@
 ## The one-line mental model
 
 ```
-What the user sees        → public/          (raw static shell, 3 HTML pages)
+What the user sees        → public/          (raw static shell, 2 HTML pages: index.html, dock.html)
                            settings.html      (React Settings panel entry, at repo root)
                            src/features/     (React Settings app)
                            src/services/      (TS wrappers over the Rust IPC bridge)
@@ -55,7 +55,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ features/settings/   the live React Settings app (components, hooks, css, types)
 │  └─ services/            thin TS wrappers over the Rust IPC bridge
 │     ├─ media.ts   loads /media/media-panel.css + /media/media-wheel.js
-│     ├─ shelf.ts  clipboards.ts  focus.ts  phone.ts  conversion.ts  tauri.ts  studio101.ts  events.ts
+│     ├─ shelf.ts  clipboard.ts  focus.ts  phone.ts  conversion.ts  tauri.ts  studio101.ts
 ├─ src-tauri/
 │  ├─ Cargo.toml
 │  ├─ tauri.conf.json         window/CSP/security/build config (frontendDist = ../dist)
@@ -70,7 +70,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ Work.md                 intended team layout / responsibilities (reference)
 │  └─ UI.md                   UI-file reference notes (reference)
 ├─ Files/                     [PROTECTED] user output archives (Backup/Demo/Demo-UI .zip)
-├─ .gitignore  package.json  package-lock.json  tsconfig.json  vite.config.txt
+├─ .gitignore  package.json  package-lock.json  tsconfig.json  vite.config.ts
 └─ node_modules/ dist/ src-tauri/target/   (git-ignored / generated — do not browse or move)
 ```
 
@@ -164,8 +164,11 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ├─ features/notch/ notch geometry + behavior + native controller
 └─ platform/      OS abstraction
    ├─ windows/  ★ ALL Windows-only Win32/COM/OLE calls live here (no where else)
+   │              (adb.rs, audio_output.rs, bluetooth.rs, crypto.rs, dialog.rs,
+   │               engine_child.rs, engine_install.rs, health.rs, launcher.rs,
+   │               media_sessions.rs, net.rs, storage.rs, transfer.rs, watchers.rs, window.rs)
    └─ power_tier.rs  engine_install.rs  dialog.rs  storage.rs  engine_child.rs
-                          launcher.rs   health.rs
+                          launcher.rs
 ```
 
 **Rule:** any new Win32/COM/OLE call goes in `platform/windows/`. Cross-platform

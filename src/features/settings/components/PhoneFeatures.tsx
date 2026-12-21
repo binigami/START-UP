@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Patch, Settings } from "../types";
+import { browserPreview } from "../../../services/tauri";
 import {
   phoneBridgeApi,
   previewPhoneSnapshot,
@@ -8,7 +9,7 @@ import {
 import { GlassButton, GlassToggle } from "./Glass";
 import "./media.css";
 
-function SafeQrBox({ svg }: { svg: string }) {
+function SafeQrBox({ svg, size = 168 }: { svg: string; size?: number }) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = host.current;
@@ -48,16 +49,34 @@ function SafeQrBox({ svg }: { svg: string }) {
       ref={host}
       aria-label="Offline pairing QR code"
       style={{
-        width: 132,
-        height: 132,
-        padding: 8,
-        borderRadius: 14,
+        width: size,
+        height: size,
+        padding: 10,
+        borderRadius: 16,
         background: "#ffffff",
         flex: "none",
-        boxShadow: "0 4px 16px rgba(0, 0, 0, 0.25)",
+        boxShadow: "0 8px 24px rgba(0, 0, 0, 0.3)",
       }}
     />
   );
+}
+
+function mergePhoneSnapshot(
+  prev: PhoneBridgeSnapshot | null,
+  next: PhoneBridgeSnapshot,
+): PhoneBridgeSnapshot {
+  const redactedBroadcast =
+    next.connection?.status === "unpaired" &&
+    !next.qr_svg &&
+    !next.manual_code &&
+    next.otp == null;
+  if (!redactedBroadcast || !prev) return next;
+  return {
+    ...next,
+    qr_svg: prev.qr_svg,
+    manual_code: prev.manual_code,
+    otp: prev.otp,
+  };
 }
 
 export function PhoneFeatures({
@@ -69,22 +88,44 @@ export function PhoneFeatures({
   change: Patch;
   back: () => void;
 }) {
-  const [snap, setSnap] = useState<PhoneBridgeSnapshot>(previewPhoneSnapshot);
+  const [snap, setSnap] = useState<PhoneBridgeSnapshot | null>(() =>
+    browserPreview ? previewPhoneSnapshot : null,
+  );
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const loadAndLease = useCallback(async () => {
+    setLoadError(null);
+    try {
+      const next = s.phone_bridge_enabled
+        ? await phoneBridgeApi.action("begin_pairing")
+        : await phoneBridgeApi.state();
+      setSnap((prev) => mergePhoneSnapshot(prev, next));
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : String(e));
+    }
+  }, [s.phone_bridge_enabled]);
 
   useEffect(() => {
     let live = true;
     let off: (() => void) | undefined;
-    void phoneBridgeApi
-      .state()
-      .then((v) => {
-        if (live) setSnap(v);
-      })
-      .catch(() => {});
+    void (async () => {
+      try {
+        const next = s.phone_bridge_enabled
+          ? await phoneBridgeApi.action("begin_pairing")
+          : await phoneBridgeApi.state();
+        if (live) {
+          setLoadError(null);
+          setSnap((prev) => mergePhoneSnapshot(prev, next));
+        }
+      } catch (e) {
+        if (live) setLoadError(e instanceof Error ? e.message : String(e));
+      }
+    })();
     void phoneBridgeApi
       .subscribe((v) => {
-        if (live) setSnap(v);
+        if (live) setSnap((prev) => mergePhoneSnapshot(prev, v));
       })
       .then((u) => {
         if (!live) u();
@@ -94,8 +135,11 @@ export function PhoneFeatures({
     return () => {
       live = false;
       off?.();
+      if (!browserPreview) {
+        void phoneBridgeApi.action("stop_pairing").catch(() => {});
+      }
     };
-  }, []);
+  }, [s.phone_bridge_enabled]);
 
   useEffect(() => {
     if (!notice) return;
@@ -107,7 +151,8 @@ export function PhoneFeatures({
     setBusy(true);
     try {
       const next = await phoneBridgeApi.action(action);
-      setSnap(next);
+      setLoadError(null);
+      setSnap((prev) => mergePhoneSnapshot(prev, next));
       if (okText) setNotice(okText);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : String(e));
@@ -118,14 +163,38 @@ export function PhoneFeatures({
 
   async function copyManualCode() {
     try {
-      await navigator.clipboard.writeText(snap.manual_code || "");
-      setNotice("Manual pairing code copied.");
+      await navigator.clipboard.writeText(snap?.manual_code || "");
+      setNotice("Manual pairing payload copied.");
     } catch {
       setNotice("Could not access clipboard.");
     }
   }
 
-  const conn = snap.connection;
+  const conn = snap?.connection ?? { status: "unpaired" as const };
+  const transports = snap?.transports ?? {
+    wifi_ready: false,
+    bt_ready: false,
+    usb_ready: false,
+    active: "none",
+  };
+
+  const pillStyle = (active: boolean, ready: boolean): React.CSSProperties => ({
+    fontSize: 11,
+    fontWeight: 600,
+    padding: "3px 9px",
+    borderRadius: 99,
+    border: active
+      ? "1px solid rgba(66, 214, 156, 0.45)"
+      : ready
+        ? "1px solid rgba(150, 185, 255, 0.3)"
+        : "1px solid rgba(255, 255, 255, 0.12)",
+    background: active
+      ? "rgba(66, 214, 156, 0.16)"
+      : ready
+        ? "rgba(150, 185, 255, 0.1)"
+        : "rgba(255, 255, 255, 0.04)",
+    color: active ? "#9ff7d0" : ready ? "rgba(230, 236, 250, 0.85)" : "rgba(210, 216, 232, 0.55)",
+  });
 
   return (
     <div className="cv-index mf">
@@ -143,13 +212,13 @@ export function PhoneFeatures({
         />
         <GlassToggle
           label="Auto-copy phone clipboard"
-          hint="Automatically copy incoming text snippets from your paired phone to the Windows clipboard."
+          hint="Automatically write incoming text snippets from your paired phone to the Windows clipboard."
           on={s.phone_auto_clipboard}
           change={(v) => change({ phone_auto_clipboard: v })}
         />
         <GlassToggle
           label="Live phone notifications"
-          hint="Show a sleek translucent peek banner on the Notch when a phone notification arrives."
+          hint="Show an expansive living-glass notification peek banner on the Notch when a phone notification arrives."
           on={s.phone_notifications_enabled}
           change={(v) => change({ phone_notifications_enabled: v })}
         />
@@ -157,19 +226,63 @@ export function PhoneFeatures({
 
       <section className="cv-section">
         <div className="cv-kicker">
-          <span>PAIRING &amp; DEVICE</span>
+          <span>PAIRING &amp; 3-TIER TRANSPORTS</span>
           <span>
-            {conn.status === "connected"
-              ? `${conn.transport.toUpperCase()} · ${conn.battery_pct}%`
-              : conn.status === "disconnected"
-                ? "OFFLINE"
-                : conn.status === "connecting"
-                  ? "CONNECTING"
-                  : "UNPAIRED"}
+            {loadError
+              ? "UNAVAILABLE"
+              : !snap
+                ? "LOADING"
+                : conn.status === "connected"
+                  ? `${conn.transport.toUpperCase()} · ${conn.battery_pct}%`
+                  : conn.status === "disconnected"
+                    ? "OFFLINE"
+                    : conn.status === "connecting"
+                      ? "CONNECTING"
+                      : "UNPAIRED"}
           </span>
         </div>
 
-        {snap.paired ? (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
+          <span style={pillStyle(transports.active === "wifi", transports.wifi_ready)}>
+            Wi-Fi {transports.active === "wifi" ? "Active" : transports.wifi_ready ? "Ready" : "Off"}
+          </span>
+          <span
+            style={pillStyle(
+              transports.active === "bluetooth",
+              transports.bt_ready || Boolean(snap?.bt_verified),
+            )}
+          >
+            Bluetooth{" "}
+            {transports.active === "bluetooth"
+              ? "Active"
+              : snap?.bt_verified
+                ? "Armed"
+                : transports.bt_ready
+                  ? "Ready"
+                  : "Off"}
+          </span>
+          <span style={pillStyle(transports.active === "usb", transports.usb_ready)}>
+            USB {transports.active === "usb" ? "Active" : transports.usb_ready ? "Ready" : "Off"}
+          </span>
+        </div>
+
+        {loadError && !snap ? (
+          <div style={{ display: "grid", gap: 10 }}>
+            <div>
+              <strong>Phone Bridge unavailable</strong>
+              <p style={{ margin: "4px 0 0", opacity: 0.78, fontSize: 12.5 }}>{loadError}</p>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <GlassButton disabled={busy} onClick={() => void loadAndLease()}>
+                Retry
+              </GlassButton>
+            </div>
+          </div>
+        ) : !snap ? (
+          <p style={{ margin: "4px 0 0", opacity: 0.72, fontSize: 12.5 }}>
+            Starting local pairing listener…
+          </p>
+        ) : snap.paired ? (
           <div style={{ display: "grid", gap: 10 }}>
             <div>
               <strong>{snap.paired.phone_name}</strong>
@@ -189,6 +302,12 @@ export function PhoneFeatures({
                 Reconnect
               </GlassButton>
               <GlassButton
+                disabled={busy || !s.phone_bridge_enabled}
+                onClick={() => void runAction("verify_bt", "Bluetooth backup checked.")}
+              >
+                Verify Bluetooth
+              </GlassButton>
+              <GlassButton
                 disabled={busy}
                 onClick={() => void runAction("unpair", "Phone unpaired and pairing token rotated.")}
               >
@@ -197,19 +316,53 @@ export function PhoneFeatures({
             </div>
           </div>
         ) : (
-          <div style={{ display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
-            <SafeQrBox svg={snap.qr_svg} />
-            <div style={{ display: "grid", gap: 8, flex: "1 1 200px" }}>
+          <div style={{ display: "flex", gap: 18, alignItems: "center", flexWrap: "wrap" }}>
+            <SafeQrBox svg={snap.qr_svg} size={168} />
+            <div style={{ display: "grid", gap: 10, flex: "1 1 220px" }}>
               <div>
                 <strong>Scan with Start Up Companion</strong>
                 <p style={{ margin: "4px 0 0", opacity: 0.72, fontSize: 12.5 }}>
                   100% offline local QR for <b>{snap.pc_name}</b> (TCP :{snap.port}, ADB :{snap.adb_port}).
-                  Supports same Wi-Fi, phone Hotspot, Bluetooth RFCOMM, and USB cable.
+                  Supports Wi-Fi, phone Hotspot, Bluetooth RFCOMM, and USB cable.
                 </p>
               </div>
+              {snap.otp?.formatted && (
+                <div
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 10,
+                    padding: "8px 12px",
+                    borderRadius: 12,
+                    background: "rgba(255, 255, 255, 0.06)",
+                    border: "1px solid rgba(255, 255, 255, 0.14)",
+                    width: "fit-content",
+                  }}
+                >
+                  <span style={{ fontSize: 11, opacity: 0.7 }}>6-digit code</span>
+                  <strong
+                    style={{
+                      fontFamily: "'Cascadia Mono', Consolas, ui-monospace, monospace",
+                      fontSize: 20,
+                      letterSpacing: "0.14em",
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    {snap.otp.formatted}
+                  </strong>
+                </div>
+              )}
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <GlassButton
+                  disabled={busy || !s.phone_bridge_enabled}
+                  onClick={() =>
+                    void runAction("generate_otp", "6-digit pairing code active for 120 seconds.")
+                  }
+                >
+                  {snap.otp ? "New 6-digit code" : "Show 6-digit code"}
+                </GlassButton>
                 <GlassButton disabled={busy} onClick={() => void copyManualCode()}>
-                  Copy manual code
+                  Copy payload
                 </GlassButton>
                 <GlassButton
                   disabled={busy}

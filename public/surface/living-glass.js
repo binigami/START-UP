@@ -8,10 +8,14 @@
   const signal = ac.signal;
   let sheenTimer = null;
 
-  const isQuiet = () =>
-    prefers.matches ||
-    document.documentElement.dataset.quiet === 'true' ||
-    document.documentElement.dataset.coreReduced === 'true';
+  const isQuiet = () => {
+    const mode = document.documentElement.dataset.motionMode;
+    return (
+      document.documentElement.dataset.quiet === 'true' ||
+      document.documentElement.dataset.coreReduced === 'true' ||
+      (mode !== 'off' && prefers.matches)
+    );
+  };
 
   document.addEventListener(
     'pointermove',
