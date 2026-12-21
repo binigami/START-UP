@@ -8,10 +8,15 @@ pub fn phone_bridge_enabled<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::
 
 pub fn phone_auto_clipboard<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     let v = Value::deserialize(d)?;
-    Ok(v.as_bool().unwrap_or(true))
+    Ok(v.as_bool().unwrap_or(false))
 }
 
 pub fn phone_notifications_enabled<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_bool().unwrap_or(true))
+}
+
+pub fn pc_notifications_enabled<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     let v = Value::deserialize(d)?;
     Ok(v.as_bool().unwrap_or(true))
 }

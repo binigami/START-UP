@@ -5,12 +5,14 @@ export interface PhoneSettings {
   phone_bridge_enabled: boolean;
   phone_auto_clipboard: boolean;
   phone_notifications_enabled: boolean;
+  pc_notifications_enabled: boolean;
 }
 
 export const phoneDefaults: PhoneSettings = {
   phone_bridge_enabled: true,
-  phone_auto_clipboard: true,
+  phone_auto_clipboard: false,
   phone_notifications_enabled: true,
+  pc_notifications_enabled: true,
 };
 
 export type PhoneTransport = "wifi" | "bluetooth" | "usb";
@@ -51,6 +53,27 @@ export interface PairedPhoneDevice {
   paired_at: number;
 }
 
+export type PhoneClipboardEntry =
+  | {
+      kind: "text";
+      id: string;
+      text: string;
+      timestamp: number;
+      sensitive?: boolean;
+      direction?: "from_phone" | "from_pc" | string;
+    }
+  | {
+      kind: "image";
+      id: string;
+      mime: string;
+      width: number;
+      height: number;
+      thumb_data_url: string;
+      timestamp: number;
+      source?: "screenshot" | "clipboard" | string;
+      direction?: "from_phone" | "from_pc" | string;
+    };
+
 export interface PhoneBridgeSnapshot {
   enabled: boolean;
   connection: PhoneConnectionState;
@@ -81,6 +104,7 @@ export interface PhoneBridgeSnapshot {
     timestamp: number;
     direction?: "from_phone" | "from_pc" | string;
   } | null;
+  phone_clipboard_history?: PhoneClipboardEntry[];
   qr_svg: string;
   manual_code: string;
   otp: OtpChallenge | null;
@@ -107,6 +131,7 @@ export const previewPhoneSnapshot: PhoneBridgeSnapshot = {
   gallery: [],
   gallery_has_more: false,
   last_clipboard: null,
+  phone_clipboard_history: [],
   qr_svg: PREVIEW_QR_SVG,
   manual_code: "STARTUP-PAIR-PREVIEW",
   otp: null,

@@ -166,7 +166,8 @@ main.rs         the `startup` binary (windows_subsystem = windows)
    ├─ windows/  ★ ALL Windows-only Win32/COM/OLE calls live here (no where else)
    │              (adb.rs, audio_output.rs, bluetooth.rs, crypto.rs, dialog.rs,
    │               engine_child.rs, engine_install.rs, health.rs, launcher.rs,
-   │               media_sessions.rs, net.rs, storage.rs, transfer.rs, watchers.rs, window.rs)
+   │               media_sessions.rs, net.rs, pc_notifications.rs, phone_hotkeys.rs,
+   │               storage.rs, transfer.rs, watchers.rs, window.rs)
    └─ power_tier.rs  engine_install.rs  dialog.rs  storage.rs  engine_child.rs
                           launcher.rs
 ```

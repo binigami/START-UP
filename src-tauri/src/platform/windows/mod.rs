@@ -15,3 +15,5 @@ pub(crate) mod bluetooth;
 pub(crate) mod adb;
 pub(crate) mod crypto;
 pub(crate) mod net;
+pub(crate) mod phone_hotkeys;
+pub(crate) mod pc_notifications;

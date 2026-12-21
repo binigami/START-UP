@@ -9,6 +9,9 @@ pub const FRAME_KIND_JSON: u8 = 0x01;
 pub const FRAME_KIND_BINARY: u8 = 0x02;
 pub const MAX_JSON_FRAME_BYTES: usize = 512 * 1024;
 pub const MAX_BINARY_FRAME_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 12 * 1024 * 1024;
+pub const MAX_PHONE_CLIPBOARD_ITEMS: usize = 20;
+pub const MAX_PHONE_CLIPBOARD_RAM_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_ICON_DATA_URL_BYTES: usize = 24 * 1024;
 pub const DEFAULT_GALLERY_LIMIT: u32 = 24;
 
@@ -18,6 +21,10 @@ fn default_gallery_limit() -> u32 {
 
 fn default_clipboard_direction() -> String {
     "from_phone".into()
+}
+
+fn default_clipboard_source() -> String {
+    "clipboard".into()
 }
 
 /// Strictly sanitizes an optional notification app icon to a CSP-safe `data:image/(png|webp);base64,...`
@@ -98,6 +105,53 @@ pub struct PhoneClipboardItem {
     pub timestamp: u64,
     #[serde(default = "default_clipboard_direction")]
     pub direction: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PhoneClipboardEntry {
+    Text {
+        id: String,
+        text: String,
+        timestamp: u64,
+        #[serde(default)]
+        sensitive: bool,
+        #[serde(default = "default_clipboard_direction")]
+        direction: String,
+    },
+    Image {
+        id: String,
+        mime: String,
+        width: u32,
+        height: u32,
+        #[serde(skip)]
+        bytes: Vec<u8>,
+        thumb_data_url: String,
+        timestamp: u64,
+        #[serde(default = "default_clipboard_source")]
+        source: String,
+        #[serde(default = "default_clipboard_direction")]
+        direction: String,
+    },
+}
+
+impl PhoneClipboardEntry {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Text { id, .. } | Self::Image { id, .. } => id,
+        }
+    }
+
+    pub fn approx_bytes(&self) -> usize {
+        match self {
+            Self::Text { text, .. } => text.len(),
+            Self::Image {
+                bytes,
+                thumb_data_url,
+                ..
+            } => bytes.len().saturating_add(thumb_data_url.len()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

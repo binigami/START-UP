@@ -112,6 +112,8 @@ pub struct Settings {
     pub phone_auto_clipboard: bool,
     #[serde(deserialize_with = "phone_fields::phone_notifications_enabled")]
     pub phone_notifications_enabled: bool,
+    #[serde(deserialize_with = "phone_fields::pc_notifications_enabled")]
+    pub pc_notifications_enabled: bool,
     #[serde(deserialize_with = "shelf_fields::shelf_enabled")]
     pub shelf_enabled: bool,
     #[serde(deserialize_with = "shelf_fields::shelf_watch_downloads")]
@@ -337,8 +339,9 @@ impl Default for Settings {
             focus_enabled: true,
             focus_chime_enabled: true,
             phone_bridge_enabled: true,
-            phone_auto_clipboard: true,
+            phone_auto_clipboard: false,
             phone_notifications_enabled: true,
+            pc_notifications_enabled: true,
             shelf_enabled: true,
             shelf_watch_downloads: true,
             shelf_downloads_path: "".into(),
@@ -739,8 +742,9 @@ mod tests {
           "focus_enabled": true,
           "focus_chime_enabled": true,
           "phone_bridge_enabled": true,
-          "phone_auto_clipboard": true,
+          "phone_auto_clipboard": false,
           "phone_notifications_enabled": true,
+          "pc_notifications_enabled": true,
           "bar_menu_layout": "compact_row",
           "bar_open_trigger": "both",
           "bar_pin_open": false,
@@ -1394,5 +1398,7 @@ mod step15_focus_preferences {
         let recovered = decode_disk(bad.as_object().unwrap().clone());
         assert!(recovered.focus_enabled);
         assert!(recovered.focus_chime_enabled);
+        assert!(!recovered.phone_auto_clipboard);
+        assert!(recovered.pc_notifications_enabled);
     }
 }

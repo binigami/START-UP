@@ -36,9 +36,15 @@
   const phoneHud=window.PhoneHUD.mount(menuHost,()=>api?.settings,{
     onTab:k=>openTab(k),
     onSettings:()=>openTab('settings'),
-    onPeekChange:on=>{if(on)island.dataset.phonePeek='true';else delete island.dataset.phonePeek;playback();api?.geometry(effectDuration()+60)},
+    onPeekChange:on=>{
+      const hasVisiblePeek=on&&!!opener.querySelector('.ph-peek');
+      if(hasVisiblePeek)island.dataset.phonePeek='true';
+      else delete island.dataset.phonePeek;
+      playback();api?.geometry(effectDuration()+60);
+    },
     onModeChange:mode=>{if(mode)island.dataset.phoneMode=mode;else delete island.dataset.phoneMode;api?.geometry(effectDuration()+60)},
-    onOpenFromPeek:async()=>{if(!open)await expand('click',true);if(open)openTab('phone')}
+    onOpenFromPeek:async targetSubtab=>{if(!open)await expand('click',true);if(open){openTab('phone');if(targetSubtab)phoneHud.setSubtab?.(targetSubtab)}},
+    onOpenClipboardVault:async()=>{if(!open)await expand('keyboard',true);if(open){openTab('phone');phoneHud.setSubtab?.('clipboard')}}
   });
   menuHost.addEventListener('tool-tab',e=>openTab(e.detail),{signal});
   menuHost.addEventListener('tools:opened',()=>{focusHud.close();phoneHud.close()},{signal});
@@ -106,6 +112,7 @@
     if(!api.shown||api.dragging||api.menuOpen||s.collapsed_click_through==='passthrough_locked')return;
     if(why==='hover'&&(suppressUntilLeave||!hoverAllowed(s)))return;
     if(why==='click'&&!clickAllowed(s))return;
+    phoneHud.clearPeek();
     clearFoldEnd();
     if(open){if(focus){void requestExplicitFocus();menu.setOpen(true,true);}return;}
     if(pendingWhy===why)return;

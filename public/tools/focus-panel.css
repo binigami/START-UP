@@ -3,9 +3,10 @@
 .clip:has(#bar-menu[data-focus-panel="true"]) > .bar-stats { display: none; }
 .clip:has(>.bar-stats:not([hidden])) #bar-menu[data-focus-panel="true"] { bottom: 0; }
 
-/* Resting pill Focus countdown badge (yields to Media when data-track is active). */
-#bar-opener[data-focus="running"]:not([data-track]) > :not(.fc-mini) { visibility: hidden; }
-#bar-opener[data-track] > .fc-mini { display: none !important; }
+/* Resting pill Focus countdown badge (yields to Media and Notification Peek). */
+#bar-opener[data-focus="running"]:not([data-track]):not([data-phone-peek="true"]) > :not(.fc-mini) { visibility: hidden; }
+#bar-opener[data-track] > .fc-mini,
+#bar-opener[data-phone-peek="true"] > .fc-mini { display: none !important; }
 .fc-mini {
   position: absolute;
   inset: 0;
@@ -290,7 +291,7 @@
 }
 .fc-presets {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 4px;
 }
 .fc-preset {

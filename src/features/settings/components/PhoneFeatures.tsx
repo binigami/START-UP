@@ -94,6 +94,7 @@ export function PhoneFeatures({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmForget, setConfirmForget] = useState(false);
 
   const loadAndLease = useCallback(async () => {
     setLoadError(null);
@@ -161,6 +162,29 @@ export function PhoneFeatures({
     }
   }
 
+  async function forgetAndPairNew() {
+    setBusy(true);
+    try {
+      let next = await phoneBridgeApi.action("unpair");
+      if (s.phone_bridge_enabled) {
+        next = await phoneBridgeApi.action("begin_pairing");
+        try {
+          next = await phoneBridgeApi.action("generate_otp");
+        } catch {
+          /* OTP cooldown active; QR is still ready immediately */
+        }
+      }
+      setLoadError(null);
+      setConfirmForget(false);
+      setSnap(next);
+      setNotice("Phone forgotten — ready to pair a new phone.");
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function copyManualCode() {
     try {
       await navigator.clipboard.writeText(snap?.manual_code || "");
@@ -211,8 +235,8 @@ export function PhoneFeatures({
           change={(v) => change({ phone_bridge_enabled: v })}
         />
         <GlassToggle
-          label="Auto-copy phone clipboard"
-          hint="Automatically write incoming text snippets from your paired phone to the Windows clipboard."
+          label="Also overwrite Windows Ctrl+V"
+          hint="Mirror incoming phone text & screenshots directly into the Windows clipboard. Off by default to keep your PC clipboard untouched."
           on={s.phone_auto_clipboard}
           change={(v) => change({ phone_auto_clipboard: v })}
         />
@@ -222,6 +246,52 @@ export function PhoneFeatures({
           on={s.phone_notifications_enabled}
           change={(v) => change({ phone_notifications_enabled: v })}
         />
+        <GlassToggle
+          label="Windows PC notifications in Notch"
+          hint="Mirror Windows 11 desktop notifications into the Notch one-by-one alongside phone notifications."
+          on={s.pc_notifications_enabled}
+          change={(v) => change({ pc_notifications_enabled: v })}
+        />
+      </section>
+
+      <section className="cv-section">
+        <div className="cv-kicker">PHONE CLIPBOARD VAULT &amp; HOTKEYS</div>
+        <p style={{ margin: "0 0 10px", opacity: 0.78, fontSize: 12.5, lineHeight: 1.45 }}>
+          Phone copies and screenshots are stored in a dedicated in-memory Phone Clipboard Vault so
+          your normal Windows <b>Ctrl+V</b> stays untouched.
+        </p>
+        <div style={{ display: "grid", gap: 6, fontSize: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+            <span style={{ opacity: 0.85 }}>Paste latest phone clip (restore-safe)</span>
+            <kbd
+              style={{
+                fontFamily: "'Cascadia Mono', Consolas, ui-monospace, monospace",
+                fontSize: 11,
+                padding: "3px 8px",
+                borderRadius: 7,
+                background: "rgba(255, 255, 255, 0.08)",
+                border: "1px solid rgba(255, 255, 255, 0.16)",
+              }}
+            >
+              Ctrl + Shift + V
+            </kbd>
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+            <span style={{ opacity: 0.85 }}>Open Phone Clipboard Vault in Notch</span>
+            <kbd
+              style={{
+                fontFamily: "'Cascadia Mono', Consolas, ui-monospace, monospace",
+                fontSize: 11,
+                padding: "3px 8px",
+                borderRadius: 7,
+                background: "rgba(255, 255, 255, 0.08)",
+                border: "1px solid rgba(255, 255, 255, 0.16)",
+              }}
+            >
+              Ctrl + Alt + V
+            </kbd>
+          </div>
+        </div>
       </section>
 
       <section className="cv-section">
@@ -294,7 +364,7 @@ export function PhoneFeatures({
                     : "Attempting Wi-Fi → Bluetooth → USB failover…"}
               </p>
             </div>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
               <GlassButton
                 disabled={busy || !s.phone_bridge_enabled}
                 onClick={() => void runAction("reconnect", "Reconnect triggered.")}
@@ -307,12 +377,38 @@ export function PhoneFeatures({
               >
                 Verify Bluetooth
               </GlassButton>
-              <GlassButton
-                disabled={busy}
-                onClick={() => void runAction("unpair", "Phone unpaired and pairing token rotated.")}
-              >
-                Unpair phone
-              </GlassButton>
+              {!confirmForget ? (
+                <GlassButton
+                  disabled={busy}
+                  onClick={() => setConfirmForget(true)}
+                >
+                  Forget Phone / Pair New
+                </GlassButton>
+              ) : (
+                <div
+                  role="group"
+                  aria-label="Confirm forget phone"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    padding: "4px 8px",
+                    borderRadius: 10,
+                    background: "rgba(251, 113, 133, 0.14)",
+                    border: "1px solid rgba(251, 113, 133, 0.34)",
+                  }}
+                >
+                  <span style={{ fontSize: 11.5, color: "#ffd7de" }}>
+                    Forget {snap.paired.phone_name}?
+                  </span>
+                  <GlassButton disabled={busy} onClick={() => void forgetAndPairNew()}>
+                    Confirm Forget
+                  </GlassButton>
+                  <GlassButton disabled={busy} onClick={() => setConfirmForget(false)}>
+                    Cancel
+                  </GlassButton>
+                </div>
+              )}
             </div>
           </div>
         ) : (

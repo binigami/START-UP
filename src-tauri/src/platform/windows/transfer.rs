@@ -342,6 +342,153 @@ pub fn copy(content: &Content) -> Result<(), String> {
         }
     }
 }
+
+pub enum PastePayload {
+    Text(String),
+    Image(Vec<u8>),
+}
+
+fn image_formats_from_bytes(raw: &[u8]) -> Result<Vec<(u32, Vec<u8>)>, String> {
+    let img = image::load_from_memory(raw).map_err(crate::shelf::error)?;
+    let mut bmp = std::io::Cursor::new(vec![]);
+    img.write_to(&mut bmp, image::ImageFormat::Bmp)
+        .map_err(crate::shelf::error)?;
+    let mut png = std::io::Cursor::new(vec![]);
+    img.write_to(&mut png, image::ImageFormat::Png)
+        .map_err(crate::shelf::error)?;
+    Ok(vec![
+        (8, bmp.into_inner().split_off(14)),
+        (format("PNG"), png.into_inner()),
+    ])
+}
+
+fn write_formats(formats: &[(u32, Vec<u8>)]) -> Result<(), String> {
+    unsafe {
+        let hwnd = hidden();
+        if hwnd.is_null() {
+            return Err("Clipboard window unavailable".into());
+        }
+        let mut ok = false;
+        if open(hwnd) {
+            if EmptyClipboard() != 0 {
+                ok = formats.iter().all(|(k, b)| put(*k, b));
+            }
+            OWN.store(
+                GetClipboardSequenceNumber(),
+                std::sync::atomic::Ordering::Release,
+            );
+            CloseClipboard();
+        }
+        DestroyWindow(hwnd);
+        if ok {
+            Ok(())
+        } else {
+            Err("Windows clipboard is busy".into())
+        }
+    }
+}
+
+pub fn copy_image_bytes(raw: &[u8]) -> Result<(), String> {
+    let formats = image_formats_from_bytes(raw)?;
+    write_formats(&formats)
+}
+
+fn snapshot_clipboard() -> Vec<(u32, Vec<u8>)> {
+    const MAX_SNAP_TEXT: usize = 512 * 1024;
+    const MAX_SNAP_IMG: usize = 8 * 1024 * 1024;
+    let mut saved = Vec::new();
+    unsafe {
+        let hwnd = hidden();
+        if hwnd.is_null() {
+            return saved;
+        }
+        if open(hwnd) {
+            if let Some(txt) = bytes(13, MAX_SNAP_TEXT) {
+                saved.push((13, txt));
+            } else {
+                let png_fmt = format("PNG");
+                if let Some(png) = bytes(png_fmt, MAX_SNAP_IMG) {
+                    saved.push((png_fmt, png));
+                }
+                if let Some(dib) = bytes(8, MAX_SNAP_IMG) {
+                    saved.push((8, dib));
+                }
+            }
+            CloseClipboard();
+        }
+        DestroyWindow(hwnd);
+    }
+    saved
+}
+
+fn send_ctrl_v() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+        VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RMENU, VK_RSHIFT, VK_SHIFT, VK_V,
+    };
+
+    let make_key = |vk: u16, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+
+    let mut inputs = Vec::with_capacity(10);
+    unsafe {
+        // Release Shift/Alt if user triggered via Ctrl+Shift+V or Ctrl+Alt+V so target sees plain Ctrl+V.
+        for vk in [VK_LSHIFT, VK_RSHIFT, VK_SHIFT, VK_LMENU, VK_RMENU, VK_MENU] {
+            if GetAsyncKeyState(i32::from(vk)) < 0 {
+                inputs.push(make_key(vk, true));
+            }
+        }
+        let ctrl_held = GetAsyncKeyState(i32::from(VK_CONTROL)) < 0;
+        if !ctrl_held {
+            inputs.push(make_key(VK_CONTROL, false));
+        }
+        inputs.push(make_key(VK_V, false));
+        inputs.push(make_key(VK_V, true));
+        if !ctrl_held {
+            inputs.push(make_key(VK_CONTROL, true));
+        }
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        );
+    }
+}
+
+/// Temporarily writes `payload` to the Windows clipboard (with self-suppression marker so our
+/// Windows Clipboard Vault ignores it), sends `Ctrl+V` into the active window, waits ~120ms,
+/// and restores the user's original Windows clipboard so normal `Ctrl+V` remains untouched.
+pub fn paste_restore_safe(payload: PastePayload) -> Result<(), String> {
+    let formats = match payload {
+        PastePayload::Text(s) => vec![(
+            13,
+            s.encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )],
+        PastePayload::Image(raw) => image_formats_from_bytes(&raw)?,
+    };
+    let saved = snapshot_clipboard();
+    write_formats(&formats)?;
+    send_ctrl_v();
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    if !saved.is_empty() {
+        let _ = write_formats(&saved);
+    }
+    Ok(())
+}
+
 #[test]
 fn dib() {
     assert!(bitmap(&[0; 12]).is_none());

@@ -32,6 +32,7 @@ window.phoneState = {
   gallery: [],
   gallery_has_more: false,
   last_clipboard: null,
+  phone_clipboard_history: [],
   qr_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" shape-rendering="crispEdges"><rect width="21" height="21" fill="#ffffff"/><path fill="#0b0e16" d="M2,2h5v5h-5zM14,2h5v5h-5zM2,14h5v5h-5zM9,9h3v3h-3z"/></svg>',
   manual_code: 'TEST-MANUAL-CODE-1234',
   otp: null,
@@ -75,6 +76,20 @@ const handlePhoneMock = async (cmd, args = {}, fallback) => {
         timestamp: Math.floor(Date.now() / 1000),
         direction: 'from_pc'
       };
+    } else if (args.action === 'unpair') {
+      window.phoneState = {
+        ...window.phoneState,
+        paired: null,
+        connection: { status: 'unpaired' },
+        notifications: [],
+        gallery: [],
+        phone_clipboard_history: [],
+        last_clipboard: null,
+        otp: null
+      };
+    } else if (args.action === 'clear_phone_clipboard') {
+      window.phoneState.phone_clipboard_history = [];
+      window.phoneState.last_clipboard = null;
     }
     const snap = structuredClone(window.phoneState);
     qa.emit('phone:updated', snap);
@@ -101,8 +116,9 @@ def boot_bar(page):
           focus_enabled: true,
           focus_chime_enabled: true,
           phone_bridge_enabled: true,
-          phone_auto_clipboard: true,
+          phone_auto_clipboard: false,
           phone_notifications_enabled: true,
+          pc_notifications_enabled: true,
           media_enabled: true,
           shelf_enabled: true,
           clipboard_enabled: true,
@@ -127,10 +143,14 @@ def test_inline_custom_focus_timer(page):
     expect(panel).to_be_visible()
     expect(panel.locator(".fc-time")).to_have_text("25:00")
 
-    # Click MM inside the Focus ring -> type "02", Tab to SS -> type "15", press Enter
-    panel.locator("[data-focus-edit='min']").click()
+    # Explicit Custom pill opens inline MM input and marks active
+    custom_pill = panel.locator("[data-preset='custom']")
+    expect(custom_pill).to_be_visible()
+    expect(custom_pill).to_have_text("Custom")
+    custom_pill.click()
     min_inp = panel.locator("[data-focus-input='min']")
     expect(min_inp).to_be_visible()
+    expect(custom_pill).to_have_attribute("aria-pressed", "true")
     min_inp.fill("02")
     min_inp.press("Tab")
 
@@ -140,6 +160,7 @@ def test_inline_custom_focus_timer(page):
     sec_inp.press("Enter")
 
     expect(panel.locator(".fc-time")).to_have_text("02:15")
+    expect(panel.locator("[data-preset='custom']")).to_have_attribute("aria-pressed", "true")
 
     # Escape cancels inline edit without closing Focus panel
     panel.locator("[data-focus-edit='min']").click()
@@ -210,6 +231,10 @@ def test_phone_tab_states_and_peek(page):
             bt_verified: true,
             paired: { phone_name: 'Pixel 9 Pro', paired_at: 100 },
             last_clipboard: { text: 'Hello from phone', timestamp: 101, direction: 'from_phone' },
+            phone_clipboard_history: [
+              { kind: 'image', id: 'pc1', mime: 'image/png', width: 1080, height: 2400, thumb_data_url: thumb, timestamp: 104, source: 'screenshot', direction: 'from_phone' },
+              { kind: 'text', id: 'pc2', text: 'Hello from phone', timestamp: 101, sensitive: false, direction: 'from_phone' }
+            ],
             notifications: [
               { id: 'n1', app: 'Messages', title: 'Sam', text: 'On my way!', timestamp: 102, icon_b64: thumb, accent_hex: '#25D366' }
             ],
@@ -242,6 +267,14 @@ def test_phone_tab_states_and_peek(page):
     panel.locator("[data-phone-dismiss='n1']").click()
     expect(panel.locator(".ph-notif-item")).to_have_count(0)
     expect(panel.locator(".ph-calm-empty")).to_contain_text("All caught up")
+
+    # Switch to Phone Clipboard Vault sub-tab: renders screenshot thumbnail + text snippet
+    panel.locator("[data-phone-subtab='clipboard']").click()
+    vault = panel.locator("[data-phone-clipboard-vault='true']")
+    expect(vault).to_be_visible()
+    expect(vault.locator("[data-clip-kind='image'] img")).to_be_visible()
+    expect(vault.locator("[data-clip-kind='image']")).to_contain_text("Screenshot")
+    expect(vault.locator("[data-clip-kind='text']")).to_contain_text("Hello from phone")
 
     # Switch to Photos sub-tab: Save to Shelf shows pending "Saving…" until durable receipt arrives
     panel.locator("[data-phone-subtab='gallery']").click()
@@ -283,33 +316,84 @@ def test_phone_tab_states_and_peek(page):
     panel.locator("[data-phone-action='reconnect']").click()
     assert page.evaluate("window.phoneOps.some(o => o.action === 'reconnect')")
 
-    # 4. Wide living-glass Notification Peek (>= 340px wide, app icon, Dismiss button)
+    # 3b. Forget Phone / Pair New inline confirmation in Notch Phone tab -> live QR + 6-digit OTP
+    panel.locator("[data-phone-action='forget_prompt']").click()
+    panel.locator("[data-phone-action='confirm_forget']").click()
+    expect(panel.locator("[data-phone-qr='true'] svg")).to_be_visible()
+    expect(panel.locator("[data-phone-otp='true']")).to_have_text("482 916")
+
+    # 4. Wide living-glass Notification Peek + Blank Peek Guard + FIFO Queue (Phone + PC)
     page.keyboard.press("Escape")  # back to Quick Menu
     page.keyboard.press("Escape")  # collapse to resting pill
     expect(island).to_have_attribute("data-s", "idle")
+
+    # 4a. Blank peek guard: empty payload NEVER expands phonePeek
+    opener = page.locator("#bar-opener")
+    page.evaluate("qa.emit('notch:notification', { id: 'empty-1', source: 'pc', app: '', title: '   ', text: '' })")
+    expect(island).not_to_have_attribute("data-phone-peek", "true")
+    expect(opener).not_to_have_attribute("data-phone-peek", "true")
+
+    # 4b. Clipboard peek stays explicitly visible even when media [data-track] is active
+    page.evaluate("document.getElementById('bar-opener').setAttribute('data-track', '1')")
     page.evaluate(
-        """(icon) => qa.emit('phone:notification', {
-          id: 'n2',
-          app: 'WhatsApp',
-          title: 'Maya',
-          text: 'Dinner at 8? Let me know if you need anything on the way.',
+        """() => qa.emit('phone:clipboard', {
+          kind: 'text',
+          text: 'Copied API endpoint',
           timestamp: Math.floor(Date.now() / 1000),
-          icon_b64: icon,
-          accent_hex: '#25D366'
-        })""",
+          auto_copied: false,
+          phone_name: 'Pixel 9 Pro'
+        })"""
+    )
+    expect(island).to_have_attribute("data-phone-peek", "true")
+    expect(opener.locator(".ph-peek")).to_be_visible()
+    expect(opener.locator(".ph-peek")).to_have_css("visibility", "visible")
+    expect(opener.locator(".ph-peek-title")).to_contain_text("Saved to Phone Vault")
+    opener.locator(".ph-peek-close").click()
+    page.evaluate("document.getElementById('bar-opener').removeAttribute('data-track')")
+    expect(island).not_to_have_attribute("data-phone-peek", "true")
+
+    # 4c. FIFO Notification Queue: 2 simultaneous notifications (phone + pc) -> 1/2 badge -> advances to #2
+    page.evaluate(
+        """(icon) => {
+          qa.emit('notch:notification', {
+            id: 'n2',
+            source: 'phone',
+            app: 'WhatsApp',
+            title: 'Maya',
+            text: 'Dinner at 8? Let me know if you need anything on the way.',
+            timestamp: Math.floor(Date.now() / 1000),
+            icon_b64: icon,
+            accent_hex: '#25D366'
+          });
+          qa.emit('notch:notification', {
+            id: 'pc-1',
+            source: 'pc',
+            app: 'Microsoft Teams',
+            title: 'Design Review',
+            text: 'Starts in 5 minutes',
+            timestamp: Math.floor(Date.now() / 1000)
+          });
+        }""",
         TINY_PNG,
     )
-    opener = page.locator("#bar-opener")
     expect(island).to_have_attribute("data-phone-peek", "true")
     expect(opener).to_have_attribute("data-phone-peek", "true")
     expect(opener.locator(".ph-peek-icon img.ph-app-img")).to_be_visible()
+    expect(opener.locator(".ph-peek-source")).to_have_text("Phone")
     expect(opener.locator(".ph-peek-title")).to_have_text("Maya")
+    expect(opener.locator("[data-peek-queue='true']")).to_have_text("1 / 2")
     # Wait for spring width transition to settle and verify wide banner >= 340px
     page.wait_for_timeout(600)
     peek_rect = island.bounding_box()
     assert peek_rect is not None and peek_rect["width"] >= 340, (
         f"Expected wide notification peek >= 340px, got {peek_rect}"
     )
+    # Dismissing #1 advances cleanly to #2 (PC notification)
+    opener.locator(".ph-peek-close").click()
+    expect(island).to_have_attribute("data-phone-peek", "true")
+    expect(opener.locator(".ph-peek-source")).to_have_text("PC")
+    expect(opener.locator(".ph-peek-title")).to_have_text("Design Review")
+    expect(opener.locator("[data-peek-queue='true']")).to_have_count(0)
     opener.locator(".ph-peek-close").click()
     expect(opener).not_to_have_attribute("data-phone-peek", "true")
     expect(island).not_to_have_attribute("data-phone-peek", "true")
@@ -361,15 +445,36 @@ def test_settings_phone_bridge(page):
     page.get_by_role("button", name="Features").click()
     page.locator(".cv-feature-row").filter(has_text="Phone Bridge").first.click()
     bridge_toggle = page.get_by_role("switch", name="Phone Bridge")
-    clip_toggle = page.get_by_role("switch", name="Auto-copy phone clipboard")
+    clip_toggle = page.get_by_role("switch", name="Also overwrite Windows Ctrl+V")
     notif_toggle = page.get_by_role("switch", name="Live phone notifications")
+    pc_notif_toggle = page.get_by_role("switch", name="Windows PC notifications in Notch")
     expect(bridge_toggle).to_have_attribute("aria-checked", "true")
-    expect(clip_toggle).to_have_attribute("aria-checked", "true")
+    expect(clip_toggle).to_have_attribute("aria-checked", "false")
     expect(notif_toggle).to_have_attribute("aria-checked", "true")
+    expect(pc_notif_toggle).to_have_attribute("aria-checked", "true")
     expect(page.locator("[aria-label='Offline pairing QR code'] svg")).to_be_visible()
     expect(page.get_by_role("button", name="Show 6-digit code")).to_be_visible()
+
+    # Paired state shows prominent "Forget Phone / Pair New" with inline confirm -> live QR + OTP
+    page.evaluate(
+        """() => {
+          window.phoneState = {
+            ...window.phoneState,
+            paired: { phone_name: 'Pixel 6a', paired_at: 100 },
+            connection: { status: 'disconnected', reason: 'Offline', tried: { wifi: 'off', bluetooth: 'off', usb: 'off' } }
+          };
+          qa.emit('phone:updated', structuredClone(window.phoneState));
+        }"""
+    )
+    forget_btn = page.get_by_role("button", name="Forget Phone / Pair New")
+    expect(forget_btn).to_be_visible()
+    forget_btn.click()
+    page.get_by_role("button", name="Confirm Forget").click()
+    expect(page.locator("[aria-label='Offline pairing QR code'] svg")).to_be_visible()
+    expect(page.get_by_text("482 916")).to_be_visible()
+
     clip_toggle.click()
-    expect(clip_toggle).to_have_attribute("aria-checked", "false")
+    expect(clip_toggle).to_have_attribute("aria-checked", "true")
     assert page.evaluate("qa.csp") == [], "CSP violation detected"
 
 

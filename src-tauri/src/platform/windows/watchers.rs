@@ -17,6 +17,8 @@ use windows_sys::Win32::{
 struct Tasks {
     listener: Option<(u32, JoinHandle<()>)>,
     watch: Option<(PathBuf, usize, JoinHandle<()>)>,
+    phone_hotkeys: Option<(u32, JoinHandle<()>)>,
+    pc_notifications: Option<(u32, JoinHandle<()>)>,
 }
 #[derive(Default)]
 pub struct Watchers(Mutex<Tasks>);
@@ -40,11 +42,29 @@ impl Tasks {
             let _ = join.join();
         }
     }
+    fn stop_phone_hotkeys(&mut self) {
+        if let Some((tid, join)) = self.phone_hotkeys.take() {
+            unsafe {
+                PostThreadMessageW(tid, WM_QUIT, 0, 0);
+            }
+            let _ = join.join();
+        }
+    }
+    fn stop_pc_notifications(&mut self) {
+        if let Some((tid, join)) = self.pc_notifications.take() {
+            unsafe {
+                PostThreadMessageW(tid, WM_QUIT, 0, 0);
+            }
+            let _ = join.join();
+        }
+    }
 }
 impl Drop for Tasks {
     fn drop(&mut self) {
         self.stop_watch();
         self.stop_clipboard();
+        self.stop_phone_hotkeys();
+        self.stop_pc_notifications();
     }
 }
 pub fn configure(app: &AppHandle, s: &Settings) {
@@ -59,6 +79,26 @@ pub fn configure(app: &AppHandle, s: &Settings) {
         let j = thread::spawn(move || super::transfer::listen(handle, tx));
         if let Ok(tid) = rx.recv() {
             t.listener = Some((tid, j))
+        }
+    }
+    if !s.phone_bridge_enabled {
+        t.stop_phone_hotkeys();
+    } else if t.phone_hotkeys.is_none() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = app.clone();
+        let j = thread::spawn(move || super::phone_hotkeys::listen(handle, tx));
+        if let Ok(tid) = rx.recv() {
+            t.phone_hotkeys = Some((tid, j))
+        }
+    }
+    if !s.pc_notifications_enabled {
+        t.stop_pc_notifications();
+    } else if t.pc_notifications.is_none() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = app.clone();
+        let j = thread::spawn(move || super::pc_notifications::listen(handle, tx));
+        if let Ok(tid) = rx.recv() {
+            t.pc_notifications = Some((tid, j))
         }
     }
     let dir = if !s.shelf_enabled || !s.shelf_watch_downloads {
@@ -90,7 +130,9 @@ pub fn stop(app: &AppHandle) {
     if let Some(w) = app.try_state::<Watchers>() {
         if let Ok(mut t) = w.0.lock() {
             t.stop_watch();
-            t.stop_clipboard()
+            t.stop_clipboard();
+            t.stop_phone_hotkeys();
+            t.stop_pc_notifications();
         }
     }
 }

@@ -447,14 +447,24 @@
       const presets = el('div', 'fc-presets');
       presets.setAttribute('role', 'group');
       presets.setAttribute('aria-label', 'Focus presets');
+      const isPresetActive = PRESETS.some(p => p[0] === state.preset);
       for (const [id, label] of PRESETS) {
         const b = el('button', 'fc-preset', label);
         b.type = 'button';
         b.dataset.preset = id;
-        b.setAttribute('aria-pressed', String(state.preset === id));
-        b.onclick = () => void dispatch('preset', id);
+        b.setAttribute('aria-pressed', String(!editing && state.preset === id));
+        b.onclick = () => {
+          if (editing) cancelEdit();
+          void dispatch('preset', id);
+        };
         presets.append(b);
       }
+      const customBtn = el('button', 'fc-preset fc-preset-custom', 'Custom');
+      customBtn.type = 'button';
+      customBtn.dataset.preset = 'custom';
+      customBtn.setAttribute('aria-pressed', String(!!editing || !isPresetActive || state.preset === 'custom'));
+      customBtn.onclick = () => beginEdit('min');
+      presets.append(customBtn);
 
       const actions = el('div', 'fc-actions');
       const primaryLabel = state.phase === 'running'

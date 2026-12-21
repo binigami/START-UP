@@ -14,7 +14,9 @@ use pairing::{
 use protocol::{
     handshake_incoming, sanitize_accent_hex, sanitize_icon_data_url, write_json_frame,
     BridgeMessage, FramePoll, FrameReader, GalleryThumb, IncomingHandshake, OtpGrant,
-    PhoneClipboardItem, PhoneNotification, TransportKind, WireFrame, DEFAULT_GALLERY_LIMIT,
+    PhoneClipboardEntry, PhoneClipboardItem, PhoneNotification, TransportKind, WireFrame,
+    DEFAULT_GALLERY_LIMIT, MAX_CLIPBOARD_IMAGE_BYTES, MAX_PHONE_CLIPBOARD_ITEMS,
+    MAX_PHONE_CLIPBOARD_RAM_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -54,6 +56,7 @@ pub struct PhoneBridgeSnapshot {
     pub gallery: Vec<GalleryThumb>,
     pub gallery_has_more: bool,
     pub last_clipboard: Option<PhoneClipboardItem>,
+    pub phone_clipboard_history: Vec<PhoneClipboardEntry>,
     pub qr_svg: String,
     pub manual_code: String,
     pub otp: Option<OtpChallenge>,
@@ -75,6 +78,8 @@ struct InnerState {
     gallery: Vec<GalleryThumb>,
     gallery_has_more: bool,
     last_clipboard: Option<PhoneClipboardItem>,
+    phone_clipboard_history: Vec<PhoneClipboardEntry>,
+    phone_clip_seq: u64,
     qr_svg: String,
     manual_code: String,
     active_otp: Option<OtpChallenge>,
@@ -172,6 +177,55 @@ fn refresh_qr(cfg: &PairingConfig, pc_name: &str) -> (String, String) {
     let svg = build_qr_svg(&payload).unwrap_or_default();
     let manual = cfg.manual_code(&payload);
     (svg, manual)
+}
+
+/// Validates PNG/JPEG magic bytes for `clipboard_image` (cap <= 12 MiB), decodes dimensions
+/// with strict allocation limits, and produces a compact JPEG data-URL thumbnail.
+fn validate_clipboard_image(bytes: &[u8]) -> Option<(&'static str, u32, u32, String)> {
+    if bytes.is_empty() || bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+        return None;
+    }
+    let (mime, fmt) = if bytes.len() >= 8
+        && bytes[0..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    {
+        ("image/png", image::ImageFormat::Png)
+    } else if bytes.len() >= 3 && bytes[0..3] == [0xFF, 0xD8, 0xFF] {
+        ("image/jpeg", image::ImageFormat::Jpeg)
+    } else {
+        return None;
+    };
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), fmt);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
+    let w = img.width();
+    let h = img.height();
+    let thumb = crate::clipboard::thumbnail(&img);
+    Some((mime, w, h, thumb))
+}
+
+fn looks_sensitive_clip(t: &str) -> bool {
+    let s = t.trim().to_ascii_lowercase();
+    [
+        "-----begin private key",
+        "private key-----",
+        "bearer ",
+        "password=",
+        "api_key=",
+        "access_token=",
+        "x-api-key:",
+        "sk-",
+        "ghp_",
+        "github_pat_",
+        "akia",
+        "xoxb-",
+        "eyj",
+    ]
+    .iter()
+    .any(|v| s.contains(v) && s.len() >= 16)
 }
 
 /// Validates image magic bytes and returns `(validated_mime, canonical_ext)`.
@@ -287,6 +341,7 @@ impl InnerState {
             gallery: self.gallery.clone(),
             gallery_has_more: self.gallery_has_more,
             last_clipboard: self.last_clipboard.clone(),
+            phone_clipboard_history: self.phone_clipboard_history.clone(),
             qr_svg: if include_pairing {
                 self.qr_svg.clone()
             } else {
@@ -320,11 +375,99 @@ impl InnerState {
         self.gallery.clear();
         self.gallery_has_more = false;
         self.last_clipboard = None;
+        self.phone_clipboard_history.clear();
         self.pending_gallery_fetches.clear();
         self.bt_verified = false;
         self.transports.active = "none".into();
         for (_, tx) in self.pending_clipboard_acks.drain() {
             let _ = tx.send(false);
+        }
+    }
+
+    fn next_phone_clip_id(&mut self) -> String {
+        self.phone_clip_seq = self.phone_clip_seq.wrapping_add(1);
+        format!("pclip-{}", self.phone_clip_seq)
+    }
+
+    fn push_phone_clipboard(&mut self, entry: PhoneClipboardEntry) {
+        self.phone_clipboard_history.insert(0, entry);
+        while self.phone_clipboard_history.len() > MAX_PHONE_CLIPBOARD_ITEMS {
+            self.phone_clipboard_history.pop();
+        }
+        while self.phone_clipboard_history.len() > 1 {
+            let total_ram: usize = self
+                .phone_clipboard_history
+                .iter()
+                .map(PhoneClipboardEntry::approx_bytes)
+                .sum();
+            if total_ram <= MAX_PHONE_CLIPBOARD_RAM_BYTES {
+                break;
+            }
+            self.phone_clipboard_history.pop();
+        }
+    }
+
+    fn apply_incoming_clipboard_image(
+        &mut self,
+        header: &serde_json::Value,
+        payload: Vec<u8>,
+        auto_clipboard: bool,
+    ) -> IncomingEffect {
+        let op_id = header
+            .get("op_id")
+            .and_then(|v| v.as_str())
+            .map(ToString::to_string);
+        let raw_ts = header
+            .get("timestamp")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let ts = if raw_ts == 0 { unix_now() } else { raw_ts };
+        let source = match header.get("source").and_then(|v| v.as_str()) {
+            Some("screenshot") => "screenshot".to_string(),
+            _ => "clipboard".to_string(),
+        };
+        let Some((mime, width, height, thumb_data_url)) = validate_clipboard_image(&payload) else {
+            return IncomingEffect::ClipboardRejected {
+                timestamp: ts,
+                op_id,
+            };
+        };
+        let id = self.next_phone_clip_id();
+        let entry = PhoneClipboardEntry::Image {
+            id: id.clone(),
+            mime: mime.to_string(),
+            width,
+            height,
+            bytes: payload.clone(),
+            thumb_data_url: thumb_data_url.clone(),
+            timestamp: ts,
+            source: source.clone(),
+            direction: "from_phone".into(),
+        };
+        self.push_phone_clipboard(entry);
+        let summary = if source == "screenshot" {
+            format!("Screenshot · {width}×{height}")
+        } else {
+            format!("Image · {width}×{height}")
+        };
+        self.last_clipboard = Some(PhoneClipboardItem {
+            text: summary.clone(),
+            timestamp: ts,
+            direction: "from_phone".into(),
+        });
+        let phone_name = self.connected_phone_name();
+        IncomingEffect::ClipboardImage {
+            id,
+            summary,
+            source,
+            width,
+            height,
+            thumb_data_url,
+            bytes: payload,
+            timestamp: ts,
+            auto_copy: auto_clipboard,
+            phone_name,
+            op_id,
         }
     }
 
@@ -403,6 +546,14 @@ impl InnerState {
                     timestamp: ts,
                     direction: "from_phone".into(),
                 };
+                let clip_id = self.next_phone_clip_id();
+                self.push_phone_clipboard(PhoneClipboardEntry::Text {
+                    id: clip_id,
+                    text: text.clone(),
+                    timestamp: ts,
+                    sensitive: looks_sensitive_clip(&text),
+                    direction: "from_phone".into(),
+                });
                 let phone_name = self.connected_phone_name();
                 self.last_clipboard = Some(item.clone());
                 IncomingEffect::Clipboard {
@@ -545,6 +696,19 @@ enum IncomingEffect {
         phone_name: String,
         op_id: Option<String>,
     },
+    ClipboardImage {
+        id: String,
+        summary: String,
+        source: String,
+        width: u32,
+        height: u32,
+        thumb_data_url: String,
+        bytes: Vec<u8>,
+        timestamp: u64,
+        auto_copy: bool,
+        phone_name: String,
+        op_id: Option<String>,
+    },
     ClipboardRejected {
         timestamp: u64,
         op_id: Option<String>,
@@ -598,6 +762,8 @@ impl PhoneBridge {
                 gallery: Vec::new(),
                 gallery_has_more: false,
                 last_clipboard: None,
+                phone_clipboard_history: Vec::new(),
+                phone_clip_seq: 0,
                 qr_svg,
                 manual_code,
                 active_otp: None,
@@ -1193,44 +1359,64 @@ fn serve_connected_stream(
                 }
             }
             WireFrame::Binary { header, payload } => {
-                if header.get("type").and_then(|v| v.as_str()) == Some("gallery_file") {
-                    let photo_id = header
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let name = header
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("photo")
-                        .to_string();
-                    let allowed = {
-                        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-                        if guard.worker_generation != gen_id
-                            || guard.session_generation != session_gen
-                        {
-                            return Some(SessionExit::Shutdown);
+                match header.get("type").and_then(|v| v.as_str()) {
+                    Some("gallery_file") => {
+                        let photo_id = header
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let name = header
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("photo")
+                            .to_string();
+                        let allowed = {
+                            let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                            if guard.worker_generation != gen_id
+                                || guard.session_generation != session_gen
+                            {
+                                return Some(SessionExit::Shutdown);
+                            }
+                            !photo_id.trim().is_empty()
+                                && guard
+                                    .pending_gallery_fetches
+                                    .remove(&(session_gen, photo_id.clone()))
+                        };
+                        if allowed {
+                            let effect = match validate_image_magic(&payload) {
+                                Some((_mime, ext)) => IncomingEffect::SaveGalleryFile {
+                                    photo_id,
+                                    raw_name: name,
+                                    ext,
+                                    bytes: payload,
+                                },
+                                None => IncomingEffect::GallerySaveRejected {
+                                    photo_id,
+                                    reason: "Unsupported or invalid image payload".into(),
+                                },
+                            };
+                            handle_effect(app, inner, effect);
                         }
-                        !photo_id.trim().is_empty()
-                            && guard
-                                .pending_gallery_fetches
-                                .remove(&(session_gen, photo_id.clone()))
-                    };
-                    if allowed {
-                        let effect = match validate_image_magic(&payload) {
-                            Some((_mime, ext)) => IncomingEffect::SaveGalleryFile {
-                                photo_id,
-                                raw_name: name,
-                                ext,
-                                bytes: payload,
-                            },
-                            None => IncomingEffect::GallerySaveRejected {
-                                photo_id,
-                                reason: "Unsupported or invalid image payload".into(),
-                            },
+                    }
+                    Some("clipboard_image") => {
+                        let cfg = crate::shelf::config(app);
+                        let effect = {
+                            let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                            if guard.worker_generation != gen_id
+                                || guard.session_generation != session_gen
+                            {
+                                return Some(SessionExit::Shutdown);
+                            }
+                            guard.apply_incoming_clipboard_image(
+                                &header,
+                                payload,
+                                cfg.phone_auto_clipboard,
+                            )
                         };
                         handle_effect(app, inner, effect);
                     }
+                    _ => {}
                 }
                 None
             }
@@ -1347,6 +1533,7 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
             let _ = app.emit(
                 "phone:clipboard",
                 serde_json::json!({
+                    "kind": "text",
                     "text": item.text,
                     "timestamp": item.timestamp,
                     "auto_copied": copied,
@@ -1356,8 +1543,88 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
             );
             emit_state(app, inner);
         }
+        IncomingEffect::ClipboardImage {
+            id,
+            summary,
+            source,
+            width,
+            height,
+            thumb_data_url,
+            bytes,
+            timestamp,
+            auto_copy,
+            phone_name,
+            op_id,
+        } => {
+            let (ack_ok, ack_status, copied) = if auto_copy {
+                #[cfg(windows)]
+                {
+                    if crate::platform::windows::transfer::copy_image_bytes(&bytes).is_ok() {
+                        (true, "copied", true)
+                    } else {
+                        (false, "write_failed", false)
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = &bytes;
+                    (false, "write_failed", false)
+                }
+            } else {
+                let _ = &bytes;
+                (true, "stored_only", false)
+            };
+
+            send_outbound(
+                inner,
+                BridgeMessage::ClipboardAck {
+                    ok: ack_ok,
+                    timestamp,
+                    op_id,
+                    status: Some(ack_status.into()),
+                    preview: Some(summary.clone()),
+                },
+            );
+
+            let _ = app.emit(
+                "phone:clipboard",
+                serde_json::json!({
+                    "kind": "image",
+                    "id": id,
+                    "text": summary,
+                    "source": source,
+                    "width": width,
+                    "height": height,
+                    "thumb_data_url": thumb_data_url,
+                    "timestamp": timestamp,
+                    "auto_copied": copied,
+                    "status": ack_status,
+                    "phone_name": phone_name,
+                }),
+            );
+            emit_state(app, inner);
+        }
         IncomingEffect::Notification(notif) => {
+            #[cfg(windows)]
+            crate::platform::windows::pc_notifications::record_phone_notification(
+                &notif.app,
+                &notif.title,
+                &notif.text,
+            );
             let _ = app.emit("phone:notification", &notif);
+            let _ = app.emit(
+                "notch:notification",
+                serde_json::json!({
+                    "id": notif.id,
+                    "source": "phone",
+                    "app": notif.app,
+                    "title": notif.title,
+                    "text": notif.text,
+                    "timestamp": notif.timestamp,
+                    "icon_b64": notif.icon_b64,
+                    "accent_hex": notif.accent_hex,
+                }),
+            );
             emit_state(app, inner);
         }
         IncomingEffect::GallerySaveRejected { photo_id, reason } => {
@@ -1412,6 +1679,86 @@ fn emit_state(app: &AppHandle, inner: &Arc<Mutex<InnerState>>) {
         .unwrap_or_else(|e| e.into_inner())
         .snapshot(enabled, false);
     let _ = app.emit("phone:updated", &snap);
+}
+
+fn paste_entry_restore_safe(
+    app: &AppHandle,
+    entry: PhoneClipboardEntry,
+    phone_name: &str,
+) -> Result<(), String> {
+    let preview = match &entry {
+        PhoneClipboardEntry::Text { text, .. } => text.trim().chars().take(64).collect::<String>(),
+        PhoneClipboardEntry::Image {
+            width,
+            height,
+            source,
+            ..
+        } => {
+            if source == "screenshot" {
+                format!("Screenshot · {width}×{height}")
+            } else {
+                format!("Image · {width}×{height}")
+            }
+        }
+    };
+    #[cfg(windows)]
+    {
+        let payload = match entry {
+            PhoneClipboardEntry::Text { text, .. } => {
+                crate::platform::windows::transfer::PastePayload::Text(text)
+            }
+            PhoneClipboardEntry::Image { bytes, .. } => {
+                crate::platform::windows::transfer::PastePayload::Image(bytes)
+            }
+        };
+        crate::platform::windows::transfer::paste_restore_safe(payload)?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = entry;
+        return Err("Restore-safe paste requires Windows".into());
+    }
+    let _ = app.emit(
+        "phone:toast",
+        serde_json::json!({
+            "title": format!("Pasted from {phone_name}"),
+            "text": if preview.is_empty() { "Phone clipboard item pasted".to_string() } else { preview },
+            "source": "phone",
+            "timestamp": unix_now(),
+        }),
+    );
+    Ok(())
+}
+
+/// Invoked from the Windows `Ctrl+Shift+V` global hotkey thread.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn paste_latest_from_hotkey(app: &AppHandle) {
+    if !crate::shelf::config(app).phone_bridge_enabled {
+        return;
+    }
+    let Some(bridge) = app.try_state::<PhoneBridge>() else {
+        return;
+    };
+    let (entry, phone_name) = {
+        let guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            guard.phone_clipboard_history.first().cloned(),
+            guard.connected_phone_name(),
+        )
+    };
+    if let Some(item) = entry {
+        let _ = paste_entry_restore_safe(app, item, &phone_name);
+    } else {
+        let _ = app.emit(
+            "phone:toast",
+            serde_json::json!({
+                "title": "Phone Clipboard Vault",
+                "text": "No phone clip yet — copy text or take a screenshot on your phone",
+                "source": "phone",
+                "timestamp": unix_now(),
+            }),
+        );
+    }
 }
 
 pub fn configure(app: &AppHandle, settings: &crate::settings::Settings) {
@@ -1690,24 +2037,77 @@ pub async fn phone_bridge_action(
             }
         }
         "copy_phone_clipboard" => {
-            let latest = {
-                bridge
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .last_clipboard
-                    .as_ref()
-                    .map(|c| c.text.clone())
+            let entry = {
+                let guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(ref target_id) = id {
+                    guard
+                        .phone_clipboard_history
+                        .iter()
+                        .find(|e| e.id() == target_id)
+                        .cloned()
+                } else {
+                    guard
+                        .phone_clipboard_history
+                        .first()
+                        .cloned()
+                        .or_else(|| {
+                            guard.last_clipboard.as_ref().map(|c| {
+                                PhoneClipboardEntry::Text {
+                                    id: "latest".into(),
+                                    text: c.text.clone(),
+                                    timestamp: c.timestamp,
+                                    sensitive: false,
+                                    direction: c.direction.clone(),
+                                }
+                            })
+                        })
+                }
             }
             .ok_or_else(|| "No phone clipboard item available".to_string())?;
             #[cfg(windows)]
             {
-                crate::platform::windows::transfer::copy(&crate::clipboard::Content::Text(latest))?;
+                match entry {
+                    PhoneClipboardEntry::Text { text, .. } => {
+                        crate::platform::windows::transfer::copy(&crate::clipboard::Content::Text(
+                            text,
+                        ))?;
+                    }
+                    PhoneClipboardEntry::Image { bytes, .. } => {
+                        crate::platform::windows::transfer::copy_image_bytes(&bytes)?;
+                    }
+                }
             }
             #[cfg(not(windows))]
             {
-                let _ = latest;
+                let _ = entry;
             }
+        }
+        "paste_phone_clipboard" => {
+            let (entry, phone_name) = {
+                let guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let found = if let Some(ref target_id) = id {
+                    guard
+                        .phone_clipboard_history
+                        .iter()
+                        .find(|e| e.id() == target_id)
+                        .cloned()
+                } else {
+                    guard.phone_clipboard_history.first().cloned()
+                };
+                (found, guard.connected_phone_name())
+            };
+            let entry = entry.ok_or_else(|| "No phone clipboard item to paste".to_string())?;
+            paste_entry_restore_safe(&app, entry, &phone_name)?;
+        }
+        "remove_phone_clipboard" => {
+            let target_id = id.ok_or_else(|| "Clipboard entry id required".to_string())?;
+            let mut guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.phone_clipboard_history.retain(|e| e.id() != target_id);
+        }
+        "clear_phone_clipboard" => {
+            let mut guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.phone_clipboard_history.clear();
+            guard.last_clipboard = None;
         }
         "dismiss_notification" => {
             let target_id = id.ok_or_else(|| "Notification id required".to_string())?;
@@ -2489,5 +2889,96 @@ mod tests {
         );
         assert_eq!(guard.gallery.len(), 3);
         assert!(!guard.gallery_has_more);
+    }
+
+    #[test]
+    fn phone_clipboard_vault_text_image_validation_and_bounds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bridge = PhoneBridge::load(tmp.path());
+        let mut guard = bridge.inner.lock().unwrap();
+
+        // 1. Valid 2x2 PNG screenshot lands in phone_clipboard_history with auto_copy=false (stored_only).
+        let mut png_bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(2, 2)
+            .write_to(&mut png_bytes, image::ImageFormat::Png)
+            .unwrap();
+        let raw_png = png_bytes.into_inner();
+        let hdr = serde_json::json!({
+            "type": "clipboard_image",
+            "op_id": "img-1",
+            "mime": "image/png",
+            "width": 2,
+            "height": 2,
+            "timestamp": 200,
+            "source": "screenshot"
+        });
+        let eff = guard.apply_incoming_clipboard_image(&hdr, raw_png.clone(), false);
+        match eff {
+            IncomingEffect::ClipboardImage {
+                auto_copy,
+                width,
+                height,
+                source,
+                thumb_data_url,
+                op_id,
+                ..
+            } => {
+                assert!(!auto_copy);
+                assert_eq!((width, height), (2, 2));
+                assert_eq!(source, "screenshot");
+                assert!(thumb_data_url.starts_with("data:image/jpeg;base64,"));
+                assert_eq!(op_id.as_deref(), Some("img-1"));
+            }
+            other => panic!("expected ClipboardImage effect, got {other:?}"),
+        }
+        assert_eq!(guard.phone_clipboard_history.len(), 1);
+
+        // 2. Invalid magic bytes and oversized payloads are rejected cleanly.
+        let bad_eff =
+            guard.apply_incoming_clipboard_image(&hdr, b"not a real image".to_vec(), false);
+        assert!(matches!(bad_eff, IncomingEffect::ClipboardRejected { .. }));
+        let huge = vec![0x89u8; MAX_CLIPBOARD_IMAGE_BYTES + 1];
+        assert!(validate_clipboard_image(&huge).is_none());
+
+        // 3. 20-item ring buffer cap is enforced.
+        for i in 0..25u64 {
+            let eff_txt = guard.apply_incoming(
+                1,
+                BridgeMessage::ClipboardPush {
+                    text: format!("clip-{i}"),
+                    timestamp: 300 + i,
+                    op_id: Some(format!("op-{i}")),
+                },
+                TransportKind::Wifi,
+                false,
+                true,
+            );
+            assert!(matches!(eff_txt, IncomingEffect::Clipboard { auto_copy: false, .. }));
+        }
+        assert_eq!(guard.phone_clipboard_history.len(), MAX_PHONE_CLIPBOARD_ITEMS);
+
+        // 4. 32 MiB total RAM cap evicts oldest large entries while keeping newest.
+        guard.phone_clipboard_history.clear();
+        for i in 0..5u64 {
+            guard.push_phone_clipboard(PhoneClipboardEntry::Image {
+                id: format!("big-{i}"),
+                mime: "image/png".into(),
+                width: 100,
+                height: 100,
+                bytes: vec![1u8; 10 * 1024 * 1024], // 10 MiB each
+                thumb_data_url: String::new(),
+                timestamp: 400 + i,
+                source: "screenshot".into(),
+                direction: "from_phone".into(),
+            });
+        }
+        let total_ram: usize = guard
+            .phone_clipboard_history
+            .iter()
+            .map(PhoneClipboardEntry::approx_bytes)
+            .sum();
+        assert!(total_ram <= MAX_PHONE_CLIPBOARD_RAM_BYTES);
+        assert_eq!(guard.phone_clipboard_history.len(), 3);
+        assert_eq!(guard.phone_clipboard_history[0].id(), "big-4");
     }
 }

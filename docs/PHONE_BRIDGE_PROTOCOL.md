@@ -133,7 +133,8 @@ Every reconnect (inbound or outbound) **must** authenticate before any command o
 | `verify_bt_request` | PC ↔ Phone | *(no extra fields)* — probes whether Bluetooth RFCOMM backup is armed. |
 | `verify_bt_response` | PC ↔ Phone | `bt_ready` (`bool`), `pc_bt_mac` *(optional string)* |
 | `heartbeat` | Phone → PC | `phone_name`, `battery_pct` (`0..=100`), `charging` (`bool`), `transport` (`"wifi" \| "bluetooth" \| "usb"`) |
-| `clipboard_push` | Phone ↔ PC | `text` (UTF-8, max 256 KiB enforced before queueing), `timestamp` (Unix seconds), `op_id` *(optional unique request ID echoed in `clipboard_ack`)* |
+| `clipboard_push` | Phone ↔ PC | `text` (UTF-8, max 256 KiB enforced before queueing), `timestamp` (Unix seconds), `op_id` *(optional unique request ID echoed in `clipboard_ack`)*. Stored in the PC's separate **Phone Clipboard Vault** (`phone_clipboard_history`, max 20 items / 32 MiB total RAM); overwrites Windows `Ctrl+V` only when `phone_auto_clipboard == true` (default `false`). |
+| `clipboard_image` *(binary `kind = 0x02`)* | Phone → PC | JSON header `{ "type": "clipboard_image", "op_id", "mime", "width", "height", "timestamp", "source": "screenshot" \| "clipboard" }` + raw PNG/JPEG bytes (validated PNG/JPEG magic bytes + strict `<= 12 MiB` size cap). Stored in `phone_clipboard_history` with a generated JPEG thumbnail; PC replies with `clipboard_ack { ok, op_id, status: "stored_only" \| "copied" \| "write_failed" \| "rejected", timestamp }`. |
 | `clipboard_ack` | Phone ↔ PC | `ok` (`bool`), `timestamp` (Unix seconds), `op_id` *(optional echoed ID)*, `status` *(optional `"copied" \| "stored_only" \| "write_failed" \| "rejected"`)*, `preview` *(optional short string)* |
 | `notification_post` | Phone → PC | `id` *(preserved verbatim — never truncated)*, `app`, `title`, `text`, `timestamp`, `icon_b64` *(optional PNG/WebP data URL `<= 24 KiB`, CSP safe)*, `accent_hex` *(optional `#RRGGBB` app brand tint)* |
 | `notification_dismiss` | PC ↔ Phone | `id` |
@@ -144,5 +145,8 @@ Every reconnect (inbound or outbound) **must** authenticate before any command o
 | `unpair` | PC ↔ Phone | *(no extra fields — flushed best-effort before closing, clears paired device, clipboard, notifications, gallery, and rotates token)* |
 
 ### PC UI Events (Tauri Internal)
-- `phone:updated`: routine status snapshot with pairing secrets (`qr_svg`, `manual_code`, `otp`) **always redacted**; skipped on unchanged steady 3s heartbeats.
+- `phone:updated`: routine status snapshot with pairing secrets (`qr_svg`, `manual_code`, `otp`) **always redacted**; skipped on unchanged steady 3s heartbeats. Includes `phone_clipboard_history` metadata (raw image bytes omitted via `#[serde(skip)]`, thumbnails sent as CSP-safe `data:image/jpeg;base64,...`).
+- `notch:notification`: unified notification payload `{ id, source: "pc" | "phone", app, title, text, timestamp, icon_b64?, accent_hex? }` consumed by the Notch FIFO peek queue.
+- `phone:toast`: compact Notch confirmation toast (e.g. `"Pasted from <phone>"` after restore-safe `Ctrl+Shift+V` paste).
+- `phone:open_clipboard_vault`: triggered by `Ctrl+Alt+V` global hotkey to expand the Notch directly into the Phone Clipboard Vault sub-tab.
 - `phone:gallery_save_result`: `{ "id": "<photo_id>", "ok": true | false, "reason"?: "<string>" }` emitted **only** after durable no-clobber write + File Shelf registration completes (or fails/rolls back).

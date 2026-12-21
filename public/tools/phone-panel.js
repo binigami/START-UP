@@ -11,8 +11,10 @@
     '</svg>';
 
   const SAFE_ICON_RE = /^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/;
+  const SAFE_THUMB_RE = /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/;
   const SAFE_HEX_RE = /^#[0-9a-fA-F]{6}$/;
-  const PEEK_DURATION_MS = 5500;
+  const PEEK_DURATION_MS = 4500;
+  const MAX_PEEK_QUEUE = 12;
 
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
@@ -138,8 +140,9 @@
     const signal = ac.signal;
     let active = false;
     let dead = false;
-    let subtab = 'notifications'; // 'notifications' | 'gallery'
+    let subtab = 'notifications'; // 'notifications' | 'clipboard' | 'gallery'
     let qrEnlarged = false;
+    let confirmForget = false;
     let photoSaveState = new Map(); // id -> 'saving' | 'saved'
     let clipStatusText = '';
     let clipStatusTimer = null;
@@ -148,6 +151,9 @@
     let peekRemainingMs = 0;
     let peekStartedAt = 0;
     let peekPaused = false;
+    let peekQueue = [];
+    let activePeek = null;
+    let recentPeekIds = new Map(); // id -> ms timestamp
     let otpTickTimer = null;
     let unlisteners = [];
 
@@ -161,6 +167,7 @@
       gallery: [],
       gallery_has_more: false,
       last_clipboard: null,
+      phone_clipboard_history: [],
       qr_svg: FALLBACK_QR_SVG,
       manual_code: 'STARTUP-PAIR-PREVIEW',
       otp: null,
@@ -223,11 +230,13 @@
       }
     }
 
-    function clearPeek() {
+    function clearPeek(drainQueue = true) {
       clearTimeout(peekTimer);
       peekTimer = null;
       peekRemainingMs = 0;
       peekPaused = false;
+      activePeek = null;
+      if (drainQueue) peekQueue = [];
       const opener = document.getElementById('bar-opener');
       if (opener) {
         opener.querySelector('.ph-peek')?.remove();
@@ -240,7 +249,7 @@
       clearTimeout(peekTimer);
       peekRemainingMs = Math.max(800, ms);
       peekStartedAt = Date.now();
-      peekTimer = setTimeout(() => clearPeek(), peekRemainingMs);
+      peekTimer = setTimeout(() => advancePeekQueue(), peekRemainingMs);
     }
 
     function peekHover(inside) {
@@ -260,50 +269,107 @@
       }
     }
 
-    function showPeek({ app, title, text, timestamp, id, icon_b64, accent_hex, isClipboard, canCopy }) {
-      const s = getSettings?.() || {};
-      if (s.phone_bridge_enabled === false) return;
+    function updatePeekQueueBadge() {
+      const opener = document.getElementById('bar-opener');
+      const peekEl = opener?.querySelector('.ph-peek');
+      if (!peekEl || !activePeek) return;
+      const total = 1 + peekQueue.length;
+      let pill = peekEl.querySelector('.ph-peek-queue');
+      let nextBtn = peekEl.querySelector('.ph-peek-next');
+      const actions = peekEl.querySelector('.ph-peek-actions');
+      if (total > 1) {
+        if (!pill) {
+          pill = el('span', 'ph-peek-queue', `1 / ${total}`);
+          pill.dataset.peekQueue = 'true';
+          peekEl.querySelector('.ph-peek-head')?.append(pill);
+        } else {
+          pill.textContent = `1 / ${total}`;
+        }
+        if (!nextBtn && actions) {
+          nextBtn = el('button', 'ph-peek-next', '›');
+          nextBtn.type = 'button';
+          nextBtn.title = 'Next notification';
+          nextBtn.setAttribute('aria-label', 'Next notification');
+          nextBtn.onclick = e => {
+            e.stopPropagation();
+            advancePeekQueue();
+          };
+          actions.prepend(nextBtn);
+        }
+      } else {
+        pill?.remove();
+        nextBtn?.remove();
+      }
+    }
+
+    function renderActivePeek(item) {
       const island = document.getElementById('island');
       const opener = document.getElementById('bar-opener');
-      if (!island || !opener || island.dataset.s !== 'idle') return;
-      clearPeek();
+      if (!island || !opener || island.dataset.s !== 'idle') {
+        clearPeek(true);
+        return false;
+      }
 
-      opener.dataset.phonePeek = 'true';
-      hooks.onPeekChange?.(true);
+      const cleanTitle = String(item.title || '').trim();
+      const cleanText = String(item.text || '').trim();
+      const cleanApp = String(item.app || (item.source === 'pc' ? 'Windows' : 'Phone')).trim();
+      if (!cleanTitle && !cleanText) {
+        return false;
+      }
+
+      opener.querySelector('.ph-peek')?.remove();
 
       const peek = el('div', 'ph-peek');
       peek.dataset.shellNoDrag = '';
-      peek.dataset.peekKind = isClipboard ? 'clipboard' : 'notification';
-      const accent = safeAccentHex(accent_hex);
+      peek.dataset.peekKind = item.isClipboard ? 'clipboard' : 'notification';
+      peek.dataset.source = item.source === 'pc' ? 'pc' : 'phone';
+      const accent = safeAccentHex(item.accent_hex);
       if (accent) peek.style.setProperty('--peek-accent', accent);
       bindSpotlight(peek);
 
-      const iconWrap = makeAppIconBadge(app || (isClipboard ? '📋' : 'Phone'), icon_b64, accent_hex, 'ph-peek-icon');
+      let iconWrap;
+      if (item.thumb_data_url && SAFE_THUMB_RE.test(item.thumb_data_url)) {
+        iconWrap = el('div', 'ph-app-icon ph-peek-icon');
+        const img = el('img', 'ph-app-img');
+        img.alt = cleanTitle || 'Clipboard image';
+        img.src = item.thumb_data_url;
+        iconWrap.append(img);
+      } else {
+        iconWrap = makeAppIconBadge(
+          cleanApp || (item.isClipboard ? 'C' : 'P'),
+          item.icon_b64,
+          item.accent_hex,
+          'ph-peek-icon'
+        );
+      }
 
       const body = el('div', 'ph-peek-copy');
       const headRow = el('div', 'ph-peek-head');
+      const sourceBadge = el('span', 'ph-peek-source', item.source === 'pc' ? 'PC' : 'Phone');
+      sourceBadge.dataset.source = item.source === 'pc' ? 'pc' : 'phone';
       headRow.append(
-        el('strong', 'ph-peek-title', title || app || 'Phone'),
-        el('span', 'ph-peek-meta', `${app || 'Phone'} · ${formatRelTime(timestamp)}`)
+        sourceBadge,
+        el('strong', 'ph-peek-title', cleanTitle || cleanApp),
+        el('span', 'ph-peek-meta', `${cleanApp} · ${formatRelTime(item.timestamp)}`)
       );
-      const msgEl = el('span', 'ph-peek-sub', text || '');
+      const msgEl = el('span', 'ph-peek-sub', cleanText || cleanTitle);
       body.append(headRow, msgEl);
 
       body.onclick = e => {
         e.stopPropagation();
-        clearPeek();
-        subtab = 'notifications';
-        hooks.onOpenFromPeek?.();
+        const target = item.isClipboard ? 'clipboard' : 'notifications';
+        clearPeek(true);
+        hooks.onOpenFromPeek?.(target);
       };
 
       const rightCol = el('div', 'ph-peek-actions');
-      if (canCopy) {
+      if (item.canCopy) {
         const copyBtn = el('button', 'ph-peek-copy-btn', 'Copy');
         copyBtn.type = 'button';
         copyBtn.onclick = e => {
           e.stopPropagation();
-          void dispatch('copy_phone_clipboard');
-          clearPeek();
+          void dispatch('copy_phone_clipboard', { id: item.clipId });
+          advancePeekQueue();
         };
         rightCol.append(copyBtn);
       }
@@ -312,8 +378,8 @@
       dismiss.setAttribute('aria-label', 'Dismiss notification');
       dismiss.onclick = e => {
         e.stopPropagation();
-        clearPeek();
-        if (id) void dispatch('dismiss_notification', { id });
+        if (item.id && item.source !== 'pc') void dispatch('dismiss_notification', { id: item.id });
+        advancePeekQueue();
       };
       rightCol.append(dismiss);
 
@@ -322,8 +388,70 @@
 
       peek.append(iconWrap, body, rightCol);
       opener.append(peek);
+
+      // Hard guarantee: never expand phonePeek unless a non-empty peek node is mounted.
+      if (!peek.isConnected || !peek.textContent.trim()) {
+        peek.remove();
+        clearPeek(false);
+        return false;
+      }
+
+      activePeek = item;
+      opener.dataset.phonePeek = 'true';
+      hooks.onPeekChange?.(true);
+      updatePeekQueueBadge();
       window.LivingGlass?.sweep?.(island);
       schedulePeekDismiss(PEEK_DURATION_MS);
+      return true;
+    }
+
+    function advancePeekQueue() {
+      clearTimeout(peekTimer);
+      peekTimer = null;
+      peekPaused = false;
+      activePeek = null;
+      while (peekQueue.length > 0) {
+        const next = peekQueue.shift();
+        if (renderActivePeek(next)) return;
+      }
+      clearPeek(true);
+    }
+
+    function showPeek(payload) {
+      if (!payload || typeof payload !== 'object') return;
+      const source = payload.source === 'pc' ? 'pc' : 'phone';
+      const s = getSettings?.() || {};
+      if (source === 'pc' && s.pc_notifications_enabled === false) return;
+      if (source === 'phone' && s.phone_bridge_enabled === false) return;
+
+      const cleanTitle = String(payload.title || '').trim();
+      const cleanText = String(payload.text || '').trim();
+      if (!cleanTitle && !cleanText) return;
+
+      const island = document.getElementById('island');
+      const opener = document.getElementById('bar-opener');
+      if (!island || !opener || island.dataset.s !== 'idle') return;
+
+      // Deduplicate by id across unified notch:notification + legacy phone:notification
+      const nowMs = Date.now();
+      for (const [k, ts] of recentPeekIds.entries()) {
+        if (nowMs - ts > 8000) recentPeekIds.delete(k);
+      }
+      if (payload.id) {
+        if (recentPeekIds.has(payload.id)) return;
+        recentPeekIds.set(payload.id, nowMs);
+      }
+
+      const item = { ...payload, source, title: cleanTitle, text: cleanText };
+      if (!activePeek) {
+        renderActivePeek(item);
+      } else {
+        if (peekQueue.length >= MAX_PEEK_QUEUE) {
+          peekQueue.shift();
+        }
+        peekQueue.push(item);
+        updatePeekQueueBadge();
+      }
     }
 
     function updateOtpTicker() {
@@ -358,9 +486,15 @@
         notifications: Array.isArray(next.notifications) ? next.notifications : state.notifications,
         gallery: Array.isArray(next.gallery) ? next.gallery : state.gallery,
         gallery_has_more: typeof next.gallery_has_more === 'boolean' ? next.gallery_has_more : state.gallery_has_more,
+        phone_clipboard_history: Array.isArray(next.phone_clipboard_history)
+          ? next.phone_clipboard_history
+          : state.phone_clipboard_history,
       };
       if (state.connection?.status !== 'unpaired') qrEnlarged = false;
-      if (state.connection?.status === 'unpaired') photoSaveState.clear();
+      if (state.connection?.status === 'unpaired') {
+        photoSaveState.clear();
+        confirmForget = false;
+      }
       if (active) {
         syncIslandMode();
         render();
@@ -400,6 +534,10 @@
             setClipStatus(`Sent to ${phoneName} ✓${snippet ? ` · ${snippet}` : ''}`);
           } else if (action === 'copy_phone_clipboard') {
             setClipStatus('Copied to PC clipboard ✓');
+          } else if (action === 'paste_phone_clipboard') {
+            setClipStatus(`Pasted from ${phoneName} ✓`);
+          } else if (action === 'clear_phone_clipboard') {
+            setClipStatus('Phone clipboard cleared');
           } else if (action === 'reconnect') {
             flash('Trying Wi-Fi → BT → USB…');
           } else if (action === 'verify_bt') {
@@ -439,6 +577,25 @@
         setClipStatus(`Sent to ${phoneName} ✓`);
       } else if (action === 'copy_phone_clipboard') {
         setClipStatus('Copied to PC clipboard ✓');
+      } else if (action === 'paste_phone_clipboard') {
+        setClipStatus(`Pasted from ${phoneName} ✓`);
+      } else if (action === 'clear_phone_clipboard') {
+        state = { ...state, phone_clipboard_history: [], last_clipboard: null };
+        render();
+      } else if (action === 'unpair') {
+        state = {
+          ...state,
+          paired: null,
+          connection: { status: 'unpaired' },
+          notifications: [],
+          gallery: [],
+          phone_clipboard_history: [],
+          last_clipboard: null,
+          otp: null,
+        };
+        confirmForget = false;
+        syncIslandMode();
+        render();
       } else if (action === 'save_to_shelf' && extra.id) {
         photoSaveState.set(extra.id, 'saving');
         render();
@@ -648,9 +805,38 @@
         retry.type = 'button';
         retry.dataset.phoneAction = 'reconnect';
         retry.onclick = () => void dispatch('reconnect');
+        const forgetBtn = el('button', 'ph-btn ph-btn-sm', 'Forget / Pair New');
+        forgetBtn.type = 'button';
+        forgetBtn.dataset.phoneAction = 'forget_prompt';
+        forgetBtn.onclick = () => {
+          confirmForget = !confirmForget;
+          render();
+        };
+        const discActions = el('div', 'ph-clip-actions');
+        discActions.append(forgetBtn, retry);
         const row = el('div', 'ph-disc-foot');
-        row.append(pills, retry);
+        row.append(pills, discActions);
         card.append(row);
+        if (confirmForget) {
+          const phoneName = state.paired?.phone_name || 'this phone';
+          const bar = el('div', 'ph-forget-bar');
+          bar.append(el('span', '', `Forget ${phoneName} and pair a new phone?`));
+          const acts = el('div', 'ph-forget-actions');
+          const yes = el('button', 'ph-btn ph-btn-sm ph-btn-danger', 'Confirm');
+          yes.type = 'button';
+          yes.dataset.phoneAction = 'confirm_forget';
+          yes.onclick = () => void forgetAndPairNew();
+          const no = el('button', 'ph-btn ph-btn-sm', 'Cancel');
+          no.type = 'button';
+          no.dataset.phoneAction = 'cancel_forget';
+          no.onclick = () => {
+            confirmForget = false;
+            render();
+          };
+          acts.append(yes, no);
+          bar.append(acts);
+          card.append(bar);
+        }
         root.append(card);
         return;
       }
@@ -668,12 +854,41 @@
       idCol.append(phoneGlyph, name);
 
       const statusCol = el('div', 'ph-conn-status');
+      const forgetConn = el('button', 'ph-btn ph-btn-sm', 'Forget');
+      forgetConn.type = 'button';
+      forgetConn.title = 'Forget phone and pair a new phone';
+      forgetConn.dataset.phoneAction = 'forget_prompt';
+      forgetConn.onclick = () => {
+        confirmForget = !confirmForget;
+        render();
+      };
       statusCol.append(
         renderTierStrip(),
-        makeBatteryRing(conn.battery_pct, conn.charging)
+        makeBatteryRing(conn.battery_pct, conn.charging),
+        forgetConn
       );
       head.append(idCol, statusCol);
       body.append(head);
+
+      if (confirmForget) {
+        const bar = el('div', 'ph-forget-bar');
+        bar.append(el('span', '', `Forget ${phoneName} and pair new?`));
+        const acts = el('div', 'ph-forget-actions');
+        const yes = el('button', 'ph-btn ph-btn-sm ph-btn-danger', 'Confirm');
+        yes.type = 'button';
+        yes.dataset.phoneAction = 'confirm_forget';
+        yes.onclick = () => void forgetAndPairNew();
+        const no = el('button', 'ph-btn ph-btn-sm', 'Cancel');
+        no.type = 'button';
+        no.dataset.phoneAction = 'cancel_forget';
+        no.onclick = () => {
+          confirmForget = false;
+          render();
+        };
+        acts.append(yes, no);
+        bar.append(acts);
+        body.append(bar);
+      }
 
       // 2. Live Clipboard Strip (Always Useful, Kills Empty Void)
       const clipBar = el('div', 'ph-clip-bar');
@@ -714,7 +929,7 @@
       clipBar.append(clipMeta, clipActions);
       body.append(clipBar);
 
-      // 3. Segmented Sub-tabs (Notifications | Photos)
+      // 3. Segmented Sub-tabs (Notifications | Clipboard | Photos)
       const tabs = el('div', 'ph-subtabs');
       tabs.setAttribute('role', 'tablist');
       const mkTab = (id, label, count) => {
@@ -730,8 +945,10 @@
         };
         return b;
       };
+      const vaultItems = Array.isArray(state.phone_clipboard_history) ? state.phone_clipboard_history : [];
       tabs.append(
         mkTab('notifications', 'Notifications', state.notifications.length),
+        mkTab('clipboard', 'Clipboard', vaultItems.length),
         mkTab('gallery', 'Photos', state.gallery.length)
       );
       body.append(tabs);
@@ -770,6 +987,78 @@
           }
         }
         content.append(list);
+      } else if (subtab === 'clipboard') {
+        const wrap = el('div', 'ph-vault-wrap');
+        wrap.dataset.phoneClipboardVault = 'true';
+        const vHead = el('div', 'ph-vault-head');
+        vHead.append(el('span', '', 'Click any clip to paste (Ctrl+Shift+V) without overwriting Windows Ctrl+V'));
+        if (vaultItems.length) {
+          const clr = el('button', 'ph-btn ph-btn-sm', 'Clear');
+          clr.type = 'button';
+          clr.dataset.phoneAction = 'clear_phone_clipboard';
+          clr.onclick = () => void dispatch('clear_phone_clipboard');
+          vHead.append(clr);
+        }
+        wrap.append(vHead);
+        if (!vaultItems.length) {
+          const calm = el('div', 'ph-calm-empty');
+          calm.append(
+            el('span', 'ph-calm-copy', `Phone Clipboard Vault is empty — text & screenshots from ${phoneName} appear here`)
+          );
+          wrap.append(calm);
+        } else {
+          const list = el('div', 'ph-vault-list');
+          for (const entry of vaultItems) {
+            const row = el('div', 'ph-vault-item');
+            row.dataset.clipKind = entry.kind || 'text';
+            row.dataset.clipId = entry.id || '';
+            bindSpotlight(row);
+            row.onclick = () => void dispatch('paste_phone_clipboard', { id: entry.id });
+
+            if (entry.kind === 'image') {
+              const th = el('div', 'ph-vault-thumb');
+              if (SAFE_THUMB_RE.test(entry.thumb_data_url || '')) {
+                const img = el('img');
+                img.alt = entry.source === 'screenshot' ? 'Phone screenshot' : 'Phone clipboard image';
+                img.src = entry.thumb_data_url;
+                th.append(img);
+              } else {
+                th.append(el('span', 'ph-thumb-fallback', 'IMG'));
+              }
+              const copy = el('div', 'ph-vault-copy');
+              const label = entry.source === 'screenshot'
+                ? `Screenshot · ${entry.width || 0}×${entry.height || 0}`
+                : `Image · ${entry.width || 0}×${entry.height || 0}`;
+              copy.append(
+                el('span', 'ph-vault-text', label),
+                el('span', 'ph-vault-meta', `${entry.source === 'screenshot' ? 'Screenshot' : 'Image'} · ${formatRelTime(entry.timestamp)}`)
+              );
+              row.append(th, copy);
+            } else {
+              const copy = el('div', 'ph-vault-copy');
+              const cleanTxt = entry.sensitive
+                ? '•••••••• (sensitive snippet)'
+                : String(entry.text || '').replace(/\s+/g, ' ').trim();
+              copy.append(
+                el('span', 'ph-vault-text', cleanTxt || 'Text snippet'),
+                el('span', 'ph-vault-meta', `Text · ${formatRelTime(entry.timestamp)}`)
+              );
+              row.append(copy);
+            }
+
+            const copyPcBtn = el('button', 'ph-btn ph-btn-sm', 'Copy to PC');
+            copyPcBtn.type = 'button';
+            copyPcBtn.dataset.phoneAction = 'copy_phone_clipboard';
+            copyPcBtn.onclick = e => {
+              e.stopPropagation();
+              void dispatch('copy_phone_clipboard', { id: entry.id });
+            };
+            row.append(copyPcBtn);
+            list.append(row);
+          }
+          wrap.append(list);
+        }
+        content.append(wrap);
       } else {
         const wrap = el('div', 'ph-gallery-wrap');
         const grid = el('div', 'ph-gallery-grid');
@@ -824,6 +1113,20 @@
 
       body.append(content);
       root.append(body);
+    }
+
+    async function forgetAndPairNew() {
+      confirmForget = false;
+      await dispatch('unpair');
+      await dispatch('begin_pairing');
+      await dispatch('generate_otp');
+    }
+
+    function setSubtab(nextTab) {
+      if (['notifications', 'clipboard', 'gallery'].includes(nextTab)) {
+        subtab = nextTab;
+        if (active) render();
+      }
     }
 
     function open() {
@@ -883,9 +1186,11 @@
 
     function handleIncomingNotification(n) {
       if (!n) return;
+      const source = n.source === 'pc' ? 'pc' : 'phone';
       showPeek({
-        app: n.app || 'Phone',
-        title: n.title || n.app || 'Notification',
+        source,
+        app: n.app || (source === 'pc' ? 'Windows' : 'Phone'),
+        title: n.title || n.app || (source === 'pc' ? 'Notification' : 'Phone'),
         text: n.text || '',
         timestamp: n.timestamp,
         id: n.id,
@@ -899,27 +1204,51 @@
     function handleIncomingClipboard(c) {
       if (!c) return;
       const from = c.phone_name || state.connection?.phone_name || state.paired?.phone_name || 'Phone';
-      const title = c.auto_copied ? `Copied from ${from}` : `Clipboard from ${from}`;
+      const isImage = c.kind === 'image';
+      const title = c.auto_copied
+        ? `Copied from ${from}`
+        : isImage
+          ? `Screenshot from ${from}`
+          : `Saved to Phone Vault`;
       const preview = String(c.text || '').replace(/\s+/g, ' ').trim().slice(0, 84);
       showPeek({
-        app: 'Clipboard',
+        source: 'phone',
+        app: from,
         title,
-        text: preview || 'Text snippet received',
+        text: preview || (isImage ? 'Image saved to Phone Clipboard Vault' : 'Press Ctrl+Shift+V to paste'),
         timestamp: c.timestamp,
+        thumb_data_url: isImage ? c.thumb_data_url : null,
+        clipId: c.id || null,
         isClipboard: true,
         canCopy: !c.auto_copied,
       });
       if (active) {
-        setClipStatus(c.auto_copied ? `Copied from ${from} ✓` : `Received from ${from}`);
+        setClipStatus(c.auto_copied ? `Copied from ${from} ✓` : `Saved to Phone Vault (${from})`);
       }
+    }
+
+    function handleIncomingToast(t) {
+      if (!t) return;
+      showPeek({
+        source: t.source === 'pc' ? 'pc' : 'phone',
+        app: 'Clipboard',
+        title: t.title || 'Phone Clipboard',
+        text: t.text || 'Pasted from phone',
+        timestamp: t.timestamp,
+        isClipboard: true,
+        canCopy: false,
+      });
     }
 
     if (native?.event?.listen) {
       Promise.all([
         native.event.listen('phone:updated', e => applySnapshot(e.payload)),
-        native.event.listen('phone:notification', e => handleIncomingNotification(e.payload)),
+        native.event.listen('phone:notification', e => handleIncomingNotification({ ...e.payload, source: 'phone' })),
+        native.event.listen('notch:notification', e => handleIncomingNotification(e.payload)),
         native.event.listen('phone:clipboard', e => handleIncomingClipboard(e.payload)),
+        native.event.listen('phone:toast', e => handleIncomingToast(e.payload)),
         native.event.listen('phone:gallery_save_result', e => handleGallerySaveResult(e.payload)),
+        native.event.listen('phone:open_clipboard_vault', () => hooks.onOpenClipboardVault?.()),
       ]).then(fns => {
         if (dead) fns.forEach(fn => typeof fn === 'function' && fn());
         else unlisteners = fns;
@@ -927,9 +1256,12 @@
       void native.core.invoke('phone_bridge_state').then(applySnapshot).catch(() => {});
     } else {
       window.addEventListener('phone-preview:state', e => applySnapshot(e.detail), { signal });
-      window.addEventListener('phone-preview:notification', e => handleIncomingNotification(e.detail), { signal });
+      window.addEventListener('phone-preview:notification', e => handleIncomingNotification({ ...e.detail, source: 'phone' }), { signal });
+      window.addEventListener('notch-preview:notification', e => handleIncomingNotification(e.detail), { signal });
       window.addEventListener('phone-preview:clipboard', e => handleIncomingClipboard(e.detail), { signal });
+      window.addEventListener('phone-preview:toast', e => handleIncomingToast(e.detail), { signal });
       window.addEventListener('phone-preview:gallery_save_result', e => handleGallerySaveResult(e.detail), { signal });
+      window.addEventListener('phone-preview:open_clipboard_vault', () => hooks.onOpenClipboardVault?.(), { signal });
     }
 
     function destroy() {
@@ -951,6 +1283,7 @@
       close,
       back,
       sync,
+      setSubtab,
       clearPeek,
       peekHover,
       destroy,
