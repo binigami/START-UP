@@ -133,6 +133,7 @@ fn regular_output(path: &Path, fmt: &str) -> bool {
                 | "pdf"
                 | "docx"
                 | "pptx"
+                | "xlsx"
                 | "txt"
                 | "mp4"
                 | "mov"
@@ -306,5 +307,15 @@ mod tests {
             assert_eq!(row.output_path.metadata().unwrap().len(), row.output_bytes);
             assert_eq!(input.metadata().unwrap().len(), row.source_bytes);
         }
+    }
+
+    #[test]
+    fn regular_output_allows_compressed_xlsx_workbooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let xlsx = dir.path().join("budget.xlsx");
+        fs::write(&xlsx, b"PK\x03\x04dummy-xlsx").unwrap();
+        assert!(regular_output(&xlsx, "xlsx"));
+        assert!(regular_output(&xlsx, "XLSX"));
+        assert!(!regular_output(&xlsx, "exe"));
     }
 }

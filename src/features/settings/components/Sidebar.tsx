@@ -5,7 +5,7 @@ import { GlassButton, useQuiet } from "./Glass";
 import mark from "../mark.svg";
 import pkg from "../../../../package.json";
 import { browserPreview } from "../../../services/tauri";
-export type StudioTab = "bar" | "bar_menu" | "dock" | "wheel" | "skins" | "wallpaper" | "widgets" | "system" | "features" | "about";
+export type StudioTab = "bar" | "bar_menu" | "dock" | "wheel" | "skins" | "wallpaper" | "widgets" | "taskbar" | "system" | "features" | "about";
 const pages: { id: StudioTab; label: string; icon: IconName; num: string }[] = [
   { id: "bar", label: "Notch / Island", icon: "bar", num: "01" },
   { id: "bar_menu", label: "Bar Menu", icon: "layers", num: "02" },
@@ -14,9 +14,10 @@ const pages: { id: StudioTab; label: string; icon: IconName; num: string }[] = [
   { id: "skins", label: "Skins", icon: "appearance", num: "05" },
   { id: "wallpaper", label: "Wallpaper", icon: "monitor", num: "06" },
   { id: "widgets", label: "Widgets", icon: "widgets", num: "07" },
-  { id: "features", label: "Features", icon: "convert", num: "08" },
-  { id: "system", label: "Motion & System", icon: "power", num: "09" },
-  { id:"about", label:"About",icon:"about",num:"10" },
+  { id: "taskbar", label: "Taskbar & Start", icon: "taskbar", num: "08" },
+  { id: "features", label: "Features", icon: "convert", num: "09" },
+  { id: "system", label: "Motion & System", icon: "power", num: "10" },
+  { id:"about", label:"About",icon:"about",num:"11" },
 ];
 export function Sidebar({
   tab,

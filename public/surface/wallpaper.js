@@ -80,6 +80,16 @@
       if (p && typeof p.catch === "function") {
         p.catch(function (err) {
           if (err && err.name === "AbortError") return;
+          if (!videoEl.muted && err && err.name === "NotAllowedError") {
+            videoEl.muted = true;
+            videoEl.defaultMuted = true;
+            videoEl.volume = 0;
+            const retry = videoEl.play();
+            if (retry && typeof retry.catch === "function") {
+              retry.catch(function () {});
+            }
+            return;
+          }
           const detail = (err && err.message) || String(err || "Playback blocked");
           console.error("[wallpaper] video play failed:", detail);
           reportError("Video wallpaper playback failed: " + detail);
@@ -166,9 +176,10 @@
       imgEl.hidden = true;
       imgEl.removeAttribute("src");
       videoEl.hidden = false;
-      videoEl.muted = true;
-      videoEl.defaultMuted = true;
-      videoEl.volume = 0;
+      const muted = state.muted !== false;
+      videoEl.muted = muted;
+      videoEl.defaultMuted = muted;
+      videoEl.volume = muted ? 0 : 1;
       videoEl.loop = true;
       videoEl.playsInline = true;
       videoEl.onloadeddata = function () {

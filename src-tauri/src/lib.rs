@@ -14,6 +14,7 @@ mod settings;
 mod shells;
 mod skins;
 mod studio;
+mod taskbar;
 mod wallpaper;
 mod widgets;
 #[cfg(windows)]
@@ -56,6 +57,7 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     app.manage(studio::Studio::default());
     app.manage(wallpaper::WallpaperManager::default());
     app.manage(widgets::WidgetsManager::default());
+    app.manage(taskbar::TaskbarManager::default());
     app.manage(media_hud::start(app,&saved));
     media::on_start(app, &saved, loaded.allow_cache_sweep);
     if saved.wallpaper_enabled {
@@ -63,6 +65,9 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     }
     if saved.widgets_enabled {
         widgets::configure(app, &saved);
+    }
+    if saved.taskbar_enabled || saved.start_drawer_enabled {
+        taskbar::configure(app, &saved);
     }
     let desktop = shells::Desktop::start(app, &saved)?;
     app.manage(desktop);
@@ -132,6 +137,21 @@ pub fn run() {
             widgets::widgets_copy_snippet,
             widgets::widgets_system_glance,
             widgets::widgets_set_edit_mode,
+            taskbar::taskbar_state,
+            taskbar::taskbar_set_alignment,
+            taskbar::taskbar_revert_now,
+            taskbar::taskbar_running_apps,
+            taskbar::taskbar_system_status,
+            taskbar::taskbar_focus_window,
+            taskbar::taskbar_close_window,
+            taskbar::taskbar_open_explorer,
+            taskbar::taskbar_open_notifications,
+            taskbar::start_drawer_toggle,
+            taskbar::start_drawer_apps,
+            taskbar::start_drawer_launch,
+            taskbar::start_drawer_power,
+            taskbar::start_drawer_open_settings,
+            taskbar::start_drawer_pin_toggle,
             media_hud::media_finish,
             media_hud::media_action,
             media::pick_live_video,
@@ -176,6 +196,7 @@ pub fn run() {
                 phone_bridge::stop(app);
                 wallpaper::stop(app);
                 widgets::stop(app);
+                taskbar::stop(app);
                 media_hud::stop(app);
                 if let Some(monitor) = app.try_state::<shells::Desktop>() {
                     monitor.stop();

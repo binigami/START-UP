@@ -81,9 +81,11 @@ mod menu;
 mod phone_fields;
 mod shelf_fields;
 mod skin_fields;
+pub mod taskbar_fields;
 pub mod wallpaper_fields;
 pub mod widget_fields;
 pub use skin_fields::SkinSlots;
+pub use taskbar_fields::PinnedApp;
 pub use widget_fields::{PinnedSnippet, WidgetPlacement};
 pub use menu::{
     BarAnimSpeed, BarMenuLayout, BarOpenTrigger, BarTabTransition, MenuSlot, WheelAnimSpeed,
@@ -161,6 +163,32 @@ pub struct Settings {
     pub scratchpad_text: String,
     #[serde(deserialize_with = "widget_fields::pinned_snippets")]
     pub pinned_snippets: Vec<PinnedSnippet>,
+    #[serde(deserialize_with = "taskbar_fields::bool_default_false")]
+    pub taskbar_enabled: bool,
+    #[serde(deserialize_with = "taskbar_fields::taskbar_shape")]
+    pub taskbar_shape: String,
+    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    pub taskbar_hide_native: bool,
+    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    pub taskbar_wave_effect: bool,
+    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    pub taskbar_show_media: bool,
+    #[serde(deserialize_with = "taskbar_fields::taskbar_style")]
+    pub taskbar_style: String,
+    #[serde(deserialize_with = "taskbar_fields::taskbar_opacity")]
+    pub taskbar_opacity: f32,
+    #[serde(deserialize_with = "taskbar_fields::taskbar_tint_hex")]
+    pub taskbar_tint_hex: String,
+    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    pub taskbar_use_skin_tint: bool,
+    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    pub taskbar_dynamic_maximized: bool,
+    #[serde(deserialize_with = "taskbar_fields::taskbar_maximized_style")]
+    pub taskbar_maximized_style: String,
+    #[serde(deserialize_with = "taskbar_fields::bool_default_false")]
+    pub start_drawer_enabled: bool,
+    #[serde(deserialize_with = "taskbar_fields::start_drawer_pinned")]
+    pub start_drawer_pinned: Vec<PinnedApp>,
     #[serde(deserialize_with = "shelf_fields::shelf_enabled")]
     pub shelf_enabled: bool,
     #[serde(deserialize_with = "shelf_fields::shelf_watch_downloads")]
@@ -412,6 +440,19 @@ impl Default for Settings {
             widgets_items: widget_fields::default_widget_items(),
             scratchpad_text: String::new(),
             pinned_snippets: widget_fields::default_pinned_snippets(),
+            taskbar_enabled: false,
+            taskbar_shape: taskbar_fields::DEFAULT_TASKBAR_SHAPE.into(),
+            taskbar_hide_native: true,
+            taskbar_wave_effect: true,
+            taskbar_show_media: true,
+            taskbar_style: taskbar_fields::DEFAULT_TASKBAR_STYLE.into(),
+            taskbar_opacity: taskbar_fields::DEFAULT_TASKBAR_OPACITY,
+            taskbar_tint_hex: taskbar_fields::DEFAULT_TASKBAR_TINT_HEX.into(),
+            taskbar_use_skin_tint: true,
+            taskbar_dynamic_maximized: true,
+            taskbar_maximized_style: taskbar_fields::DEFAULT_TASKBAR_MAXIMIZED_STYLE.into(),
+            start_drawer_enabled: false,
+            start_drawer_pinned: Vec::new(),
             shelf_enabled: true,
             shelf_watch_downloads: true,
             shelf_downloads_path: "".into(),
@@ -618,6 +659,14 @@ impl Settings {
         self.widgets_items = widget_fields::normalize_widget_items(self.widgets_items);
         self.scratchpad_text = widget_fields::clamp_scratchpad_text(&self.scratchpad_text);
         self.pinned_snippets = widget_fields::sanitize_pinned_snippets(self.pinned_snippets);
+        self.taskbar_shape = taskbar_fields::normalize_taskbar_shape(&self.taskbar_shape);
+        self.taskbar_style = taskbar_fields::normalize_taskbar_style(&self.taskbar_style);
+        self.taskbar_opacity = taskbar_fields::clamp_taskbar_opacity(self.taskbar_opacity);
+        self.taskbar_tint_hex = taskbar_fields::normalize_hex_tint(&self.taskbar_tint_hex);
+        self.taskbar_maximized_style =
+            taskbar_fields::normalize_maximized_style(&self.taskbar_maximized_style);
+        self.start_drawer_pinned =
+            taskbar_fields::sanitize_pinned_apps(self.start_drawer_pinned);
         if self.bar_monitor.trim().is_empty() || self.bar_monitor.len() > 256 {
             self.bar_monitor = "primary".into();
         }
@@ -975,7 +1024,12 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .extend(media.as_object().unwrap().clone());
-        let added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false,"start_with_windows":false,"skin_slots":{"notch":"default","dock":"default","settings":"default","wallpaper":"default","widgets":"default","taskbar":"default"},"wallpaper_enabled":false,"wallpaper_mode":"skin","wallpaper_custom_path":null,"wallpaper_fit":"cover","wallpaper_pause_fullscreen":true,"wallpaper_pause_maximized":true,"wallpaper_pause_battery":true,"wallpaper_dim":0.0,"wallpaper_muted":true,"wallpaper_monitor":"primary","widgets_enabled":false,"widgets_locked":false,"widgets_snap_grid":12,"widgets_opacity":0.9200000166893005,"widgets_monitor":"primary","widgets_items":widget_fields::default_widget_items(),"scratchpad_text":"","pinned_snippets":[]});
+        let mut added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false,"start_with_windows":false,"skin_slots":{"notch":"default","dock":"default","settings":"default","wallpaper":"default","widgets":"default","taskbar":"default"},"wallpaper_enabled":false,"wallpaper_mode":"skin","wallpaper_custom_path":null,"wallpaper_fit":"cover","wallpaper_pause_fullscreen":true,"wallpaper_pause_maximized":true,"wallpaper_pause_battery":true,"wallpaper_dim":0.0,"wallpaper_muted":true,"wallpaper_monitor":"primary","widgets_enabled":false,"widgets_locked":false,"widgets_snap_grid":12,"widgets_opacity":0.9200000166893005,"widgets_monitor":"primary","widgets_items":widget_fields::default_widget_items(),"scratchpad_text":"","pinned_snippets":[]});
+        let added_taskbar = json!({"taskbar_enabled":false,"taskbar_shape":"island","taskbar_hide_native":true,"taskbar_wave_effect":true,"taskbar_show_media":true,"taskbar_style":"acrylic","taskbar_opacity":taskbar_fields::DEFAULT_TASKBAR_OPACITY,"taskbar_tint_hex":"#0d1016","taskbar_use_skin_tint":true,"taskbar_dynamic_maximized":true,"taskbar_maximized_style":"opaque","start_drawer_enabled":false,"start_drawer_pinned":[]});
+        added
+            .as_object_mut()
+            .unwrap()
+            .extend(added_taskbar.as_object().unwrap().clone());
         expected
             .as_object_mut()
             .unwrap()

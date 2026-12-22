@@ -72,7 +72,16 @@ function SlotEditor({kind,s,change}:Props&{kind:SectionKind}){
 export function BarMenuControls({s,change}:Props){
   return <div className="s9-controls"><Header index="01 / COMPOSITION" title="Menu layout" description="Arrange the expanded surface. Changes appear in the live specimen."/>
     <SegmentedPill label="Bar menu layout" options={option([["compact_row","Compact row"],["grid_cards","Grid cards"],["split_panel","Split panel"]] as const)} value={s.bar_menu_layout} change={v=>change({bar_menu_layout:v})}/>
-    <SegmentedPill label="Open trigger" options={option([["hover","Hover"],["click","Click"],["both","Both"]] as const)} value={s.bar_open_trigger} change={v=>change({bar_open_trigger:v})}/>
+    <SegmentedPill
+      label="Open trigger"
+      options={option([["hover","Hover"],["click","Click"],["both","Both"]] as const)}
+      value={s.bar_open_trigger}
+      change={v=>change(
+        v==="click"&&s.collapsed_click_through==="passthrough_hover"
+          ? {bar_open_trigger:v,collapsed_click_through:"interactive"}
+          : {bar_open_trigger:v}
+      )}
+    />
     <GlassToggle label="Pin open" hint="Keep this bar expanded until unpinned." on={s.bar_pin_open} change={v=>change({bar_pin_open:v})}/>
     <GlassToggle label="Open on launch" hint="Start your next session expanded." on={s.bar_open_on_launch} change={v=>change({bar_open_on_launch:v})}/>
     <GlassToggle label="Show labels" hint="Show text beside the slot icons." on={s.bar_show_labels} change={v=>change({bar_show_labels:v})}/>

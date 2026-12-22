@@ -349,6 +349,12 @@ pub fn validate_and_install(
         std::process::id(),
         seq
     ));
+    let bak_dir = skins_root.join(format!(
+        ".bak-{}-{}-{}",
+        manifest.id,
+        std::process::id(),
+        seq
+    ));
     let final_dir = skins_root.join(&manifest.id);
 
     let write_res: Result<(), String> = (|| {
@@ -369,12 +375,7 @@ pub fn validate_and_install(
             fs::write(&target, bytes).map_err(|e| format!("Write {rel}: {e}"))?;
         }
 
-        if final_dir.exists() {
-            fs::remove_dir_all(&final_dir)
-                .map_err(|e| format!("Replace existing skin '{}': {e}", manifest.id))?;
-        }
-        fs::rename(&tmp_dir, &final_dir)
-            .map_err(|e| format!("Finalize skin install '{}': {e}", manifest.id))?;
+        atomic_replace_dir(&tmp_dir, &final_dir, &bak_dir, &manifest.id)?;
         Ok(())
     })();
 
@@ -423,4 +424,65 @@ pub fn pack_skin_dir(source_dir: &Path, output_zip: &Path) -> Result<(), String>
         .finish()
         .map_err(|e| format!("Finalize .startskin archive: {e}"))?;
     Ok(())
+}
+
+/// Atomically replaces `final_dir` with `tmp_dir` using a sibling backup `bak_dir`.
+/// Deletes `bak_dir` only after `tmp_dir -> final_dir` succeeds; restores `bak_dir`
+/// automatically if moving `tmp_dir` into place fails.
+fn atomic_replace_dir(
+    tmp_dir: &Path,
+    final_dir: &Path,
+    bak_dir: &Path,
+    id: &str,
+) -> Result<(), String> {
+    let had_existing = final_dir.exists();
+    if had_existing {
+        if bak_dir.exists() {
+            let _ = fs::remove_dir_all(bak_dir);
+        }
+        fs::rename(final_dir, bak_dir)
+            .map_err(|e| format!("Backup existing skin '{id}': {e}"))?;
+    }
+    if let Err(e) = fs::rename(tmp_dir, final_dir) {
+        if had_existing {
+            let _ = fs::rename(bak_dir, final_dir);
+        }
+        return Err(format!("Finalize skin install '{id}': {e}"));
+    }
+    if had_existing {
+        let _ = fs::remove_dir_all(bak_dir);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod atomic_replace_tests {
+    use super::*;
+
+    #[test]
+    fn atomic_replace_dir_updates_and_rolls_back_on_rename_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let final_dir = root.path().join("my-skin");
+        let tmp_dir = root.path().join(".tmp-my-skin");
+        let bak_dir = root.path().join(".bak-my-skin");
+
+        fs::create_dir_all(&final_dir).unwrap();
+        fs::write(final_dir.join("version.txt"), "v1").unwrap();
+
+        // 1. Rollback case: missing tmp_dir causes rename failure -> v1 is automatically restored!
+        let err = atomic_replace_dir(&tmp_dir, &final_dir, &bak_dir, "my-skin").unwrap_err();
+        assert!(err.contains("Finalize skin install"));
+        assert!(final_dir.exists());
+        assert!(!bak_dir.exists());
+        assert_eq!(fs::read_to_string(final_dir.join("version.txt")).unwrap(), "v1");
+
+        // 2. Success case: valid tmp_dir replaces v1 with v2 and deletes .bak
+        fs::create_dir_all(&tmp_dir).unwrap();
+        fs::write(tmp_dir.join("version.txt"), "v2").unwrap();
+        atomic_replace_dir(&tmp_dir, &final_dir, &bak_dir, "my-skin").unwrap();
+        assert!(final_dir.exists());
+        assert!(!tmp_dir.exists());
+        assert!(!bak_dir.exists());
+        assert_eq!(fs::read_to_string(final_dir.join("version.txt")).unwrap(), "v2");
+    }
 }

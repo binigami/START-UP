@@ -7,10 +7,10 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use types::Action;
 pub enum Request {
     Configure(Box<Settings>),
-    Action(Action, mpsc::Sender<Result<(), String>>),
+    Action(Action, Option<usize>, mpsc::Sender<Result<(), String>>),
     QueryPlaying(mpsc::Sender<bool>),
-    CallPause(mpsc::Sender<bool>),
-    CallResume(mpsc::Sender<bool>),
+    CallPause(mpsc::Sender<Option<usize>>),
+    CallResume(usize, mpsc::Sender<bool>),
     Exit,
 }
 pub struct Worker {
@@ -36,10 +36,13 @@ pub fn start(app: &AppHandle, s: &Settings) -> Worker {
             while let Ok(r) = rx.recv() {
                 match r {
                     Request::Exit => break,
-                    Request::Action(_, tx) => {
+                    Request::Action(_, _, tx) => {
                         let _ = tx.send(Err("Windows audio unavailable".into()));
                     }
-                    Request::QueryPlaying(tx) | Request::CallPause(tx) | Request::CallResume(tx) => {
+                    Request::CallPause(tx) => {
+                        let _ = tx.send(None);
+                    }
+                    Request::QueryPlaying(tx) | Request::CallResume(_, tx) => {
                         let _ = tx.send(false);
                     }
                     _ => (),
@@ -82,26 +85,26 @@ pub fn is_playing(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-/// Pauses active SMTC playback if currently playing; returns true if paused.
-pub fn pause_for_call(app: &AppHandle) -> bool {
-    let Some(w) = app.try_state::<Worker>() else {
-        return false;
-    };
+/// Pauses active SMTC playback if currently playing; returns the concrete paused `session_id`
+/// receipt so call-end only resumes that exact still-paused player.
+pub fn pause_for_call(app: &AppHandle) -> Option<usize> {
+    let w = app.try_state::<Worker>()?;
     let (tx, rx) = mpsc::channel();
     if w.post(Request::CallPause(tx)).is_err() {
-        return false;
+        return None;
     }
     rx.recv_timeout(std::time::Duration::from_millis(1500))
-        .unwrap_or(false)
+        .ok()
+        .flatten()
 }
 
-/// Resumes SMTC playback if currently paused; returns true if resumed.
-pub fn resume_from_call(app: &AppHandle) -> bool {
+/// Resumes ONLY the exact SMTC `session_id` paused by `pause_for_call` if it is still paused.
+pub fn resume_from_call(app: &AppHandle, session_id: usize) -> bool {
     let Some(w) = app.try_state::<Worker>() else {
         return false;
     };
     let (tx, rx) = mpsc::channel();
-    if w.post(Request::CallResume(tx)).is_err() {
+    if w.post(Request::CallResume(session_id, tx)).is_err() {
         return false;
     }
     rx.recv_timeout(std::time::Duration::from_millis(1500))
@@ -113,7 +116,10 @@ pub async fn media_finish(
     window: WebviewWindow,
     finish: String,
 ) -> Result<(), String> {
-    if !matches!(window.label(), "notch" | "dock" | "settings" | "widgets") {
+    if !matches!(
+        window.label(),
+        "notch" | "dock" | "settings" | "widgets" | "taskbar-island"
+    ) {
         return Err("local shell or settings window required".into());
     }
     if !matches!(finish.as_str(), "adaptive" | "frosted" | "liquid") {
@@ -131,12 +137,17 @@ pub async fn media_action(
     app: AppHandle,
     window: WebviewWindow,
     command: Action,
+    session_id: Option<usize>,
 ) -> Result<(), String> {
-    if !matches!(window.label(), "notch" | "dock" | "settings" | "widgets") {
+    if !matches!(
+        window.label(),
+        "notch" | "dock" | "settings" | "widgets" | "taskbar-island"
+    ) {
         return Err("local shell or settings window required".into());
     }
     let (tx, rx) = mpsc::channel();
-    app.state::<Worker>().post(Request::Action(command, tx))?;
+    app.state::<Worker>()
+        .post(Request::Action(command, session_id, tx))?;
     tauri::async_runtime::spawn_blocking(move || {
         rx.recv_timeout(std::time::Duration::from_secs(8))
             .map_err(|_| "Media request timed out".to_string())?

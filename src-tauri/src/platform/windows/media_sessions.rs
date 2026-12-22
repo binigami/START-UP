@@ -136,7 +136,7 @@ fn run(app: AppHandle, mut s: Settings, id: u32, rx: Receiver<Request>) {
                             engine = Some(Engine::new(id))
                         }
                     }
-                    Request::Action(a, tx) => {
+                    Request::Action(a, expected_session, tx) => {
                         changed = true;
                         event = match a {
                             Action::Refresh => 0,
@@ -147,7 +147,7 @@ fn run(app: AppHandle, mut s: Settings, id: u32, rx: Receiver<Request>) {
                         let result = engine
                             .as_mut()
                             .ok_or_else(|| "Media is disabled".to_string())
-                            .and_then(|e| e.action(a, &s));
+                            .and_then(|e| e.action(a, expected_session, &s));
                         if let Some(e) = &engine {
                             if e.announce {
                                 let _ = app.emit("media:error", "Smart loop active");
@@ -160,15 +160,17 @@ fn run(app: AppHandle, mut s: Settings, id: u32, rx: Receiver<Request>) {
                         let _ = tx.send(playing);
                     }
                     Request::CallPause(tx) => {
-                        let paused = engine.as_mut().is_some_and(|e| e.pause_if_playing());
-                        if paused {
+                        let paused_id = engine.as_mut().and_then(|e| e.pause_if_playing());
+                        if paused_id.is_some() {
                             changed = true;
                             event = 1;
                         }
-                        let _ = tx.send(paused);
+                        let _ = tx.send(paused_id);
                     }
-                    Request::CallResume(tx) => {
-                        let resumed = engine.as_mut().is_some_and(|e| e.resume_if_paused());
+                    Request::CallResume(session_id, tx) => {
+                        let resumed = engine
+                            .as_mut()
+                            .is_some_and(|e| e.resume_if_paused(session_id));
                         if resumed {
                             changed = true;
                             event = 1;
@@ -621,7 +623,12 @@ impl Engine {
             serde_json::json!({"sessions":tracks,"selected":self.selected}),
         );
     }
-    fn action(&mut self, a: Action, s: &Settings) -> Result<(), String> {
+    fn action(
+        &mut self,
+        a: Action,
+        expected_session: Option<usize>,
+        s: &Settings,
+    ) -> Result<(), String> {
         self.announce = false;
         use Action::*;
         match a {
@@ -665,12 +672,23 @@ impl Engine {
             }
             _ => (),
         }
+        let target_id = expected_session.or(self.selected);
         let (session, t) = self
             .sessions
             .iter()
-            .find(|(_, t)| Some(t.id) == self.selected)
+            .find(|(_, t)| Some(t.id) == target_id)
             .map(|(s, t)| (s.clone(), t.clone()))
-            .ok_or("No active media session")?;
+            .ok_or_else(|| {
+                if expected_session.is_some() {
+                    "Selected media session is no longer active".to_string()
+                } else {
+                    "No active media session".to_string()
+                }
+            })?;
+        // Never fire a global media key when multiple sessions exist and a specific session
+        // was targeted, so stale clicks or failed controls cannot skip a different player.
+        let allow_global_key =
+            s.media_key_fallback && (expected_session.is_none() || self.sessions.len() <= 1);
         let ok = |r: Win<bool>| r.unwrap_or(false);
         let success = match a {
             Play | Next | Prev => {
@@ -700,7 +718,7 @@ impl Engine {
                         )
                     }
                 };
-                done || s.media_key_fallback && media_key(v)
+                done || (allow_global_key && media_key(v))
             }
             Seek(ms) if t.duration_ms > 0 => ok(session
                 .TryChangePlaybackPositionAsync(ms.clamp(0, t.duration_ms) * 10000)
@@ -786,7 +804,7 @@ impl Engine {
         })
     }
 
-    fn pause_if_playing(&mut self) -> bool {
+    fn pause_if_playing(&mut self) -> Option<usize> {
         let target = self
             .sessions
             .iter()
@@ -805,34 +823,25 @@ impl Engine {
                         .is_ok_and(|p| p == Status::Playing)
                 })
             })
-            .map(|(s, _)| s.clone());
-        let Some(session) = target else {
-            return false;
-        };
-        session
+            .map(|(s, t)| (s.clone(), t.id));
+        let (session, sid) = target?;
+        let paused = session
             .TryPauseAsync()
             .and_then(|r| r.join())
-            .unwrap_or(false)
+            .unwrap_or(false);
+        paused.then_some(sid)
     }
 
-    fn resume_if_paused(&mut self) -> bool {
+    fn resume_if_paused(&mut self, session_id: usize) -> bool {
         let target = self
             .sessions
             .iter()
             .find(|(session, t)| {
-                Some(t.id) == self.selected
+                t.id == session_id
                     && session
                         .GetPlaybackInfo()
                         .and_then(|p| p.PlaybackStatus())
                         .is_ok_and(|p| p == Status::Paused)
-            })
-            .or_else(|| {
-                self.sessions.iter().find(|(session, _)| {
-                    session
-                        .GetPlaybackInfo()
-                        .and_then(|p| p.PlaybackStatus())
-                        .is_ok_and(|p| p == Status::Paused)
-                })
             })
             .map(|(s, _)| s.clone());
         let Some(session) = target else {

@@ -10,8 +10,10 @@
  function update(){for(const render of listeners)render()}
  function message(e){error=String(e);update();clearTimeout(timeout);timeout=setTimeout(()=>{error='';update()},3200)}
  const native=window.__TAURI__;
- async function command(action,value){
- try{await native?.core?.invoke('media_action',{command:{action,value}})}
+ async function command(action,value,sessionId){
+ const args={command:{action,value}};
+ if(typeof sessionId==='number'&&sessionId>=0)args.sessionId=sessionId;
+ try{await native?.core?.invoke('media_action',args)}
  catch(e){if(action!=='refresh'||String(e)!=='Media is disabled')message(e)}
  }
  async function connect(){
@@ -106,7 +108,8 @@
  if(action==='next'||action==='prev')sample.position_ms=0;
  update();return
  }
- command(action,value)
+ const sid=['play','next','prev','seek','loop','shuffle'].includes(action)&&typeof current?.id==='number'&&current.id>=0?current.id:undefined;
+ command(action,value,sid)
  }
  function render(){
  s=get()||{};
@@ -281,7 +284,7 @@
  root.addEventListener('wheel',e=>{if(radial&&output){e.preventDefault();const n=W.pages(devices.length);index=(index+Math.sign(e.deltaY)+n)%n;render()}},{passive:false,signal});
  (preview?root:window).addEventListener('keydown',e=>{
  if(!active||e.defaultPrevented||e.target.tagName==='SELECT'&&e.key!=='Escape')return;
- if(e.key==='Escape'){const pop=root.querySelector('.mh-pop');if(pop)pop.remove();else back()}else if(e.target.tagName==='INPUT')return;else if(!output&&[' ','ArrowLeft','ArrowRight'].includes(e.key))send(e.key===' '?'play':e.key==='ArrowLeft'?'prev':'next');else return;
+ if(e.key==='Escape'){const pop=root.querySelector('.mh-pop');if(pop)pop.remove();else back()}else if(e.target.tagName==='INPUT')return;else if(e.key===' '&&(e.target.tagName==='BUTTON'||e.target.closest?.('button')))return;else if(!output&&[' ','ArrowLeft','ArrowRight'].includes(e.key))send(e.key===' '?'play':e.key==='ArrowLeft'?'prev':'next');else return;
  e.preventDefault();e.stopImmediatePropagation()
  },{capture:true,signal});
  listeners.add(render);connect();if(preview===true)open();

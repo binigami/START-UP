@@ -43,6 +43,7 @@ struct Engine {
     started_at: Option<Instant>,
     is_break: bool,
     generation: u64,
+    active_tick_gen: Option<u64>,
 }
 
 impl Default for Engine {
@@ -55,6 +56,7 @@ impl Default for Engine {
             started_at: None,
             is_break: false,
             generation: 0,
+            active_tick_gen: None,
         }
     }
 }
@@ -215,16 +217,30 @@ impl FocusTimer {
     }
 
     fn ensure_tick(&self, app: &AppHandle, expected_gen: u64) {
+        {
+            let mut guard = self.engine.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.generation != expected_gen || !guard.needs_tick() {
+                return;
+            }
+            if guard.active_tick_gen == Some(expected_gen) {
+                // Already ticking for this exact running generation; never spawn a duplicate thread.
+                return;
+            }
+            guard.active_tick_gen = Some(expected_gen);
+        }
         self.wake.notify_all();
         let engine = Arc::clone(&self.engine);
         let wake = Arc::clone(&self.wake);
         let handle = app.clone();
-        let _ = std::thread::Builder::new()
+        if std::thread::Builder::new()
             .name("focus-tick".into())
             .spawn(move || loop {
                 let (snap, keep_going) = {
-                    let guard = engine.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut guard = engine.lock().unwrap_or_else(|e| e.into_inner());
                     if guard.generation != expected_gen || !guard.needs_tick() {
+                        if guard.active_tick_gen == Some(expected_gen) {
+                            guard.active_tick_gen = None;
+                        }
                         break;
                     }
                     let (mut guard, _) = wake
@@ -233,9 +249,17 @@ impl FocusTimer {
                     match guard.tick_at(Instant::now(), expected_gen) {
                         Some(s) => {
                             let running = guard.needs_tick();
+                            if !running && guard.active_tick_gen == Some(expected_gen) {
+                                guard.active_tick_gen = None;
+                            }
                             (Some(s), running)
                         }
-                        None => (None, false),
+                        None => {
+                            if guard.active_tick_gen == Some(expected_gen) {
+                                guard.active_tick_gen = None;
+                            }
+                            (None, false)
+                        }
                     }
                 };
                 if let Some(s) = snap {
@@ -244,7 +268,14 @@ impl FocusTimer {
                 if !keep_going {
                     break;
                 }
-            });
+            })
+            .is_err()
+        {
+            let mut guard = self.engine.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.active_tick_gen == Some(expected_gen) {
+                guard.active_tick_gen = None;
+            }
+        }
     }
 }
 

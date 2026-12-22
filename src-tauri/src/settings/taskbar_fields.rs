@@ -1,0 +1,185 @@
+//! Leniently-deserialized Windows 11 Taskbar & Living-Glass Start Drawer settings,
+//! opacity clamping, `#RRGGBB` tint validation, and pinned-app bounds.
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+
+pub const DEFAULT_TASKBAR_SHAPE: &str = "island";
+pub const DEFAULT_TASKBAR_STYLE: &str = "acrylic";
+pub const DEFAULT_TASKBAR_OPACITY: f32 = 0.55;
+pub const DEFAULT_TASKBAR_TINT_HEX: &str = "#0d1016";
+pub const DEFAULT_TASKBAR_MAXIMIZED_STYLE: &str = "opaque";
+pub const MAX_START_DRAWER_PINNED: usize = 16;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedApp {
+    pub name: String,
+    pub target: String,
+}
+
+pub fn clamp_taskbar_opacity(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        DEFAULT_TASKBAR_OPACITY
+    }
+}
+
+pub fn normalize_taskbar_shape(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "island" => "island".into(),
+        "compact" => "compact".into(),
+        "docked" => "docked".into(),
+        _ => DEFAULT_TASKBAR_SHAPE.into(),
+    }
+}
+
+pub fn normalize_taskbar_style(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "clear" => "clear".into(),
+        "blur" => "blur".into(),
+        "acrylic" => "acrylic".into(),
+        "opaque" => "opaque".into(),
+        "normal" => "normal".into(),
+        _ => DEFAULT_TASKBAR_STYLE.into(),
+    }
+}
+
+pub fn normalize_maximized_style(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "acrylic" => "acrylic".into(),
+        "opaque" => "opaque".into(),
+        "blur" => "blur".into(),
+        _ => DEFAULT_TASKBAR_MAXIMIZED_STYLE.into(),
+    }
+}
+
+/// Validates and normalizes a `#RRGGBB` hex tint string, falling back to `#0d1016`.
+pub fn normalize_hex_tint(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if is_valid_hex_tint(trimmed) {
+        return trimmed.to_ascii_lowercase();
+    }
+    DEFAULT_TASKBAR_TINT_HEX.into()
+}
+
+pub fn is_valid_hex_tint(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix('#')
+        .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Strictly validates a Start Drawer app target path (local `.lnk` or `.exe`, no traversal/UNC/shell metachars).
+pub fn is_safe_app_target(raw: &str) -> bool {
+    let t = raw.trim();
+    if t.is_empty() || t.len() > 512 {
+        return false;
+    }
+    if t.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    // Block shell metacharacters, URL schemes, UNC paths, and path traversal.
+    for forbidden in ["..", "//", r"\\", "|", "&", ";", "`", "$", "<", ">", "\"", "\n", "\r"] {
+        if t.contains(forbidden) {
+            return false;
+        }
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("http:")
+        || lower.starts_with("https:")
+        || lower.starts_with("file:")
+        || lower.starts_with("cmd")
+        || lower.starts_with("powershell")
+    {
+        return false;
+    }
+    // Must begin with a Windows drive letter like `C:\` or `D:/`.
+    let bytes = t.as_bytes();
+    if bytes.len() < 7
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || (bytes[2] != b'\\' && bytes[2] != b'/')
+    {
+        return false;
+    }
+    lower.ends_with(".lnk") || lower.ends_with(".exe")
+}
+
+pub fn sanitize_pinned_apps(items: Vec<PinnedApp>) -> Vec<PinnedApp> {
+    let mut out = Vec::with_capacity(items.len().min(MAX_START_DRAWER_PINNED));
+    let mut seen = std::collections::HashSet::new();
+    for item in items {
+        if out.len() >= MAX_START_DRAWER_PINNED {
+            break;
+        }
+        let name: String = item
+            .name
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect();
+        let target = item.target.trim().to_string();
+        if name.is_empty() || !is_safe_app_target(&target) {
+            continue;
+        }
+        let key = target.to_ascii_lowercase();
+        if seen.insert(key) {
+            out.push(PinnedApp { name, target });
+        }
+    }
+    out
+}
+
+pub fn bool_default_false<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(d)?.as_bool().unwrap_or(false))
+}
+
+pub fn bool_default_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(d)?.as_bool().unwrap_or(true))
+}
+
+pub fn taskbar_shape<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_str()
+        .map(normalize_taskbar_shape)
+        .unwrap_or_else(|| DEFAULT_TASKBAR_SHAPE.into()))
+}
+
+pub fn taskbar_style<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_str()
+        .map(normalize_taskbar_style)
+        .unwrap_or_else(|| DEFAULT_TASKBAR_STYLE.into()))
+}
+
+pub fn taskbar_maximized_style<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_str()
+        .map(normalize_maximized_style)
+        .unwrap_or_else(|| DEFAULT_TASKBAR_MAXIMIZED_STYLE.into()))
+}
+
+pub fn taskbar_opacity<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let v = Value::deserialize(d)?;
+    let raw = v
+        .as_f64()
+        .map(|f| f as f32)
+        .unwrap_or(DEFAULT_TASKBAR_OPACITY);
+    Ok(clamp_taskbar_opacity(raw))
+}
+
+pub fn taskbar_tint_hex<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_str()
+        .map(normalize_hex_tint)
+        .unwrap_or_else(|| DEFAULT_TASKBAR_TINT_HEX.into()))
+}
+
+pub fn start_drawer_pinned<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PinnedApp>, D::Error> {
+    let v = Value::deserialize(d)?;
+    let Ok(parsed) = serde_json::from_value::<Vec<PinnedApp>>(v) else {
+        return Ok(Vec::new());
+    };
+    Ok(sanitize_pinned_apps(parsed))
+}

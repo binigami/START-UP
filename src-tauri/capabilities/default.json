@@ -6,7 +6,9 @@
     "notch",
     "dock",
     "wallpaper",
-    "widgets"
+    "widgets",
+    "start-drawer",
+    "taskbar-island"
   ],
   "permissions": [
     "core:event:allow-listen",

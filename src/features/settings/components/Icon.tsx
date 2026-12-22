@@ -32,6 +32,7 @@ const paths = {
   arrow: "m5 12 14 0m-6-6 6 6-6 6",
   phone: "M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm4 15h2",
   widgets: "M4 4h7v7H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 13h7v7H4z",
+  taskbar: "M3 5h18v14H3zM3 15h18M8 17h2m2 0h2m2 0h2",
 };
 export type IconName = keyof typeof paths;
 export function Icon({ name, size = 17 }: { name: IconName; size?: number }) {

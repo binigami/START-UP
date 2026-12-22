@@ -1,8 +1,8 @@
 import { browserPreview } from "./tauri";
 import { call, sub } from "./studio101";
 
-export type ActiveSkinSurface = "notch" | "dock" | "settings" | "wallpaper" | "widgets";
-export type SkinSurface = ActiveSkinSurface | "taskbar";
+export type ActiveSkinSurface = "notch" | "dock" | "settings" | "wallpaper" | "widgets" | "taskbar";
+export type SkinSurface = ActiveSkinSurface;
 
 export interface SkinSlots {
   notch: string;
@@ -83,6 +83,15 @@ export interface SkinSummary {
     clock_style?: string;
     radius_scale?: number;
   } | null;
+  taskbar?: {
+    tint_hex?: string;
+    rim_accent?: string;
+    glow?: string;
+    drawer_bg?: string;
+    drawer_border?: string;
+    recommended_style?: string;
+    opacity?: number;
+  } | null;
 }
 
 export interface ResolvedSurfaceSkin {
@@ -109,6 +118,13 @@ export interface ResolvedSurfaceSkin {
   widgets_glow?: string | null;
   widgets_clock_style?: string | null;
   widgets_radius_scale?: number | null;
+  taskbar_tint_hex?: string | null;
+  taskbar_rim_accent?: string | null;
+  taskbar_glow?: string | null;
+  taskbar_drawer_bg?: string | null;
+  taskbar_drawer_border?: string | null;
+  taskbar_recommended_style?: string | null;
+  taskbar_opacity?: number | null;
 }
 
 export const BUILTIN_SKINS: SkinSummary[] = [
@@ -119,7 +135,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     version: "1.0.0",
     category: "Studio",
     description: "Signature dark living glass with the original sleeping cat mascot.",
-    surfaces: ["notch", "dock", "settings", "wallpaper", "widgets"],
+    surfaces: ["notch", "dock", "settings", "wallpaper", "widgets", "taskbar"],
     builtin: true,
     tokens: {
       accent: "#96afff",
@@ -134,6 +150,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     settings: { card_tint: "rgba(150, 175, 255, 0.06)", backdrop_style: "obsidian-studio" },
     wallpaper: { media_kind: "css", builtin_preset: "default", fit: "cover", label: "Obsidian Horizon" },
     widgets: { card_bg: "rgba(11, 13, 20, 0.82)", card_border: "rgba(255, 255, 255, 0.14)", accent: "#96afff", glow: "rgba(150, 175, 255, 0.36)", clock_style: "studio-clean", radius_scale: 1.0 },
+    taskbar: { tint_hex: "#0d1016", rim_accent: "#96afff", glow: "rgba(150, 175, 255, 0.34)", drawer_bg: "rgba(11, 13, 20, 0.88)", drawer_border: "rgba(255, 255, 255, 0.14)", recommended_style: "acrylic", opacity: 0.55 },
   },
   {
     id: "apex-gt",
@@ -142,7 +159,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     version: "1.0.0",
     category: "Motorsport",
     description: "Carbon-crimson tachometer notch, alloy-spoke caliper wheel, and dark cockpit glass.",
-    surfaces: ["notch", "dock", "settings", "wallpaper", "widgets"],
+    surfaces: ["notch", "dock", "settings", "wallpaper", "widgets", "taskbar"],
     builtin: true,
     tokens: {
       accent: "#ff3b4e",
@@ -157,6 +174,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     settings: { card_tint: "rgba(255, 59, 78, 0.08)", backdrop_style: "carbon-cockpit" },
     wallpaper: { media_kind: "css", builtin_preset: "apex-gt", fit: "cover", label: "Carbon Horizon Grid" },
     widgets: { card_bg: "rgba(18, 16, 21, 0.86)", card_border: "rgba(255, 72, 92, 0.36)", accent: "#ff3b4e", glow: "rgba(255, 59, 78, 0.48)", clock_style: "cockpit-mono", radius_scale: 0.92 },
+    taskbar: { tint_hex: "#1c0c12", rim_accent: "#ff3b4e", glow: "rgba(255, 59, 78, 0.48)", drawer_bg: "rgba(18, 12, 16, 0.90)", drawer_border: "rgba(255, 72, 92, 0.38)", recommended_style: "acrylic", opacity: 0.62 },
   },
   {
     id: "solar-ki",
@@ -165,7 +183,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     version: "1.0.0",
     category: "Anime Energy",
     description: "Radiant amber-gold Ki energy orb, luminous star-core radial wheel, and twilight aura.",
-    surfaces: ["notch", "dock", "settings", "wallpaper", "widgets"],
+    surfaces: ["notch", "dock", "settings", "wallpaper", "widgets", "taskbar"],
     builtin: true,
     tokens: {
       accent: "#ffb326",
@@ -180,6 +198,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     settings: { card_tint: "rgba(255, 179, 38, 0.09)", backdrop_style: "twilight-aura" },
     wallpaper: { media_kind: "css", builtin_preset: "solar-ki", fit: "cover", label: "Twilight Ki Aura" },
     widgets: { card_bg: "rgba(19, 16, 34, 0.84)", card_border: "rgba(255, 190, 64, 0.38)", accent: "#ffb326", glow: "rgba(255, 146, 24, 0.52)", clock_style: "aura-radiant", radius_scale: 1.08 },
+    taskbar: { tint_hex: "#1c1528", rim_accent: "#ffb326", glow: "rgba(255, 146, 24, 0.52)", drawer_bg: "rgba(19, 16, 34, 0.88)", drawer_border: "rgba(255, 190, 64, 0.40)", recommended_style: "acrylic", opacity: 0.58 },
   },
   {
     id: "chrono-core",
@@ -188,7 +207,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     version: "1.0.0",
     category: "Sci-Fi Dial",
     description: "Emerald-core reactor emblem, sci-fi chronometer radial dial, and laboratory glass.",
-    surfaces: ["notch", "dock", "settings", "wallpaper", "widgets"],
+    surfaces: ["notch", "dock", "settings", "wallpaper", "widgets", "taskbar"],
     builtin: true,
     tokens: {
       accent: "#3df58a",
@@ -203,6 +222,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     settings: { card_tint: "rgba(61, 245, 138, 0.08)", backdrop_style: "emerald-lab" },
     wallpaper: { media_kind: "css", builtin_preset: "chrono-core", fit: "cover", label: "Emerald Reactor Grid" },
     widgets: { card_bg: "rgba(8, 20, 14, 0.85)", card_border: "rgba(74, 248, 148, 0.36)", accent: "#3df58a", glow: "rgba(61, 245, 138, 0.48)", clock_style: "chrono-dial", radius_scale: 1.0 },
+    taskbar: { tint_hex: "#081911", rim_accent: "#3df58a", glow: "rgba(61, 245, 138, 0.48)", drawer_bg: "rgba(8, 20, 14, 0.89)", drawer_border: "rgba(74, 248, 148, 0.38)", recommended_style: "acrylic", opacity: 0.60 },
   },
 ];
 
@@ -227,6 +247,13 @@ export function resolveBuiltinSurface(surface: ActiveSkinSurface, skinId: string
     widgets_glow: pack.widgets?.glow ?? null,
     widgets_clock_style: pack.widgets?.clock_style ?? null,
     widgets_radius_scale: pack.widgets?.radius_scale ?? null,
+    taskbar_tint_hex: pack.taskbar?.tint_hex ?? null,
+    taskbar_rim_accent: pack.taskbar?.rim_accent ?? null,
+    taskbar_glow: pack.taskbar?.glow ?? null,
+    taskbar_drawer_bg: pack.taskbar?.drawer_bg ?? null,
+    taskbar_drawer_border: pack.taskbar?.drawer_border ?? null,
+    taskbar_recommended_style: pack.taskbar?.recommended_style ?? null,
+    taskbar_opacity: pack.taskbar?.opacity ?? null,
   };
 }
 
@@ -258,7 +285,7 @@ export const skinsApi = {
     if (browserPreview) {
       return skinId === "default"
         ? { ...defaultSkinSlots }
-        : { ...defaultSkinSlots, notch: skinId, dock: skinId, settings: skinId, wallpaper: skinId, widgets: skinId };
+        : { ...defaultSkinSlots, notch: skinId, dock: skinId, settings: skinId, wallpaper: skinId, widgets: skinId, taskbar: skinId };
     }
     return call<SkinSlots>("skins_apply_pack", { skinId });
   },

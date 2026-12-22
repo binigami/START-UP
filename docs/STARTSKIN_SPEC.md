@@ -1,6 +1,6 @@
 # `.startskin` Package Specification (Schema v1)
 
-A `.startskin` file is a standard ZIP archive containing a **100% declarative** skin pack for Start Up Notch. Skins may style one or more desktop surfaces independently (`notch`, `dock`, `settings`, `wallpaper`, `widgets`, plus forward-compatible metadata slot `taskbar`).
+A `.startskin` file is a standard ZIP archive containing a **100% declarative** skin pack for Start Up Notch. Skins may style all six desktop surfaces independently (`notch`, `dock`, `settings`, `wallpaper`, `widgets`, and `taskbar`).
 
 ## Zero-Executable Security Contract
 
@@ -29,7 +29,7 @@ A `.startskin` file is a standard ZIP archive containing a **100% declarative** 
   - Any pack attempting to overwrite a built-in pack ID (`default`, `apex-gt`, `solar-ki`, `chrono-core`)
 
 ### Strict CSS Token Sanitizer
-All color tokens (`tokens.*`, `dock.rim_accent`, `settings.card_tint`, `widgets.card_bg`, `widgets.card_border`, `widgets.accent`, `widgets.glow`) accept **only**:
+All color tokens (`tokens.*`, `dock.rim_accent`, `settings.card_tint`, `widgets.card_bg`, `widgets.card_border`, `widgets.accent`, `widgets.glow`, `taskbar.tint_hex`, `taskbar.rim_accent`, `taskbar.glow`, `taskbar.drawer_bg`, `taskbar.drawer_border`) accept **only**:
 - Hex colors: `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`
 - Numeric `rgb(r, g, b)` or `rgba(r, g, b, a)` with channels in `0..=255` and finite alpha in `0.0..=1.0`
 
@@ -46,7 +46,7 @@ Any token containing `;`, `{`, `}`, `@`, `url(`, `expression(`, `javascript:`, `
   "version": "1.0.0",
   "category": "Custom",
   "description": "Short description of the pack.",
-  "surfaces": ["notch", "dock", "settings", "wallpaper", "widgets"],
+  "surfaces": ["notch", "dock", "settings", "wallpaper", "widgets", "taskbar"],
   "tokens": {
     "accent": "#00e5ff",
     "accent_soft": "rgba(0, 229, 255, 0.22)",
@@ -83,7 +83,15 @@ Any token containing `;`, `{`, `}`, `@`, `url(`, `expression(`, `javascript:`, `
     "clock_style": "studio-clean",
     "radius_scale": 1.0
   },
-  "taskbar": null
+  "taskbar": {
+    "tint_hex": "#0b1018",
+    "rim_accent": "#00e5ff",
+    "glow": "rgba(0, 229, 255, 0.45)",
+    "drawer_bg": "rgba(11, 16, 24, 0.90)",
+    "drawer_border": "rgba(0, 229, 255, 0.35)",
+    "recommended_style": "acrylic",
+    "opacity": 0.60
+  }
 }
 ```
 

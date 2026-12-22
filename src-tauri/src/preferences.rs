@@ -29,45 +29,155 @@ pub fn on_main<T: Send + 'static>(
     rx.recv()
         .map_err(|_| "desktop dispatcher stopped".to_string())?
 }
+fn watchers_changed(a: &Settings, b: &Settings) -> bool {
+    a.clipboard_enabled != b.clipboard_enabled
+        || a.phone_bridge_enabled != b.phone_bridge_enabled
+        || a.pc_notifications_enabled != b.pc_notifications_enabled
+        || a.shelf_enabled != b.shelf_enabled
+        || a.shelf_watch_downloads != b.shelf_watch_downloads
+        || a.shelf_downloads_path != b.shelf_downloads_path
+}
+
+fn media_changed(a: &Settings, b: &Settings) -> bool {
+    a.media_enabled != b.media_enabled
+        || a.media_show_album_art != b.media_show_album_art
+        || a.media_excluded_apps != b.media_excluded_apps
+        || a.media_auto_switch_session != b.media_auto_switch_session
+        || a.media_smart_loop_fallback != b.media_smart_loop_fallback
+        || a.media_hotkey_enabled != b.media_hotkey_enabled
+        || a.media_hotkey != b.media_hotkey
+        || a.media_output_switcher_enabled != b.media_output_switcher_enabled
+        || a.media_switch_all_roles != b.media_switch_all_roles
+        || a.media_volume_step != b.media_volume_step
+        || a.media_key_fallback != b.media_key_fallback
+}
+
+fn focus_changed(a: &Settings, b: &Settings) -> bool {
+    a.focus_enabled != b.focus_enabled
+}
+
+fn phone_changed(a: &Settings, b: &Settings) -> bool {
+    a.phone_bridge_enabled != b.phone_bridge_enabled
+        || a.phone_auto_clipboard != b.phone_auto_clipboard
+        || a.phone_notifications_enabled != b.phone_notifications_enabled
+        || a.phone_call_autopause != b.phone_call_autopause
+        || a.phone_auto_open_links != b.phone_auto_open_links
+}
+
+fn wallpaper_changed(a: &Settings, b: &Settings) -> bool {
+    a.wallpaper_enabled != b.wallpaper_enabled
+        || a.wallpaper_mode != b.wallpaper_mode
+        || a.wallpaper_fit != b.wallpaper_fit
+        || (a.wallpaper_dim - b.wallpaper_dim).abs() > 1e-6
+        || a.wallpaper_muted != b.wallpaper_muted
+        || a.wallpaper_monitor != b.wallpaper_monitor
+        || a.wallpaper_pause_fullscreen != b.wallpaper_pause_fullscreen
+        || a.wallpaper_pause_maximized != b.wallpaper_pause_maximized
+        || a.wallpaper_pause_battery != b.wallpaper_pause_battery
+        || a.wallpaper_custom_path != b.wallpaper_custom_path
+        || a.skin_slots.wallpaper != b.skin_slots.wallpaper
+}
+
+fn widgets_changed(a: &Settings, b: &Settings) -> bool {
+    a.widgets_enabled != b.widgets_enabled
+        || a.widgets_locked != b.widgets_locked
+        || a.widgets_snap_grid != b.widgets_snap_grid
+        || (a.widgets_opacity - b.widgets_opacity).abs() > 1e-6
+        || a.widgets_monitor != b.widgets_monitor
+        || a.widgets_items != b.widgets_items
+        || a.scratchpad_text != b.scratchpad_text
+        || a.pinned_snippets != b.pinned_snippets
+        || a.reduce_motion_mode != b.reduce_motion_mode
+        || a.skin_slots.widgets != b.skin_slots.widgets
+}
+
+fn taskbar_changed(a: &Settings, b: &Settings) -> bool {
+    a.taskbar_enabled != b.taskbar_enabled
+        || a.taskbar_shape != b.taskbar_shape
+        || a.taskbar_hide_native != b.taskbar_hide_native
+        || a.taskbar_wave_effect != b.taskbar_wave_effect
+        || a.taskbar_show_media != b.taskbar_show_media
+        || a.taskbar_style != b.taskbar_style
+        || (a.taskbar_opacity - b.taskbar_opacity).abs() > 1e-6
+        || a.taskbar_tint_hex != b.taskbar_tint_hex
+        || a.taskbar_use_skin_tint != b.taskbar_use_skin_tint
+        || a.taskbar_dynamic_maximized != b.taskbar_dynamic_maximized
+        || a.taskbar_maximized_style != b.taskbar_maximized_style
+        || a.start_drawer_enabled != b.start_drawer_enabled
+        || a.start_drawer_pinned != b.start_drawer_pinned
+        || a.reduce_motion_mode != b.reduce_motion_mode
+        || a.skin_slots.taskbar != b.skin_slots.taskbar
+}
+
 pub fn change(
     app: &AppHandle,
     update: impl FnOnce(&Settings) -> Result<Settings, String> + Send + 'static,
     glide: Option<Shell>,
 ) -> Result<Settings, String> {
-    on_main(app, move |a| change_on_main(a, update, glide))
+    on_main(app, move |a| change_on_main(a, update, glide, false))
 }
 pub(crate) fn change_on_main(
     app: &AppHandle,
     update: impl FnOnce(&Settings) -> Result<Settings, String>,
     glide: Option<Shell>,
+    explicit_autostart: bool,
 ) -> Result<Settings, String> {
     let store = app.state::<Store>();
-    let (value, previous) = {
+    let (before, value, previous) = {
         let mut old = store
             .current
             .lock()
             .map_err(|_| "settings lock unavailable")?;
+        let before = old.clone();
         let next = update(&old)?.normalize();
         let previous = old.live_video_cache_key.clone();
-        if next.start_with_windows != old.start_with_windows {
-            #[cfg(windows)]
-            crate::platform::windows::autostart::set_enabled(next.start_with_windows)?;
+        #[cfg(windows)]
+        {
+            let should_sync_autostart = next.start_with_windows != old.start_with_windows
+                || (explicit_autostart
+                    && next.start_with_windows != crate::platform::windows::autostart::is_enabled());
+            if should_sync_autostart {
+                crate::platform::windows::autostart::set_enabled(next.start_with_windows)?;
+            }
         }
+        #[cfg(not(windows))]
+        let _ = explicit_autostart;
         if next != *old {
             store
                 .save(next.clone())
                 .map_err(|e| format!("write settings: {e}"))?;
             *old = next.clone();
         }
-        (next, previous)
+        (before, next, previous)
     };
-    #[cfg(windows)] crate::platform::windows::watchers::configure(app,&value);
-    crate::media_hud::configure(app,&value);
-    crate::focus::configure(app,&value);
-    crate::phone_bridge::configure(app,&value);
-    crate::wallpaper::configure(app, &value);
-    crate::widgets::configure(app, &value);
-    crate::media::after_commit(app, previous.as_deref(), &value);
+    #[cfg(windows)]
+    if watchers_changed(&before, &value) {
+        crate::platform::windows::watchers::configure(app, &value);
+    }
+    if media_changed(&before, &value) {
+        crate::media_hud::configure(app, &value);
+    }
+    if focus_changed(&before, &value) {
+        crate::focus::configure(app, &value);
+    }
+    if phone_changed(&before, &value) {
+        crate::phone_bridge::configure(app, &value);
+    }
+    if wallpaper_changed(&before, &value) {
+        crate::wallpaper::configure(app, &value);
+    }
+    if widgets_changed(&before, &value) {
+        crate::widgets::configure(app, &value);
+    }
+    if taskbar_changed(&before, &value) {
+        crate::taskbar::configure(app, &value);
+    }
+    if before.live_video_path != value.live_video_path
+        || before.live_video_cache_key != value.live_video_cache_key
+        || before.glass_theme != value.glass_theme
+    {
+        crate::media::after_commit(app, previous.as_deref(), &value);
+    }
     // Do not hold the JSON store lock across desktop/WebView calls.
     let result = app.state::<Desktop>().refresh(app, &value, glide);
     app.emit("settings:updated", &value)
@@ -162,7 +272,10 @@ pub fn settings_patch(
     if let Some(id) = patch.get("bar_monitor").and_then(|v| v.as_str()) {
         check_monitor(&app, id)?;
     }
-    change(&app, |s| s.patch(patch), None)
+    let explicit_autostart = patch.get("start_with_windows").is_some();
+    on_main(&app, move |a| {
+        change_on_main(a, |s| s.patch(patch), None, explicit_autostart)
+    })
 }
 #[tauri::command]
 pub fn settings_reset(app: AppHandle, window: WebviewWindow) -> Result<Settings, String> {

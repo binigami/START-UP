@@ -51,6 +51,7 @@
   };
 
   let mediaState = {
+    sessionId: null,
     title: "Nothing Playing",
     artist: "Open any media player",
     playing: false,
@@ -78,7 +79,10 @@
   let clockTimer = 0;
   let glanceTimer = 0;
   let scratchSaveTimer = 0;
+  let scratchDraftVersion = 0;
+  let scratchSavedVersion = 0;
   let copiedId = null;
+  let copyErrId = null;
   let copiedTimer = 0;
   let addingSnippet = false;
   let draggingId = null;
@@ -226,26 +230,28 @@
     artist.dataset.testid = "widget-media-artist";
 
     const ctrls = el("div", "wg-media-controls");
+    const sendMedia = (action) => {
+      const args = { command: { action } };
+      if (typeof mediaState.sessionId === "number") {
+        args.sessionId = mediaState.sessionId;
+      }
+      void invoke("media_action", args).catch(() => {});
+    };
+
     const prevBtn = el("button", "wg-btn", "Prev");
     prevBtn.type = "button";
     prevBtn.dataset.testid = "widget-media-prev";
-    prevBtn.addEventListener("click", () => {
-      void invoke("media_action", { command: { action: "previous" } }).catch(() => {});
-    });
+    prevBtn.addEventListener("click", () => sendMedia("prev"));
 
     const playBtn = el("button", "wg-btn primary", "Play");
     playBtn.type = "button";
     playBtn.dataset.testid = "widget-media-toggle";
-    playBtn.addEventListener("click", () => {
-      void invoke("media_action", { command: { action: "toggle" } }).catch(() => {});
-    });
+    playBtn.addEventListener("click", () => sendMedia("play"));
 
     const nextBtn = el("button", "wg-btn", "Next");
     nextBtn.type = "button";
     nextBtn.dataset.testid = "widget-media-next";
-    nextBtn.addEventListener("click", () => {
-      void invoke("media_action", { command: { action: "next" } }).catch(() => {});
-    });
+    nextBtn.addEventListener("click", () => sendMedia("next"));
 
     ctrls.append(prevBtn, playBtn, nextBtn);
     meta.append(title, artist, ctrls);
@@ -259,21 +265,33 @@
     refs.mediaPlayBtn = playBtn;
   }
 
+  function flushScratchpadSave() {
+    window.clearTimeout(scratchSaveTimer);
+    scratchSaveTimer = 0;
+    const ver = scratchDraftVersion;
+    const textToSave = state.scratchpad_text;
+    const snippetsToSave = state.pinned_snippets;
+    void invoke("widgets_scratchpad_save", {
+      text: textToSave,
+      snippets: snippetsToSave,
+    })
+      .then(() => {
+        if (ver > scratchSavedVersion) {
+          scratchSavedVersion = ver;
+        }
+      })
+      .catch(() => {});
+  }
+
   function scheduleScratchpadSave() {
     window.clearTimeout(scratchSaveTimer);
     scratchSaveTimer = window.setTimeout(() => {
-      void invoke("widgets_scratchpad_save", {
-        text: state.scratchpad_text,
-        snippets: state.pinned_snippets,
-      }).catch(() => {});
+      flushScratchpadSave();
     }, 320);
   }
 
   function saveSnippetsImmediate() {
-    void invoke("widgets_scratchpad_save", {
-      text: state.scratchpad_text,
-      snippets: state.pinned_snippets,
-    }).catch(() => {});
+    flushScratchpadSave();
   }
 
   function renderSnippetsBar() {
@@ -282,10 +300,13 @@
     while (bar.firstChild) bar.removeChild(bar.firstChild);
 
     for (const snip of state.pinned_snippets || []) {
-      const pill = el("span", "wg-snip-pill" + (copiedId === snip.id ? " copied" : ""));
+      const isCopied = copiedId === snip.id;
+      const isErr = copyErrId === snip.id;
+      const pill = el("span", "wg-snip-pill" + (isCopied ? " copied" : ""));
       pill.dataset.snippetId = snip.id;
 
-      const copyBtn = el("button", "wg-snip-copy", copiedId === snip.id ? "Copied \u2713" : snip.label);
+      const labelText = isCopied ? "Copied \u2713" : isErr ? "Copy failed" : snip.label;
+      const copyBtn = el("button", "wg-snip-copy", labelText);
       copyBtn.type = "button";
       copyBtn.style.border = "none";
       copyBtn.style.background = "transparent";
@@ -295,14 +316,27 @@
       copyBtn.style.cursor = "pointer";
       copyBtn.dataset.testid = "widget-snippet-copy-" + snip.id;
       copyBtn.addEventListener("click", () => {
-        void invoke("widgets_copy_snippet", { value: snip.value }).catch(() => {});
-        copiedId = snip.id;
-        renderSnippetsBar();
-        window.clearTimeout(copiedTimer);
-        copiedTimer = window.setTimeout(() => {
-          copiedId = null;
-          renderSnippetsBar();
-        }, 1400);
+        void invoke("widgets_copy_snippet", { value: snip.value })
+          .then(() => {
+            copyErrId = null;
+            copiedId = snip.id;
+            renderSnippetsBar();
+            window.clearTimeout(copiedTimer);
+            copiedTimer = window.setTimeout(() => {
+              copiedId = null;
+              renderSnippetsBar();
+            }, 1400);
+          })
+          .catch(() => {
+            copiedId = null;
+            copyErrId = snip.id;
+            renderSnippetsBar();
+            window.clearTimeout(copiedTimer);
+            copiedTimer = window.setTimeout(() => {
+              copyErrId = null;
+              renderSnippetsBar();
+            }, 1800);
+          });
       });
 
       const delBtn = el("button", "wg-snip-del", "\u00D7");
@@ -338,8 +372,19 @@
     ta.dataset.testid = "widget-scratchpad-textarea";
     ta.value = state.scratchpad_text || "";
     ta.addEventListener("input", () => {
+      scratchDraftVersion += 1;
       state.scratchpad_text = ta.value;
       scheduleScratchpadSave();
+    });
+    ta.addEventListener("blur", () => {
+      if (scratchDraftVersion !== scratchSavedVersion) {
+        flushScratchpadSave();
+      }
+    });
+    ta.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        ta.blur();
+      }
     });
 
     const bar = el("div", "wg-snippets-bar");
@@ -575,11 +620,22 @@
 
   function applyMediaState(payload) {
     if (!payload || typeof payload !== "object") return;
-    const title = payload.title || (payload.track && payload.track.title) || "Nothing Playing";
-    const artist = payload.artist || (payload.track && payload.track.artist) || "Open any media player";
-    const playing = Boolean(payload.playing || payload.status === "playing" || payload.is_playing);
-    const art = payload.art || payload.album_art || payload.thumbnail || null;
-    mediaState = { title, artist, playing, art };
+    let track = null;
+    if (Array.isArray(payload.sessions)) {
+      const list = payload.sessions;
+      track = list.find((t) => t && t.id === payload.selected) || list[0] || null;
+    } else if (payload.track && typeof payload.track === "object") {
+      track = payload.track;
+    } else if (payload.title || payload.artist || typeof payload.playing === "boolean") {
+      track = payload;
+    }
+
+    const sessionId = track && typeof track.id === "number" ? track.id : null;
+    const title = (track && track.title) || "Nothing Playing";
+    const artist = (track && (track.artist || track.source)) || "Open any media player";
+    const playing = Boolean(track && (track.playing || track.status === "playing" || track.is_playing));
+    const art = (track && (track.art || track.album_art || track.thumbnail)) || null;
+    mediaState = { sessionId, title, artist, playing, art };
 
     if (refs.mediaTitle) refs.mediaTitle.textContent = title;
     if (refs.mediaArtist) refs.mediaArtist.textContent = artist;
@@ -627,23 +683,33 @@
     glanceTimer = 0;
     if (state.occluded) return;
 
-    updateClock();
-    clockTimer = window.setInterval(updateClock, 1000);
+    const clockEnabled = state.items.some((w) => w.kind === "clock" && w.enabled);
+    const systemEnabled = state.items.some((w) => w.kind === "system" && w.enabled);
 
-    const pollGlance = () => {
-      if (state.occluded) return;
-      void invoke("widgets_system_glance")
-        .then((g) => {
-          if (g) applyGlance(g);
-        })
-        .catch(() => {});
-    };
-    pollGlance();
-    glanceTimer = window.setInterval(pollGlance, 2500);
+    if (clockEnabled) {
+      updateClock();
+      clockTimer = window.setInterval(updateClock, 1000);
+    }
+
+    if (systemEnabled) {
+      const pollGlance = () => {
+        if (state.occluded) return;
+        void invoke("widgets_system_glance")
+          .then((g) => {
+            if (g) applyGlance(g);
+          })
+          .catch(() => {});
+      };
+      pollGlance();
+      glanceTimer = window.setInterval(pollGlance, 2500);
+    }
   }
 
   function applyState(next) {
     if (!next || typeof next !== "object") return;
+    const hasUnsavedDraft = scratchDraftVersion !== scratchSavedVersion;
+    const scratchFocused = Boolean(refs.scratchpadTa && document.activeElement === refs.scratchpadTa);
+    const preservedDraft = state.scratchpad_text;
     state = {
       ...state,
       ...next,
@@ -653,6 +719,9 @@
         : state.pinned_snippets,
       tokens: next.tokens ? { ...state.tokens, ...next.tokens } : state.tokens,
     };
+    if (hasUnsavedDraft || scratchFocused) {
+      state.scratchpad_text = preservedDraft;
+    }
     if (next.power_state && typeof next.power_state.occluded === "boolean") {
       state.occluded = next.power_state.occluded;
     }
@@ -660,7 +729,7 @@
     applyThemeTokens();
     renderLayout();
 
-    if (refs.scratchpadTa && document.activeElement !== refs.scratchpadTa) {
+    if (refs.scratchpadTa && !hasUnsavedDraft && !scratchFocused) {
       refs.scratchpadTa.value = state.scratchpad_text || "";
     }
     renderSnippetsBar();
@@ -699,6 +768,12 @@
     getState: () => state,
   };
 
+  window.addEventListener("pagehide", () => {
+    if (scratchDraftVersion !== scratchSavedVersion) {
+      flushScratchpadSave();
+    }
+  });
+
   async function boot() {
     applyThemeTokens();
     renderLayout();
@@ -712,7 +787,7 @@
           if (st) applyState(st);
         });
       }),
-      listen("media:updated", applyMediaState),
+      listen("media:state", applyMediaState),
       listen("focus:updated", applyFocusState),
     ]).catch(() => {});
 
@@ -728,6 +803,7 @@
     } catch {
       /* ignore */
     }
+    void invoke("media_action", { command: { action: "refresh" } }).catch(() => {});
   }
 
   void boot();

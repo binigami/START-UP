@@ -813,8 +813,8 @@ fn serve_connected_stream(
         let _ = app.emit("phone:beam_progress", &prog);
     }
     if let Some((cmd, info)) = call_disconnect_cleanup {
-        if cmd == CallMediaCommand::Resume {
-            let _ = crate::media_hud::resume_from_call(app);
+        if let CallMediaCommand::Resume(session_id) = cmd {
+            let _ = crate::media_hud::resume_from_call(app, session_id);
         }
         let _ = app.emit("phone:call_state", &info);
     }
@@ -1114,18 +1114,13 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
             if let Some((cmd, mut info)) = transition {
                 match cmd {
                     CallMediaCommand::Pause => {
-                        let paused = crate::media_hud::pause_for_call(app);
-                        if !paused {
-                            let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-                            guard.call_tracker.paused_by_call = false;
-                            if let Some(ref mut act) = guard.call_tracker.active_call {
-                                act.media_paused = false;
-                            }
-                            info.media_paused = false;
-                        }
+                        let paused_session = crate::media_hud::pause_for_call(app);
+                        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.call_tracker.record_paused_session(paused_session);
+                        info.media_paused = paused_session.is_some();
                     }
-                    CallMediaCommand::Resume => {
-                        let _ = crate::media_hud::resume_from_call(app);
+                    CallMediaCommand::Resume(session_id) => {
+                        let _ = crate::media_hud::resume_from_call(app, session_id);
                     }
                     CallMediaCommand::None => {}
                 }

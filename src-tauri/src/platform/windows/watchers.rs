@@ -51,6 +51,7 @@ impl Tasks {
         }
     }
     fn stop_pc_notifications(&mut self) {
+        super::pc_notifications::bump_generation();
         if let Some((tid, join)) = self.pc_notifications.take() {
             unsafe {
                 PostThreadMessageW(tid, WM_QUIT, 0, 0);
@@ -87,8 +88,11 @@ pub fn configure(app: &AppHandle, s: &Settings) {
         let (tx, rx) = std::sync::mpsc::channel();
         let handle = app.clone();
         let j = thread::spawn(move || super::phone_hotkeys::listen(handle, tx));
-        if let Ok(tid) = rx.recv() {
-            t.phone_hotkeys = Some((tid, j))
+        match rx.recv() {
+            Ok(Ok(tid)) => t.phone_hotkeys = Some((tid, j)),
+            _ => {
+                let _ = j.join();
+            }
         }
     }
     if !s.pc_notifications_enabled {
@@ -97,8 +101,11 @@ pub fn configure(app: &AppHandle, s: &Settings) {
         let (tx, rx) = std::sync::mpsc::channel();
         let handle = app.clone();
         let j = thread::spawn(move || super::pc_notifications::listen(handle, tx));
-        if let Ok(tid) = rx.recv() {
-            t.pc_notifications = Some((tid, j))
+        match rx.recv() {
+            Ok(Ok(tid)) => t.pc_notifications = Some((tid, j)),
+            _ => {
+                let _ = j.join();
+            }
         }
     }
     let dir = if !s.shelf_enabled || !s.shelf_watch_downloads {

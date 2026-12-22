@@ -6,8 +6,8 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 
 const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -45,9 +45,22 @@ pub(crate) fn format_run_command(exe: &Path) -> Result<String, String> {
     Ok(format!("\"{raw}\""))
 }
 
-/// Safely reads whether the `StartUpNotch` HKCU Run entry is currently present.
-/// Never crashes or creates keys if the Registry key or value is absent.
+/// Pure helper comparing a stored Registry `Run` value against the expected quoted exe command.
+pub(crate) fn matches_run_command(stored: &str, expected: &str) -> bool {
+    let a = stored.trim_end_matches('\0').trim();
+    let b = expected.trim_end_matches('\0').trim();
+    !a.is_empty() && a.eq_ignore_ascii_case(b)
+}
+
+/// Safely reads whether the `StartUpNotch` HKCU Run entry is currently present and points
+/// to this exact executable (quoted). Never creates keys if the Registry key or value is absent.
 pub(crate) fn is_enabled() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Ok(expected) = format_run_command(&exe) else {
+        return false;
+    };
     let subkey = wide_null(RUN_SUBKEY);
     let value_name = wide_null(VALUE_NAME);
     let mut hkey: HKEY = std::ptr::null_mut();
@@ -78,32 +91,58 @@ pub(crate) fn is_enabled() -> bool {
             &mut byte_len,
         )
     };
-    query == ERROR_SUCCESS && reg_type == REG_SZ && byte_len > 2
+    if query != ERROR_SUCCESS || reg_type != REG_SZ || !(4..=8192).contains(&byte_len) {
+        return false;
+    }
+    let mut wide_buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+    let mut read_len = (wide_buf.len() * 2) as u32;
+    let read_status = unsafe {
+        RegQueryValueExW(
+            hkey,
+            value_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut reg_type,
+            wide_buf.as_mut_ptr().cast::<u8>(),
+            &mut read_len,
+        )
+    };
+    if read_status != ERROR_SUCCESS || reg_type != REG_SZ {
+        return false;
+    }
+    let units = (read_len as usize / 2).min(wide_buf.len());
+    let stored = String::from_utf16_lossy(&wide_buf[..units]);
+    matches_run_command(&stored, &expected)
 }
 
 /// Writes or removes the `StartUpNotch` entry under `HKCU\...\Run`.
+/// Uses `RegCreateKeyExW` on enable so fresh Windows profiles without `...\Run` succeed,
+/// and treats missing key/value as `Ok(())` on disable.
 pub(crate) fn set_enabled(enabled: bool) -> Result<(), String> {
     let subkey = wide_null(RUN_SUBKEY);
     let value_name = wide_null(VALUE_NAME);
     let mut hkey: HKEY = std::ptr::null_mut();
-    // SAFETY: valid NUL-terminated UTF-16 subkey pointer and stack out-pointer.
-    let status = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            subkey.as_ptr(),
-            0,
-            KEY_SET_VALUE,
-            &mut hkey,
-        )
-    };
-    if status != ERROR_SUCCESS || hkey.is_null() {
-        return Err(format!(
-            "Could not open Windows Startup registry key (error {status})."
-        ));
-    }
-    let _guard = RegKeyGuard(hkey);
 
     if enabled {
+        let status = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                std::ptr::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE | KEY_QUERY_VALUE,
+                std::ptr::null(),
+                &mut hkey,
+                std::ptr::null_mut(),
+            )
+        };
+        if status != ERROR_SUCCESS || hkey.is_null() {
+            return Err(format!(
+                "Could not open or create Windows Startup registry key (error {status})."
+            ));
+        }
+        let _guard = RegKeyGuard(hkey);
+
         let exe = std::env::current_exe()
             .map_err(|e| format!("Could not resolve app executable path: {e}"))?;
         let command = format_run_command(&exe)?;
@@ -126,7 +165,28 @@ pub(crate) fn set_enabled(enabled: bool) -> Result<(), String> {
                 "Could not enable Start with Windows (registry error {set_status})."
             ));
         }
+        if !is_enabled() {
+            return Err("Start with Windows registry entry could not be verified.".into());
+        }
     } else {
+        let status = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_SET_VALUE,
+                &mut hkey,
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(());
+        }
+        if status != ERROR_SUCCESS || hkey.is_null() {
+            return Err(format!(
+                "Could not open Windows Startup registry key (error {status})."
+            ));
+        }
+        let _guard = RegKeyGuard(hkey);
         // SAFETY: valid open key handle and NUL-terminated UTF-16 value name.
         let del_status = unsafe { RegDeleteValueW(hkey, value_name.as_ptr()) };
         if del_status != ERROR_SUCCESS && del_status != ERROR_FILE_NOT_FOUND {
@@ -165,5 +225,20 @@ mod tests {
         assert!(format_run_command(Path::new("C:\\Bad\"Path\\startup.exe")).is_err());
         assert!(format_run_command(Path::new("C:\\Bad\nPath\\startup.exe")).is_err());
         assert!(format_run_command(Path::new("C:\\Bad\0Path\\startup.exe")).is_err());
+    }
+
+    #[test]
+    fn matches_run_command_verifies_exact_quoted_exe_readback() {
+        let expected = r#""C:\Program Files\Start Up Notch\startup.exe""#;
+        assert!(matches_run_command(expected, expected));
+        assert!(matches_run_command(
+            "\"c:\\program files\\start up notch\\startup.exe\"\0",
+            expected
+        ));
+        assert!(!matches_run_command(
+            r#""C:\Other\startup.exe""#,
+            expected
+        ));
+        assert!(!matches_run_command("", expected));
     }
 }

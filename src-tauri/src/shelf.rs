@@ -334,8 +334,11 @@ pub async fn shelf_action(
     action: String,
     ids: Vec<String>,
 ) -> Result<serde_json::Value, String> {
-    if !matches!(window.label(), "notch" | "dock" | "settings") {
+    if !matches!(window.label(), "notch" | "dock" | "settings" | "start-drawer") {
         return Err("local shell or settings window required".into());
+    }
+    if window.label() == "start-drawer" && !matches!(action.as_str(), "list" | "reveal") {
+        return Err("Start Drawer only allows read-only Shelf list/reveal actions.".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let shelf = app.state::<Shelf>();

@@ -33,8 +33,8 @@ use windows_sys::Win32::{
         Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
         WindowsAndMessaging::{
             DispatchMessageW, GetClassNameW, GetMessageW, GetWindowTextW,
-            GetWindowThreadProcessId, EVENT_OBJECT_SHOW, MSG, OBJID_WINDOW, WINEVENT_OUTOFCONTEXT,
-            WINEVENT_SKIPOWNPROCESS,
+            GetWindowThreadProcessId, PeekMessageW, EVENT_OBJECT_SHOW, MSG, OBJID_WINDOW,
+            PM_NOREMOVE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
         },
     },
 };
@@ -158,6 +158,13 @@ pub fn parse_toast_texts(lines: &[String]) -> Option<(String, String, String)> {
 static FILTER: OnceLock<Mutex<NotificationFilter>> = OnceLock::new();
 static ACTIVE_APP: OnceLock<Mutex<Option<AppHandle>>> = OnceLock::new();
 static PC_NOTIF_SEQ: AtomicU64 = AtomicU64::new(1);
+static PC_NOTIF_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Bumps the listener generation so any in-flight `pc-notif-inspect` worker aborts before
+/// emitting stale toasts after PC notification mirroring is disabled.
+pub fn bump_generation() {
+    PC_NOTIF_GEN.fetch_add(1, Ordering::AcqRel);
+}
 
 fn filter_lock() -> &'static Mutex<NotificationFilter> {
     FILTER.get_or_init(|| Mutex::new(NotificationFilter::default()))
@@ -383,18 +390,31 @@ unsafe extern "system" fn win_event_proc(
         return;
     }
 
+    let gen_id = PC_NOTIF_GEN.load(Ordering::Acquire);
     let hwnd_val = hwnd as usize;
     let _ = std::thread::Builder::new()
         .name("pc-notif-inspect".into())
         .spawn(move || {
             // Brief settle for XAML toast text tree to populate.
             std::thread::sleep(Duration::from_millis(65));
+            if PC_NOTIF_GEN.load(Ordering::Acquire) != gen_id
+                || !crate::shelf::config(&app).pc_notifications_enabled
+            {
+                return;
+            }
             let lines = unsafe {
-                let _ = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+                let hr = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
                 let res = extract_toast_texts_uia(hwnd_val as HWND);
-                CoUninitialize();
+                if hr >= 0 {
+                    CoUninitialize();
+                }
                 res
             };
+            if PC_NOTIF_GEN.load(Ordering::Acquire) != gen_id
+                || !crate::shelf::config(&app).pc_notifications_enabled
+            {
+                return;
+            }
             let Some((app_name, notif_title, notif_text)) = parse_toast_texts(&lines) else {
                 return;
             };
@@ -418,11 +438,15 @@ unsafe extern "system" fn win_event_proc(
         });
 }
 
-pub fn listen(app: AppHandle, ready: std::sync::mpsc::Sender<u32>) {
+pub fn listen(app: AppHandle, ready: std::sync::mpsc::Sender<Result<u32, String>>) {
+    bump_generation();
     if let Ok(mut slot) = app_slot().lock() {
         *slot = Some(app);
     }
     unsafe {
+        let mut msg = MSG::default();
+        // Materialize Win32 message queue before exposing `tid` so WM_QUIT never races startup.
+        let _ = PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
         let tid = GetCurrentThreadId();
         let hook = SetWinEventHook(
             EVENT_OBJECT_SHOW,
@@ -433,16 +457,20 @@ pub fn listen(app: AppHandle, ready: std::sync::mpsc::Sender<u32>) {
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
-        let _ = ready.send(tid);
         if hook.is_null() {
+            if let Ok(mut slot) = app_slot().lock() {
+                *slot = None;
+            }
+            let _ = ready.send(Err("Could not register Windows notification event hook.".into()));
             return;
         }
-        let mut msg = MSG::default();
+        let _ = ready.send(Ok(tid));
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             DispatchMessageW(&msg);
         }
         UnhookWinEvent(hook);
     }
+    bump_generation();
     if let Ok(mut slot) = app_slot().lock() {
         *slot = None;
     }

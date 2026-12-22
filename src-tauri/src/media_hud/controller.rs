@@ -25,6 +25,7 @@ pub fn end_edge(total: i64) -> i64 {
 pub struct EndGuard {
     armed: bool,
     fired: bool,
+    was_playing: bool,
 }
 impl EndGuard {
     pub fn update(&mut self, pos: i64, total: i64, playing: bool) -> bool {
@@ -34,18 +35,24 @@ impl EndGuard {
         }
         let edge = end_edge(total);
         if self.fired && pos > total / 3 {
+            self.was_playing = playing;
             return false;
         }
         if playing && pos < total {
             self.fired = false;
-            self.armed = true
+            self.armed = true;
         }
-        if pos >= total - edge && self.armed && (playing || pos >= total - 180) {
+        let natural_end = !playing && self.was_playing && pos >= total.saturating_sub(5);
+        let fire = self.armed && ((playing && pos >= total - edge) || natural_end);
+        if fire {
             self.fired = true;
             self.armed = false;
-            return true;
+        } else if !playing {
+            // Manually pausing near the end must disarm Smart Loop so the track stays paused.
+            self.armed = false;
         }
-        false
+        self.was_playing = playing;
+        fire
     }
 }
 pub fn next_repeat(old: Repeat) -> Repeat {
@@ -101,6 +108,22 @@ fn end_once() {
     assert!(!g.update(500, 2000, true));
     assert!(g.update(1999, 2000, false));
     assert!(!g.update(2000, 2000, false));
+}
+
+#[test]
+fn smart_loop_rejects_manual_pause_near_end() {
+    let mut g = EndGuard::default();
+    // Playing mid-track arms the guard.
+    assert!(!g.update(50_000, 100_000, true));
+    // User manually pauses 120ms before the end -> must NOT trigger Smart Loop / Play.
+    assert!(!g.update(99_880, 100_000, false));
+    // Staying paused near the end must continue to NOT fire.
+    assert!(!g.update(99_950, 100_000, false));
+    assert!(!g.update(100_000, 100_000, false));
+    // Resuming and naturally reaching the exact end fires once.
+    assert!(!g.update(90_000, 100_000, true));
+    assert!(g.update(100_000, 100_000, false));
+    assert!(!g.update(100_000, 100_000, false));
 }
 
 pub fn switch_roles(

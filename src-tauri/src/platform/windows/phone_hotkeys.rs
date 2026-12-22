@@ -10,7 +10,10 @@ use windows_sys::Win32::{
         Input::KeyboardAndMouse::{
             RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
         },
-        WindowsAndMessaging::{DispatchMessageW, GetMessageW, TranslateMessage, MSG, WM_HOTKEY},
+        WindowsAndMessaging::{
+            DispatchMessageW, GetMessageW, PeekMessageW, TranslateMessage, MSG, PM_NOREMOVE,
+            WM_HOTKEY,
+        },
     },
 };
 
@@ -18,8 +21,11 @@ const HOTKEY_PASTE_LATEST: i32 = 0x51A1;
 const HOTKEY_OPEN_VAULT: i32 = 0x51A2;
 const VK_V_KEY: u32 = 0x56;
 
-pub fn listen(app: AppHandle, ready: std::sync::mpsc::Sender<u32>) {
+pub fn listen(app: AppHandle, ready: std::sync::mpsc::Sender<Result<u32, String>>) {
     unsafe {
+        let mut msg = MSG::default();
+        // Materialize Win32 message queue before exposing `tid` so WM_QUIT never races startup.
+        let _ = PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
         let tid = GetCurrentThreadId();
         let reg_paste = RegisterHotKey(
             null_mut(),
@@ -34,12 +40,12 @@ pub fn listen(app: AppHandle, ready: std::sync::mpsc::Sender<u32>) {
             VK_V_KEY,
         ) != 0;
 
-        let _ = ready.send(tid);
         if !reg_paste && !reg_vault {
+            let _ = ready.send(Err("Phone clipboard hotkeys are already registered.".into()));
             return;
         }
+        let _ = ready.send(Ok(tid));
 
-        let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message == WM_HOTKEY {
                 match msg.wParam as i32 {

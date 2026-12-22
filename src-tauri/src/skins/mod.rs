@@ -11,7 +11,7 @@ use crate::{
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use manifest::{
     DockSkinConfig, NotchSkinConfig, SettingsSkinConfig, SkinManifest, SkinTokens,
-    WallpaperSkinConfig, WidgetsSkinConfig,
+    TaskbarSkinConfig, WallpaperSkinConfig, WidgetsSkinConfig,
 };
 use serde::Serialize;
 use std::{
@@ -134,6 +134,13 @@ impl SkinStore {
             widgets_glow: None,
             widgets_clock_style: None,
             widgets_radius_scale: None,
+            taskbar_tint_hex: None,
+            taskbar_rim_accent: None,
+            taskbar_glow: None,
+            taskbar_drawer_bg: None,
+            taskbar_drawer_border: None,
+            taskbar_recommended_style: None,
+            taskbar_opacity: None,
         };
 
         match surface {
@@ -213,6 +220,17 @@ impl SkinStore {
                     resolved.widgets_radius_scale = wg.radius_scale;
                 }
             }
+            "taskbar" => {
+                if let Some(tb) = &manifest.taskbar {
+                    resolved.taskbar_tint_hex = tb.tint_hex.clone();
+                    resolved.taskbar_rim_accent = tb.rim_accent.clone();
+                    resolved.taskbar_glow = tb.glow.clone();
+                    resolved.taskbar_drawer_bg = tb.drawer_bg.clone();
+                    resolved.taskbar_drawer_border = tb.drawer_border.clone();
+                    resolved.taskbar_recommended_style = tb.recommended_style.clone();
+                    resolved.taskbar_opacity = tb.opacity;
+                }
+            }
             _ => {}
         }
 
@@ -265,6 +283,7 @@ pub struct SkinSummary {
     pub settings: Option<SettingsSkinConfig>,
     pub wallpaper: Option<WallpaperSkinConfig>,
     pub widgets: Option<WidgetsSkinConfig>,
+    pub taskbar: Option<TaskbarSkinConfig>,
 }
 
 impl SkinSummary {
@@ -284,6 +303,7 @@ impl SkinSummary {
             settings: m.settings,
             wallpaper: m.wallpaper,
             widgets: m.widgets,
+            taskbar: m.taskbar,
         }
     }
 }
@@ -318,10 +338,20 @@ pub struct ResolvedSurfaceSkin {
     pub widgets_glow: Option<String>,
     pub widgets_clock_style: Option<String>,
     pub widgets_radius_scale: Option<f64>,
+    pub taskbar_tint_hex: Option<String>,
+    pub taskbar_rim_accent: Option<String>,
+    pub taskbar_glow: Option<String>,
+    pub taskbar_drawer_bg: Option<String>,
+    pub taskbar_drawer_border: Option<String>,
+    pub taskbar_recommended_style: Option<String>,
+    pub taskbar_opacity: Option<f32>,
 }
 
 fn shell_or_settings(win: &WebviewWindow) -> Result<(), String> {
-    if matches!(win.label(), "notch" | "dock" | "settings" | "wallpaper" | "widgets") {
+    if matches!(
+        win.label(),
+        "notch" | "dock" | "settings" | "wallpaper" | "widgets" | "start-drawer"
+    ) {
         Ok(())
     } else {
         Err("local shell or settings window required".into())
@@ -390,6 +420,7 @@ pub fn skins_delete(
     emit_skins_updated(&app, &updated.skin_slots);
     crate::wallpaper::configure(&app, &updated);
     crate::widgets::configure(&app, &updated);
+    crate::taskbar::configure(&app, &updated);
     Ok(updated.skin_slots)
 }
 
@@ -430,6 +461,7 @@ pub fn skins_apply_slot(
     emit_skins_updated(&app, &updated.skin_slots);
     crate::wallpaper::configure(&app, &updated);
     crate::widgets::configure(&app, &updated);
+    crate::taskbar::configure(&app, &updated);
     Ok(updated.skin_slots)
 }
 
@@ -463,6 +495,7 @@ pub fn skins_apply_pack(
     emit_skins_updated(&app, &updated.skin_slots);
     crate::wallpaper::configure(&app, &updated);
     crate::widgets::configure(&app, &updated);
+    crate::taskbar::configure(&app, &updated);
     Ok(updated.skin_slots)
 }
 
@@ -477,7 +510,7 @@ pub fn skins_resolved_surface(
     let surface_norm = surface.trim().to_ascii_lowercase();
     if !matches!(
         surface_norm.as_str(),
-        "notch" | "dock" | "settings" | "wallpaper" | "widgets"
+        "notch" | "dock" | "settings" | "wallpaper" | "widgets" | "taskbar"
     ) {
         return Err(format!("Unsupported live skin surface '{surface}'."));
     }

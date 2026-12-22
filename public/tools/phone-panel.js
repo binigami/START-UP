@@ -1519,6 +1519,7 @@
         native.event.listen('phone:toast', e => handleIncomingToast(e.payload)),
         native.event.listen('phone:gallery_save_result', e => handleGallerySaveResult(e.payload)),
         native.event.listen('phone:open_clipboard_vault', () => hooks.onOpenClipboardVault?.()),
+        native.event.listen('notch:open-notifications', () => hooks.onOpenNotifications?.()),
         native.event.listen('phone:beam_progress', e => renderBeamBanner(e.payload)),
         native.event.listen('phone:handoff', e => handleIncomingHandoff(e.payload)),
         native.event.listen('phone:call_state', e => renderCallBanner(e.payload)),
@@ -1535,6 +1536,7 @@
       window.addEventListener('phone-preview:toast', e => handleIncomingToast(e.detail), { signal });
       window.addEventListener('phone-preview:gallery_save_result', e => handleGallerySaveResult(e.detail), { signal });
       window.addEventListener('phone-preview:open_clipboard_vault', () => hooks.onOpenClipboardVault?.(), { signal });
+      window.addEventListener('notch-preview:open-notifications', () => hooks.onOpenNotifications?.(), { signal });
       window.addEventListener('phone-preview:beam_progress', e => renderBeamBanner(e.detail), { signal });
       window.addEventListener('phone-preview:handoff', e => handleIncomingHandoff(e.detail), { signal });
       window.addEventListener('phone-preview:call_state', e => renderCallBanner(e.detail), { signal });

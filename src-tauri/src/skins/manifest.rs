@@ -94,6 +94,24 @@ pub struct WidgetsSkinConfig {
     pub radius_scale: Option<f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct TaskbarSkinConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rim_accent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawer_bg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawer_border: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkinManifest {
     pub schema: u32,
@@ -115,9 +133,8 @@ pub struct SkinManifest {
     pub wallpaper: Option<WallpaperSkinConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub widgets: Option<WidgetsSkinConfig>,
-    // Forward-compatible future surface metadata preserved declaratively.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub taskbar: Option<serde_json::Value>,
+    pub taskbar: Option<TaskbarSkinConfig>,
 }
 
 pub fn validate_skin_id(id: &str) -> Result<(), String> {
@@ -422,6 +439,45 @@ pub fn parse_and_validate(bytes: &[u8], allow_builtin_fields: bool) -> Result<Sk
         }
         if let Some(rs) = wg.radius_scale {
             wg.radius_scale = Some(validate_radius_scale(rs)?);
+        }
+    }
+
+    if let Some(tb) = &mut m.taskbar {
+        if let Some(hex) = &tb.tint_hex {
+            let checked = validate_color_token("taskbar.tint_hex", hex)?;
+            let stripped = checked.strip_prefix('#').unwrap_or("");
+            if stripped.len() != 6 || !stripped.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("Token 'taskbar.tint_hex' must be a #RRGGBB hex color.".into());
+            }
+            tb.tint_hex = Some(checked.to_ascii_lowercase());
+        }
+        if let Some(rim) = &tb.rim_accent {
+            tb.rim_accent = Some(validate_color_token("taskbar.rim_accent", rim)?);
+        }
+        if let Some(glow) = &tb.glow {
+            tb.glow = Some(validate_color_token("taskbar.glow", glow)?);
+        }
+        if let Some(bg) = &tb.drawer_bg {
+            tb.drawer_bg = Some(validate_color_token("taskbar.drawer_bg", bg)?);
+        }
+        if let Some(border) = &tb.drawer_border {
+            tb.drawer_border = Some(validate_color_token("taskbar.drawer_border", border)?);
+        }
+        if let Some(style) = &tb.recommended_style {
+            let s = style.trim().to_ascii_lowercase();
+            if !matches!(s.as_str(), "clear" | "blur" | "acrylic" | "opaque" | "normal") {
+                return Err(
+                    "taskbar.recommended_style must be 'clear', 'blur', 'acrylic', 'opaque', or 'normal'."
+                        .into(),
+                );
+            }
+            tb.recommended_style = Some(s);
+        }
+        if let Some(op) = tb.opacity {
+            if !op.is_finite() {
+                return Err("Token 'taskbar.opacity' must be a finite number.".into());
+            }
+            tb.opacity = Some(op.clamp(0.0, 1.0));
         }
     }
 

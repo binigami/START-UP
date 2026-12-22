@@ -248,7 +248,13 @@ export function PointerControls({ s, change, action, monitors }: ControlProps) {
             icon: m.icon,
           }))}
           value={s.collapsed_click_through}
-          change={(v) => change({ collapsed_click_through: v })}
+          change={(v) =>
+            change(
+              v === "passthrough_hover" && s.bar_open_trigger === "click"
+                ? { collapsed_click_through: v, bar_open_trigger: "both" }
+                : { collapsed_click_through: v },
+            )
+          }
         />
         <PrecisionSlider
           label="Auto-collapse delay"

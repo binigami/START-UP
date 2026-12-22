@@ -254,13 +254,40 @@ fn update_asset_scope(app: &AppHandle, manager: &WallpaperManager, next_path: Op
     }
 }
 
+fn build_disabled_state(
+    s: &Settings,
+    skin_id: String,
+    skin_name: String,
+    preset: String,
+    custom_filename: Option<String>,
+    tokens: SkinTokens,
+) -> WallpaperState {
+    WallpaperState {
+        enabled: false,
+        mode: s.wallpaper_mode.clone(),
+        fit: s.wallpaper_fit.clone(),
+        dim: clamp_wallpaper_dim(s.wallpaper_dim),
+        muted: s.wallpaper_muted,
+        monitor: s.wallpaper_monitor.clone(),
+        pause_fullscreen: s.wallpaper_pause_fullscreen,
+        pause_maximized: s.wallpaper_pause_maximized,
+        pause_battery: s.wallpaper_pause_battery,
+        power_state: WallpaperPowerState::default(),
+        source_kind: "css".into(),
+        skin_id,
+        skin_name,
+        preset,
+        custom_path: s.wallpaper_custom_path.clone(),
+        custom_filename,
+        media_path: None,
+        image_data_url: None,
+        playback_error: None,
+        tokens,
+    }
+}
+
 pub fn build_state(app: &AppHandle, s: &Settings) -> WallpaperState {
     let manager = app.state::<WallpaperManager>();
-    let (power_state, playback_error) = {
-        let g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-        (g.last_power_state.clone(), g.last_error.clone())
-    };
-
     let skin_store = app.state::<SkinStore>();
     let resolved_skin = skin_store.resolve_surface("wallpaper", &s.skin_slots);
     let default_tokens = builtin::find_builtin("default")
@@ -274,13 +301,37 @@ pub fn build_state(app: &AppHandle, s: &Settings) -> WallpaperState {
             .map(str::to_owned)
     });
 
-    let mut source_kind = "css".to_string();
-    let mut media_path: Option<String> = None;
-    let mut image_data_url: Option<String> = None;
     let preset = resolved_skin
         .wallpaper_preset
         .clone()
         .unwrap_or_else(|| resolved_skin.skin_id.clone());
+
+    // When disabled, return a tiny payload immediately — NEVER read or base64-encode
+    // a up-to-32 MiB custom image while Live Wallpaper is off.
+    if !s.wallpaper_enabled {
+        update_asset_scope(app, &manager, None);
+        return build_disabled_state(
+            s,
+            resolved_skin.skin_id,
+            resolved_skin.name,
+            preset,
+            custom_filename,
+            if s.wallpaper_mode == "skin" {
+                resolved_skin.tokens
+            } else {
+                default_tokens
+            },
+        );
+    }
+
+    let (power_state, playback_error) = {
+        let g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (g.last_power_state.clone(), g.last_error.clone())
+    };
+
+    let mut source_kind = "css".to_string();
+    let mut media_path: Option<String> = None;
+    let mut image_data_url: Option<String> = None;
 
     if s.wallpaper_mode == "custom" {
         if let Some(ref custom) = s.wallpaper_custom_path {
@@ -310,11 +361,7 @@ pub fn build_state(app: &AppHandle, s: &Settings) -> WallpaperState {
     }
 
     // Grant narrow asset-protocol scope ONLY when enabled and playing a video file.
-    if s.wallpaper_enabled {
-        update_asset_scope(app, &manager, media_path.as_deref().map(PathBuf::from));
-    } else {
-        update_asset_scope(app, &manager, None);
-    }
+    update_asset_scope(app, &manager, media_path.as_deref().map(PathBuf::from));
 
     WallpaperState {
         enabled: s.wallpaper_enabled,
@@ -559,11 +606,13 @@ pub fn configure(app: &AppHandle, s: &Settings) {
                                 )
                             {
                                 eprintln!("[wallpaper] WorkerW attach failed: {e}");
+                                let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+                                g.last_attached_rect = None;
+                                g.last_error = Some(e);
                             } else {
-                                mgr.inner
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .last_attached_rect = Some(cur_rect);
+                                let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+                                g.last_attached_rect = Some(cur_rect);
+                                g.last_error = None;
                             }
                         }
                         #[cfg(not(windows))]
@@ -589,22 +638,25 @@ pub fn configure(app: &AppHandle, s: &Settings) {
                 let g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
                 (g.active_hwnd, g.last_attached_rect != Some(rect))
             };
-            if hwnd != 0
-                && needs_attach
-                && crate::platform::windows::wallpaper_host::attach_to_desktop(
+            if hwnd != 0 && needs_attach {
+                match crate::platform::windows::wallpaper_host::attach_to_desktop(
                     hwnd,
                     rect[0],
                     rect[1],
                     rect[2].max(1) as u32,
                     rect[3].max(1) as u32,
-                )
-                .is_ok()
-            {
-                manager
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .last_attached_rect = Some(rect);
+                ) {
+                    Ok(()) => {
+                        let mut g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        g.last_attached_rect = Some(rect);
+                        g.last_error = None;
+                    }
+                    Err(e) => {
+                        let mut g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        g.last_attached_rect = None;
+                        g.last_error = Some(e);
+                    }
+                }
             }
         }
         let state = build_state(app, s);
@@ -938,5 +990,32 @@ mod tests {
             .patch(json!({ "wallpaper_custom_path": null }))
             .unwrap_err();
         assert!(err_clear.contains("Use the local media picker"));
+    }
+
+    #[test]
+    fn wallpaper_disabled_returns_tiny_zero_read_payload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let img_path = tmp.path().join("huge.png");
+        fs::write(&img_path, vec![0x89u8; 4096]).unwrap();
+        let s = Settings {
+            wallpaper_enabled: false,
+            wallpaper_mode: "custom".into(),
+            wallpaper_custom_path: Some(img_path.to_string_lossy().into_owned()),
+            ..Settings::default()
+        };
+        let tokens = builtin::find_builtin("default").unwrap().tokens;
+        let disabled = build_disabled_state(
+            &s,
+            "default".into(),
+            "Obsidian Studio".into(),
+            "default".into(),
+            Some("huge.png".into()),
+            tokens,
+        );
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.source_kind, "css");
+        assert!(disabled.media_path.is_none());
+        assert!(disabled.image_data_url.is_none());
+        assert_eq!(disabled.custom_filename.as_deref(), Some("huge.png"));
     }
 }

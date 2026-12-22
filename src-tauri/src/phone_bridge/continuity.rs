@@ -536,20 +536,32 @@ pub struct ActiveCallInfo {
 pub enum CallMediaCommand {
     None,
     Pause,
-    Resume,
+    Resume(usize),
 }
 
 /// Deterministic state machine for Incoming Call Auto-Pause:
 /// - Pauses SMTC media on `"ringing"`/`"active"` ONLY if `autopause_enabled && !paused_by_call && media_is_playing`.
-/// - Resumes SMTC media on `"ended"` (or clean disconnect) ONLY if `paused_by_call && !media_is_playing`.
-/// - Never starts music if media was already paused before the call.
+/// - Stores the concrete paused `session_id` receipt via `record_paused_session(Some(id))`.
+/// - Resumes ONLY that exact still-paused `session_id` on `"ended"` (or clean disconnect) if `!media_is_playing`.
+/// - Never starts music if media was already paused before the call or no pause receipt was recorded.
 #[derive(Debug, Default, Clone)]
 pub struct CallAutopauseTracker {
     pub paused_by_call: bool,
+    pub paused_session_id: Option<usize>,
     pub active_call: Option<ActiveCallInfo>,
 }
 
 impl CallAutopauseTracker {
+    /// Records the concrete SMTC `session_id` paused for the active call (or clears it if
+    /// pausing failed so call-end never resumes an unrelated player).
+    pub fn record_paused_session(&mut self, session_id: Option<usize>) {
+        self.paused_session_id = session_id;
+        self.paused_by_call = session_id.is_some();
+        if let Some(ref mut act) = self.active_call {
+            act.media_paused = self.paused_by_call;
+        }
+    }
+
     pub fn on_call_state(
         &mut self,
         raw_state: &str,
@@ -600,12 +612,12 @@ impl CallAutopauseTracker {
             }
             "ended" => {
                 let prev = self.active_call.take();
+                let receipt = self.paused_session_id.take();
                 let cmd = if self.paused_by_call {
                     self.paused_by_call = false;
-                    if !media_is_playing {
-                        CallMediaCommand::Resume
-                    } else {
-                        CallMediaCommand::None
+                    match receipt {
+                        Some(sid) if !media_is_playing => CallMediaCommand::Resume(sid),
+                        _ => CallMediaCommand::None,
                     }
                 } else {
                     CallMediaCommand::None
@@ -770,12 +782,14 @@ mod tests {
     fn incoming_call_autopause_state_machine() {
         let mut tracker = CallAutopauseTracker::default();
 
-        // 1. Media playing + autopause enabled -> pauses on ringing
+        // 1. Media playing + autopause enabled -> pauses on ringing & records session receipt
         let (cmd, info) = tracker
             .on_call_state("ringing", Some("Alex".into()), Some("+1 555-0199".into()), 100, true, true)
             .unwrap();
         assert_eq!(cmd, CallMediaCommand::Pause);
+        tracker.record_paused_session(Some(42));
         assert!(tracker.paused_by_call);
+        assert_eq!(tracker.paused_session_id, Some(42));
         assert!(info.media_paused);
 
         // 2. Call becomes active -> does NOT pause again
@@ -786,12 +800,13 @@ mod tests {
         assert!(tracker.paused_by_call);
         assert_eq!(info.caller_name.as_deref(), Some("Alex"));
 
-        // 3. Call ends while media still paused -> resumes & resets flag
+        // 3. Call ends while media still paused -> resumes ONLY session 42 & resets receipt
         let (cmd, info) = tracker
             .on_call_state("ended", None, None, 160, true, false)
             .unwrap();
-        assert_eq!(cmd, CallMediaCommand::Resume);
+        assert_eq!(cmd, CallMediaCommand::Resume(42));
         assert!(!tracker.paused_by_call);
+        assert_eq!(tracker.paused_session_id, None);
         assert!(!info.media_paused);
 
         // 4. Media already paused before call -> never pauses, never starts music on ended!
@@ -807,15 +822,27 @@ mod tests {
             .unwrap();
         assert_eq!(cmd, CallMediaCommand::None);
 
-        // 5. Disconnect during call paused_by_call -> resumes cleanly
+        // 5. Disconnect during call with recorded receipt -> resumes exact session cleanly
         let (cmd, _) = tracker
             .on_call_state("ringing", Some("Taylor".into()), None, 300, true, true)
             .unwrap();
         assert_eq!(cmd, CallMediaCommand::Pause);
+        tracker.record_paused_session(Some(77));
         let (cmd, info) = tracker.on_disconnect(320, false).unwrap();
-        assert_eq!(cmd, CallMediaCommand::Resume);
+        assert_eq!(cmd, CallMediaCommand::Resume(77));
         assert_eq!(info.state, "ended");
         assert!(!tracker.paused_by_call);
+
+        // 6. Pause failed (no receipt recorded) -> call end must NOT resume any player
+        let (cmd, _) = tracker
+            .on_call_state("ringing", Some("Jordan".into()), None, 400, true, true)
+            .unwrap();
+        assert_eq!(cmd, CallMediaCommand::Pause);
+        tracker.record_paused_session(None);
+        let (cmd, _) = tracker
+            .on_call_state("ended", None, None, 410, true, false)
+            .unwrap();
+        assert_eq!(cmd, CallMediaCommand::None);
     }
 
     #[test]

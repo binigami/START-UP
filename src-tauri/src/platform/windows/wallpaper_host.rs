@@ -13,11 +13,12 @@ use windows_sys::{
     System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
     UI::WindowsAndMessaging::{
         EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetDesktopWindow,
-        GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible, IsZoomed, SendMessageTimeoutW, SetParent, SetWindowLongPtrW, SetWindowPos,
-        ShowWindow, GWL_EXSTYLE, HWND_BOTTOM, SMTO_NORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        GetForegroundWindow, GetParent, GetWindowLongPtrW, GetWindowRect,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SendMessageTimeoutW,
+        SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
+        HWND_BOTTOM, SMTO_NORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+        SW_SHOWNOACTIVATE, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TRANSPARENT, WS_POPUP,
     },
     },
 };
@@ -134,19 +135,30 @@ pub fn attach_to_desktop(
     let h = hwnd as HWND;
 
     unsafe {
+        let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+        let child_style = (style & !WS_POPUP) | WS_CHILD;
+        SetWindowLongPtrW(h, GWL_STYLE, child_style as isize);
+
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         let next_ex =
             (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) & !WS_EX_APPWINDOW;
         SetWindowLongPtrW(h, GWL_EXSTYLE, next_ex as isize);
 
-        SetParent(h, target.parent);
+        let _ = SetParent(h, target.parent);
+        if GetParent(h) != target.parent {
+            ShowWindow(h, SW_HIDE);
+            let _ = SetParent(h, ptr::null_mut());
+            let popup_style = (child_style & !WS_CHILD) | WS_POPUP;
+            SetWindowLongPtrW(h, GWL_STYLE, popup_style as isize);
+            return Err("Could not attach live wallpaper window to desktop layer.".into());
+        }
 
         // Convert physical screen coordinates into the parent WorkerW/Progman client space
         // so multi-monitor negative offsets position accurately.
         let mut pt = POINT { x, y };
         let _ = ScreenToClient(target.parent, &mut pt);
 
-        SetWindowPos(
+        let pos_ok = SetWindowPos(
             h,
             target.insert_after,
             pt.x,
@@ -154,21 +166,31 @@ pub fn attach_to_desktop(
             width as i32,
             height as i32,
             SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
+        ) != 0;
+        if !pos_ok {
+            ShowWindow(h, SW_HIDE);
+            let _ = SetParent(h, ptr::null_mut());
+            let popup_style = (child_style & !WS_CHILD) | WS_POPUP;
+            SetWindowLongPtrW(h, GWL_STYLE, popup_style as isize);
+            return Err("Could not position live wallpaper window on desktop layer.".into());
+        }
         ShowWindow(h, SW_SHOWNOACTIVATE);
     }
 
     Ok(())
 }
 
-/// Safely detaches the wallpaper HWND from WorkerW/Progman, hides it, and
-/// forces a clean desktop repaint so no frozen frame or black rectangle lingers.
+/// Safely detaches the wallpaper HWND from WorkerW/Progman, hides it, restores `WS_POPUP`,
+/// and forces a clean desktop repaint so no frozen frame or black rectangle lingers.
 pub fn detach_and_repaint(hwnd: usize) {
     unsafe {
         if hwnd != 0 {
             let h = hwnd as HWND;
             ShowWindow(h, SW_HIDE);
-            SetParent(h, ptr::null_mut());
+            let _ = SetParent(h, ptr::null_mut());
+            let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+            let popup_style = (style & !WS_CHILD) | WS_POPUP;
+            SetWindowLongPtrW(h, GWL_STYLE, popup_style as isize);
         }
         repaint_desktop();
     }

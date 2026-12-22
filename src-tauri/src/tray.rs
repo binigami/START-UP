@@ -15,11 +15,12 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
     let hide = item("notch-hide", "Hide Notch / Island")?;
     let dock_show = item("dock-show", "Show Floating Dock")?;
     let dock_hide = item("dock-hide", "Hide Floating Dock")?;
+    let restore_tb = item("taskbar-restore-native", "Restore Native Taskbar")?;
     let settings = item("notch-settings", "Settings...")?;
     let quit = item("notch-quit", "Quit")?;
     let menu = Menu::with_items(
         app,
-        &[&show, &hide, &dock_show, &dock_hide, &settings, &quit],
+        &[&show, &hide, &dock_show, &dock_hide, &restore_tb, &settings, &quit],
     )
     .map_err(|e| format!("create tray menu: {e}"))?;
     // tauri-build embeds icons/icon.ico as the Windows application icon.
@@ -52,7 +53,9 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
                     )
                     .map(|_| ())
                 }
+                "taskbar-restore-native" => crate::taskbar::restore_native_taskbar_action(app),
                 "notch-quit" => {
+                    crate::taskbar::stop(app);
                     app.exit(0);
                     return;
                 }

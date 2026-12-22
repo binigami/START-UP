@@ -289,17 +289,27 @@ export function useSettings() {
     return () => window.removeEventListener("keydown", h);
   }, [flush, ready]);
   const sync = useCallback(
-    (snapshot: Partial<Settings>) => {
+    (snapshot: Partial<Settings>, ownedKeys?: (keyof Settings)[]) => {
       const z = state.current;
       if (!z.live) return;
       z.evt++;
       z.acked = { ...z.acked, ...snapshot };
-      for (const k of Object.keys(snapshot) as (keyof Settings)[]) {
+      const keysToClear =
+        ownedKeys && ownedKeys.length > 0
+          ? ownedKeys
+          : (Object.keys(snapshot) as (keyof Settings)[]);
+      for (const k of keysToClear) {
         delete z.queue[k];
       }
-      delete z.queue.wallpaper_custom_path;
-      delete z.queue.live_video_path;
-      delete z.queue.live_video_cache_key;
+      if (!ownedKeys || ownedKeys.includes("wallpaper_custom_path")) {
+        delete z.queue.wallpaper_custom_path;
+      }
+      if (!ownedKeys || ownedKeys.includes("live_video_path")) {
+        delete z.queue.live_video_path;
+      }
+      if (!ownedKeys || ownedKeys.includes("live_video_cache_key")) {
+        delete z.queue.live_video_cache_key;
+      }
       render();
     },
     [render],

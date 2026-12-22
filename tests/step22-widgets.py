@@ -145,6 +145,10 @@ const handleWgMock = async (cmd, args = {}, fallback) => {
   }
   if (cmd === 'widgets_copy_snippet') {
     window.wgOps.push({ cmd, value: args.value });
+    if (window.__failNextCopy) {
+      window.__failNextCopy = false;
+      return Promise.reject(new Error('Clipboard locked'));
+    }
     return null;
   }
   if (cmd === 'widgets_set_edit_mode') {
@@ -157,7 +161,18 @@ const handleWgMock = async (cmd, args = {}, fallback) => {
     return { phase: args.action === 'toggle' ? 'running' : 'idle', preset: '25m', total_secs: 1500, remaining_secs: 1500, is_break: false };
   }
   if (cmd === 'media_action') {
+    const allowed = new Set(['refresh', 'select', 'play', 'next', 'prev', 'seek', 'loop', 'shuffle', 'up', 'down', 'mute', 'volume', 'switch', 'sound']);
+    const act = args && args.command && args.command.action;
+    if (!act || !allowed.has(act) || ('kind' in (args.command || {}))) {
+      throw new Error('Invalid Rust MediaAction schema: ' + JSON.stringify(args));
+    }
     window.wgOps.push({ cmd, ...args });
+    if (act === 'refresh') {
+      qa.emit('media:state', {
+        selected: 7,
+        sessions: [{ id: 7, source: 'Spotify', title: 'Midnight Drive', artist: 'Studio Synth', playing: true, art: null }]
+      });
+    }
     return null;
   }
   return fallback(cmd, args);
@@ -188,6 +203,16 @@ def test_widgets_surface_rendering_skins_scratchpad_drag_and_occlusion(page):
     expect(page.locator("[data-testid='widget-sys-cpu']")).to_have_text("24%")
     expect(page.locator("[data-testid='widget-sys-ram']")).to_contain_text("58%")
     expect(page.locator("[data-testid='widget-sys-battery']")).to_contain_text("86%")
+
+    # Now Playing syncs from real media:state { sessions, selected } and sends exact Rust Action keys
+    expect(page.locator("[data-testid='widget-media-title']")).to_have_text("Midnight Drive")
+    expect(page.locator("[data-testid='widget-media-artist']")).to_have_text("Studio Synth")
+    expect(page.locator("[data-testid='widget-media-toggle']")).to_have_text("Pause")
+    page.locator("[data-testid='widget-media-prev']").click()
+    page.locator("[data-testid='widget-media-toggle']").click()
+    page.locator("[data-testid='widget-media-next']").click()
+    media_actions = page.evaluate("window.wgOps.filter(o => o.cmd === 'media_action').map(o => o.command.action)")
+    assert "prev" in media_actions and "play" in media_actions and "next" in media_actions, f"missing exact media actions: {media_actions}"
 
     # Skin hot-swap across apex-gt, solar-ki, and chrono-core
     for skin_id, accent, clock_style in (
@@ -221,12 +246,18 @@ def test_widgets_surface_rendering_skins_scratchpad_drag_and_occlusion(page):
     saved_ops = page.evaluate("window.wgOps.filter(o => o.cmd === 'widgets_scratchpad_save')")
     assert saved_ops and saved_ops[-1]["text"] == "Buy coffee & review PR", f"scratchpad save missing: {saved_ops}"
 
-    # 1-click snippet copy invokes widgets_copy_snippet and flashes "Copied ✓"
+    # 1-click snippet copy invokes widgets_copy_snippet and flashes "Copied ✓" only on Ok
     snip_btn = page.locator("[data-testid='widget-snippet-copy-s-email']")
     snip_btn.click()
     expect(snip_btn).to_have_text("Copied ✓")
     copy_ops = page.evaluate("window.wgOps.filter(o => o.cmd === 'widgets_copy_snippet')")
     assert copy_ops and copy_ops[-1]["value"] == "studio@example.test", f"snippet copy missing: {copy_ops}"
+
+    # Failed copy must NOT falsely show "Copied ✓"
+    page.evaluate("window.__failNextCopy = true")
+    snip_btn2 = page.locator("[data-testid='widget-snippet-copy-s-id']")
+    snip_btn2.click()
+    expect(snip_btn2).to_have_text("Copy failed")
 
     # Drag-and-snap widget to 12px grid
     handle = page.locator("[data-testid='widget-handle-clock']")
@@ -254,11 +285,11 @@ def test_skins_studio_unlocks_widgets_slot_independently(page):
     s9.ready(page, url, "settings.html")
     s9.tab(page, "Skins")
 
-    # Widgets slot is unlocked; only Taskbar remains Coming Soon
+    # Widgets & Taskbar slots are unlocked; zero Coming Soon placeholders remain
     widgets_sel = page.locator("[data-surface-slot='widgets']")
     expect(widgets_sel).to_be_visible()
-    expect(page.get_by_text("Widgets Coming Soon")).to_have_count(0)
-    expect(page.get_by_text("Taskbar Coming Soon")).to_be_visible()
+    expect(page.locator("[data-surface-slot='taskbar']")).to_be_visible()
+    expect(page.get_by_text("Coming Soon")).to_have_count(0)
 
     # Mix & Match: Widgets = chrono-core independently of Notch/Dock/Settings/Wallpaper
     page.locator("[data-apply-surface='chrono-core:widgets']").click()
@@ -320,9 +351,10 @@ def main():
                 ctx.add_init_script(desktop.SHELL + MOCK_WIDGETS)
                 page = ctx.new_page()
                 errors = []
-                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+                page.on("console", lambda m: errors.append(f"console.error: {m.text}") if m.type == "error" else None)
                 fn(page)
-                assert not errors, f"{name} page errors: {errors}"
+                assert not errors, f"{name} console/page errors: {errors}"
                 ctx.close()
                 print(f"PASS {name}")
         finally:

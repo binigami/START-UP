@@ -14,7 +14,7 @@
 ## The one-line mental model
 
 ```
-What the user sees        → public/          (raw static shell, 4 HTML pages: index.html, dock.html, wallpaper.html, widgets.html)
+What the user sees        → public/          (raw static shell, 6 HTML pages: index.html, dock.html, wallpaper.html, widgets.html, start-drawer.html, taskbar-island.html)
                            settings.html      (React Settings panel entry, at repo root)
                            src/features/     (React Settings app)
                            src/services/      (TS wrappers over the Rust IPC bridge)
@@ -41,6 +41,8 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ dock.html                 floating dock ("orb + radial wheel") window
 │  ├─ wallpaper.html            lazy desktop live wallpaper window (0 MB RAM when disabled)
 │  ├─ widgets.html              lazy single-canvas desktop widgets window (0 MB RAM when disabled)
+│  ├─ start-drawer.html         lazy DWM-blurred Frosted Start Menu window (0 MB RAM when disabled)
+│  ├─ taskbar-island.html       lazy Floating Living-Glass Island Taskbar window (0 MB RAM when disabled)
 │  ├─ vendor/lottie.min.js      [PROTECTED] Lottie runtime — never edit bytes
 │  ├─ cat_sleeping.json         [PROTECTED] sleeping-cat Lottie data — never edit bytes
 │  ├─ shells/                   notch.js, dock.js, shell-runtime.js + island.css, dock.css
@@ -52,13 +54,13 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ surface/                  shell-glass.css, surface-themes.css, shell-motion.css,
 │  │                            living-glass.js/.css, desktop-effects.js/.css,
 │  │                            dock-skins.js/.css, skin-runtime.js/.css, live-video.js/.css,
-│  │                            wallpaper.js/.css, widgets.js/.css, pets.js/.css
+│  │                            wallpaper.js/.css, widgets.js/.css, start-drawer.js/.css, taskbar-island.js/.css, pets.js/.css
 │  └─ icons/                    shell-icons.svg   (shared SVG symbol sheet)
 ├─ src/
 │  ├─ features/settings/   the live React Settings app (components, hooks, css, types)
 │  └─ services/            thin TS wrappers over the Rust IPC bridge
 │     ├─ media.ts   loads /media/media-panel.css + /media/media-wheel.js
-│     ├─ shelf.ts  clipboard.ts  focus.ts  phone.ts  skins.ts  wallpaper.ts  widgets.ts  conversion.ts  tauri.ts  studio101.ts
+│     ├─ shelf.ts  clipboard.ts  focus.ts  phone.ts  skins.ts  wallpaper.ts  widgets.ts  taskbar.ts  conversion.ts  tauri.ts  studio101.ts
 ├─ src-tauri/
 │  ├─ Cargo.toml
 │  ├─ tauri.conf.json         window/CSP/security/build config (frontendDist = ../dist)
@@ -153,6 +155,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 │     ├─ phone_fields.rs      phone bridge defaults/deserializers
 │     ├─ shelf_fields.rs     shelf (watch downloads, auto-close) settings
 │     ├─ skin_fields.rs      per-surface mix-and-match skin_slots defaults/deserializer
+│     ├─ taskbar_fields.rs   Windows 11 taskbar glass & Start Drawer settings defaults, clamping & app target validation
 │     ├─ wallpaper_fields.rs live wallpaper defaults, bounds, and local media path validator
 │     └─ widget_fields.rs    desktop widgets defaults, placement clamping, 16 KiB scratchpad & pinned snippets
 ├─ preferences.rs Tauri commands for settings + monitor helpers
@@ -174,6 +177,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ├─ skins/         declarative `.startskin` skin engine (manifest.rs, archive.rs, builtin.rs, mod.rs)
 ├─ wallpaper.rs   lazy Live Wallpaper engine, narrow asset scoping, auto-pause policy & commands
 ├─ widgets.rs     lazy single-WebView Desktop Widgets engine, hit-testing, scratchpad & commands
+├─ taskbar.rs     Floating Living-Glass Island Taskbar controller, native taskbar failsafe, running app/icon engine & lazy DWM-blurred Start Menu
 ├─ shelf.rs       File Shelf store + merge-to-PDF + drag in/out
 ├─ clipboard.rs   Clipboard Vault (session-scoped — no disk persistence)
 ├─ studio.rs      power/perf "studio" runtime + Settings-window launch
@@ -187,7 +191,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
    │              (adb.rs, audio_output.rs, autostart.rs, bluetooth.rs, crypto.rs,
    │               dialog.rs, engine_child.rs, engine_install.rs, health.rs,
    │               launcher.rs, media_sessions.rs, net.rs, pc_notifications.rs,
-   │               phone_hotkeys.rs, storage.rs, transfer.rs, wallpaper_host.rs, watchers.rs, widgets_host.rs, window.rs)
+   │               phone_hotkeys.rs, storage.rs, taskbar_host.rs, transfer.rs, wallpaper_host.rs, watchers.rs, widgets_host.rs, window.rs)
    └─ power_tier.rs  engine_install.rs  dialog.rs  storage.rs  engine_child.rs
                           launcher.rs
 ```
@@ -202,7 +206,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ## `tests/`
 
 - **Geometry (Node, `node` directly):** `step9-wheel-math.mjs`, `step13-media-ring.mjs`.
-- **Browser (Chromium + Playwright):** `step82/step9/step10/step10-shells/step101-*/step11-*/step12-*/step13-media-ui/step14-ui/step15-focus-motion/step16-phone-focus/step18-continuity/step20-skins/step21-wallpaper/step22-widgets/reliability_browser.py`.
+- **Browser (Chromium + Playwright):** `step82/step9/step10/step10-shells/step101-*/step11-*/step12-*/step13-media-ui/step14-ui/step15-focus-motion/step16-phone-focus/step18-continuity/step20-skins/step21-wallpaper/step22-widgets/step23-taskbar/reliability_browser.py`.
 - **`fixtures/`** — sample media the suites load.
 - Convention: `stepNN-*.py` (browser) / `stepNN-*.mjs` (geometry).
 

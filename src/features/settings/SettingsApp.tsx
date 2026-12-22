@@ -20,6 +20,7 @@ import { Details } from "./components/Details";
 import { SkinsStudio } from "./components/SkinsStudio";
 import { WallpaperStudio } from "./components/WallpaperStudio";
 import { WidgetsStudio } from "./components/WidgetsStudio";
+import { TaskbarStudio } from "./components/TaskbarStudio";
 import { GlassButton, GlassToggle, QuietContext, ToolButton, SegmentedPill } from "./components/Glass";
 import { Icon } from "./components/Icon";
 import { colors } from "./types";
@@ -33,9 +34,10 @@ const info:Record<StudioTab,[string,string,string]>={
   skins:["05","Skins","Mix and match declarative .startskin packs across your desktop surfaces."],
   wallpaper:["06","Live Wallpaper","Hardware-calm desktop backdrop attached behind your icons with automatic fullscreen & battery pause."],
   widgets:["07","Desktop Widgets","Single-canvas living-glass widgets pinned behind normal apps with selective click-through."],
-  features:["08","Features","Offline tools for the desktop."],
-  system:["09","Motion & System","Motion, power and the details of this installation."],
-  about:["10","About","Measurements from this desktop, without benchmarks or estimates."],
+  taskbar:["08","Taskbar & Start","Safe Windows 11 taskbar glass styling, alignment, and optional Living-Glass Start Drawer."],
+  features:["09","Features","Offline tools for the desktop."],
+  system:["10","Motion & System","Motion, power and the details of this installation."],
+  about:["11","About","Measurements from this desktop, without benchmarks or estimates."],
 };
 // During wait-mode navigation the outgoing pane can remain painted briefly. It
 // must stop accepting clicks before the newly selected section becomes active.
@@ -191,7 +193,7 @@ export default function SettingsApp() {
                 <p>{tab==="features"&&conversion?(conversion==="shelf"?"Stage files, collect downloads and merge images.":conversion==="clipboard"?"Choose what to remember when you copy.":conversion==="focus"?"Living Pomodoro countdown and gentle break timer for the Notch.":conversion==="phone"?"Zero-cloud Android companion bridge with Wi-Fi, Bluetooth and USB failover.":conversion==="media"?"Playback and sound output for both desktop shells.":conversion==="compression"?"Choose how to make a smaller, verified copy.":"Convert files locally by dropping them on your desktop shells."):sub}</p>
               </div>
               <span className="v-counter" aria-hidden="true">
-                {code} <i>/ 10</i>
+                {code} <i>/ 11</i>
               </span>
             </header>
             {p.recovery && <aside className="tray-note" role="status">{p.recovery}</aside>}
@@ -266,11 +268,13 @@ export default function SettingsApp() {
                     ) : tab==="wheel" ? (
                       <WheelControls s={s} change={p.update}/>
                     ) : tab==="skins" ? (
-                      <SkinsStudio s={s} change={p.update}/>
+                      <SkinsStudio s={s} change={p.update} sync={p.sync}/>
                     ) : tab==="wallpaper" ? (
                       <WallpaperStudio s={s} change={p.update} sync={p.sync} monitors={p.monitors}/>
                     ) : tab==="widgets" ? (
                       <WidgetsStudio s={s} change={p.update} sync={p.sync} monitors={p.monitors}/>
+                    ) : tab==="taskbar" ? (
+                      <TaskbarStudio s={s} change={p.update} sync={p.sync}/>
                     ) : tab==="features" ? (conversion==="shelf"?<ShelfFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="clipboard"?<ClipboardFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="focus"?<FocusFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="phone"?<PhoneFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="media"?<MediaFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="compression"?<CompressionFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion?<ConversionFeatures route={route} s={s} applied={p.applied} change={p.update} back={()=>showConversion(false)}/>:<FeaturesIndex shelf={()=>showConversion("shelf")} clipboard={()=>showConversion("clipboard")} focus={()=>showConversion("focus")} phone={()=>showConversion("phone")} media={()=>showConversion("media")} open={()=>showConversion("conversion")} compression={()=>showConversion("compression")}/>)
                     : tab==="about" ? <><Footprint s={s} visible={studioShown}/><Details tab="about" s={p.applied} path={p.path} action={p.action}/></>
                     : (

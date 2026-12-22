@@ -43,7 +43,7 @@ export function WidgetsStudio({
 }: {
   s: Settings;
   change: Patch;
-  sync?: (snapshot: Partial<Settings>) => void;
+  sync?: (snapshot: Partial<Settings>, ownedKeys?: (keyof Settings)[]) => void;
   monitors: Display[];
 }) {
   const [liveState, setLiveState] = useState<WidgetsState | null>(null);
@@ -99,7 +99,7 @@ export function WidgetsStudio({
     try {
       const updated = await widgetsApi.updateLayout<Partial<Settings>>(fresh);
       if (updated && typeof updated === "object" && sync) {
-        sync(updated);
+        sync(updated, ["widgets_items"]);
       } else {
         change({ widgets_items: fresh });
       }
@@ -129,7 +129,7 @@ export function WidgetsStudio({
     try {
       const updated = await skinsApi.applySlot("widgets", nextSkinId);
       if (sync) {
-        sync({ skin_slots: updated });
+        sync({ skin_slots: updated }, ["skin_slots"]);
       } else {
         change({ skin_slots: updated });
       }
@@ -138,41 +138,51 @@ export function WidgetsStudio({
     }
   }
 
-  async function persistSnippets(nextList: PinnedSnippet[]) {
+  async function persistSnippets(nextList: PinnedSnippet[]): Promise<boolean> {
     setError(null);
     if (browserPreview) {
       change({ pinned_snippets: nextList });
-      return;
+      return true;
     }
     try {
       const updated = await widgetsApi.saveScratchpad<Partial<Settings>>(undefined, nextList);
       if (updated && typeof updated === "object" && sync) {
-        sync(updated);
+        sync(updated, ["pinned_snippets"]);
       } else {
         change({ pinned_snippets: nextList });
       }
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      return false;
     }
   }
 
-  function onSubmitSnippet(e: React.FormEvent) {
+  const atSnippetLimit = !editingId && snippets.length >= 24;
+
+  async function onSubmitSnippet(e: React.FormEvent) {
     e.preventDefault();
     const label = snipLabel.trim();
     const value = snipValue.trim();
     if (!label || !value) return;
+    if (!editingId && snippets.length >= 24) {
+      setError("Maximum 24 pinned snippets reached. Delete one to add another.");
+      return;
+    }
 
     let nextList: PinnedSnippet[];
     if (editingId) {
       nextList = snippets.map((x) => (x.id === editingId ? { ...x, label, value } : x));
-      setEditingId(null);
     } else {
       const id = "snip-" + Date.now().toString(36);
       nextList = [...snippets, { id, label, value }].slice(0, 24);
     }
-    setSnipLabel("");
-    setSnipValue("");
-    void persistSnippets(nextList);
+    const ok = await persistSnippets(nextList);
+    if (ok) {
+      setEditingId(null);
+      setSnipLabel("");
+      setSnipValue("");
+    }
   }
 
   function onEditSnippet(snip: PinnedSnippet) {
@@ -390,7 +400,7 @@ export function WidgetsStudio({
           Save frequent emails, student IDs, or addresses for 1-click copying from the Quick Scratchpad widget.
         </p>
 
-        <form className="wg-snip-form" onSubmit={onSubmitSnippet} data-testid="widgets-snippet-form">
+        <form className="wg-snip-form" onSubmit={(e) => void onSubmitSnippet(e)} data-testid="widgets-snippet-form">
           <input
             type="text"
             placeholder="Label (e.g. Email, Student ID)"
@@ -407,8 +417,12 @@ export function WidgetsStudio({
             value={snipValue}
             onChange={(e) => setSnipValue(e.target.value)}
           />
-          <GlassButton type="submit" data-testid="widgets-snippet-submit">
-            {editingId ? "Update" : "Add Snippet"}
+          <GlassButton
+            type="submit"
+            disabled={atSnippetLimit}
+            data-testid="widgets-snippet-submit"
+          >
+            {editingId ? "Update" : atSnippetLimit ? "Limit (24/24)" : "Add Snippet"}
           </GlassButton>
         </form>
 

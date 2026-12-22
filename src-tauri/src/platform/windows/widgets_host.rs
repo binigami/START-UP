@@ -163,14 +163,17 @@ pub fn set_click_through(hwnd: usize, click_through: bool) {
     let h = hwnd as HWND;
     unsafe {
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-        let has = (ex & WS_EX_TRANSPARENT) != 0;
-        if has == click_through {
+        let has_transparent = (ex & WS_EX_TRANSPARENT) != 0;
+        let has_noactivate = (ex & WS_EX_NOACTIVATE) != 0;
+        if has_transparent == click_through && has_noactivate == click_through {
             return;
         }
         let next_ex = if click_through {
             (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) & !WS_EX_APPWINDOW
         } else {
-            (ex | WS_EX_TOOLWINDOW) & !(WS_EX_TRANSPARENT | WS_EX_APPWINDOW)
+            // Clear WS_EX_NOACTIVATE alongside WS_EX_TRANSPARENT so Quick Scratchpad
+            // and snippet inputs can receive keyboard focus cleanly on click.
+            (ex | WS_EX_TOOLWINDOW) & !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_APPWINDOW)
         };
         SetWindowLongPtrW(h, GWL_EXSTYLE, next_ex as isize);
         SetWindowPos(

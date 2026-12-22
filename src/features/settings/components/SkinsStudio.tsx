@@ -18,13 +18,18 @@ const ACTIVE_SURFACES: { id: ActiveSkinSurface; label: string }[] = [
   { id: "settings", label: "Settings" },
   { id: "wallpaper", label: "Wallpaper" },
   { id: "widgets", label: "Widgets" },
-];
-
-const FUTURE_SURFACES: { id: string; label: string }[] = [
   { id: "taskbar", label: "Taskbar" },
 ];
 
-export function SkinsStudio({ s, change }: { s: Settings; change: Patch }) {
+export function SkinsStudio({
+  s,
+  change,
+  sync,
+}: {
+  s: Settings;
+  change: Patch;
+  sync?: (snapshot: Partial<Settings>, ownedKeys?: (keyof Settings)[]) => void;
+}) {
   const [packs, setPacks] = useState<SkinSummary[]>(BUILTIN_SKINS);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,7 +87,11 @@ export function SkinsStudio({ s, change }: { s: Settings; change: Patch }) {
     }
     try {
       const updated = await skinsApi.applySlot(surface, skinId);
-      change({ skin_slots: updated });
+      if (sync) {
+        sync({ skin_slots: updated }, ["skin_slots"]);
+      } else {
+        change({ skin_slots: updated });
+      }
     } catch (e) {
       // Fallback to local patch in mocked test environments
       const msg = e instanceof Error ? e.message : String(e);
@@ -108,6 +117,7 @@ export function SkinsStudio({ s, change }: { s: Settings; change: Patch }) {
             settings: pack?.surfaces.includes("settings") ? skinId : slots.settings,
             wallpaper: pack?.surfaces.includes("wallpaper") ? skinId : slots.wallpaper,
             widgets: pack?.surfaces.includes("widgets") ? skinId : slots.widgets,
+            taskbar: pack?.surfaces.includes("taskbar") ? skinId : slots.taskbar,
           };
     if (browserPreview) {
       change({ skin_slots: nextSlots });
@@ -115,7 +125,11 @@ export function SkinsStudio({ s, change }: { s: Settings; change: Patch }) {
     }
     try {
       const updated = await skinsApi.applyPack(skinId);
-      change({ skin_slots: updated });
+      if (sync) {
+        sync({ skin_slots: updated }, ["skin_slots"]);
+      } else {
+        change({ skin_slots: updated });
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       if (msg.toLowerCase().includes("not found") || msg.toLowerCase().includes("unknown")) {
@@ -133,7 +147,11 @@ export function SkinsStudio({ s, change }: { s: Settings; change: Patch }) {
     setStatus(null);
     try {
       const updated = await skinsApi.remove(pack.id);
-      change({ skin_slots: updated });
+      if (sync) {
+        sync({ skin_slots: updated }, ["skin_slots"]);
+      } else {
+        change({ skin_slots: updated });
+      }
       await refreshPacks();
       setStatus(`Removed "${pack.name}".`);
     } catch (e) {
@@ -192,7 +210,7 @@ export function SkinsStudio({ s, change }: { s: Settings; change: Patch }) {
         <div className="skins-mix-head">
           <div className="cv-kicker">MIX &amp; MATCH SURFACE SLOTS</div>
           <span className="skins-mix-summary" data-testid="skins-mix-summary">
-            Notch: <b>{nameOf(slots.notch)}</b> · Dock: <b>{nameOf(slots.dock)}</b> · Settings: <b>{nameOf(slots.settings)}</b> · Wallpaper: <b>{nameOf(slots.wallpaper)}</b> · Widgets: <b>{nameOf(slots.widgets)}</b>
+            Notch: <b>{nameOf(slots.notch)}</b> · Dock: <b>{nameOf(slots.dock)}</b> · Settings: <b>{nameOf(slots.settings)}</b> · Wallpaper: <b>{nameOf(slots.wallpaper)}</b> · Widgets: <b>{nameOf(slots.widgets)}</b> · Taskbar: <b>{nameOf(slots.taskbar)}</b>
           </span>
         </div>
         <div className="skins-slot-row">
@@ -216,13 +234,6 @@ export function SkinsStudio({ s, change }: { s: Settings; change: Patch }) {
             </label>
           ))}
         </div>
-        <div className="skins-future-row" aria-label="Planned skin surfaces">
-          {FUTURE_SURFACES.map((f) => (
-            <span key={f.id} className="skins-future-pill">
-              {f.label} <i>Coming Soon</i>
-            </span>
-          ))}
-        </div>
       </section>
 
       <section className="cv-section skins-grid-section">
@@ -234,7 +245,8 @@ export function SkinsStudio({ s, change }: { s: Settings; change: Patch }) {
               slots.dock === pack.id &&
               slots.settings === pack.id &&
               slots.wallpaper === pack.id &&
-              slots.widgets === pack.id;
+              slots.widgets === pack.id &&
+              slots.taskbar === pack.id;
             return (
               <article
                 key={pack.id}
