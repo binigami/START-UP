@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="glass">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Settings - Start Up Notch</title>
+<style>
+  :root {
+    --bg: #0b0d14;
+    --panel: rgba(255, 255, 255, 0.06);
+    --panel-hover: rgba(255, 255, 255, 0.12);
+    --text: #e8eaf2;
+    --dim: rgba(255, 255, 255, 0.55);
+    --accent: #9aa7ff;
+    --spring: cubic-bezier(0.34, 1.32, 0.5, 1);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  html, body {
+    height: 100%;
+    background: radial-gradient(130% 110% at 50% 120%, rgba(150, 175, 255, 0.18), transparent 60%), var(--bg);
+    color: var(--text);
+    font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+    overflow: hidden;
+  }
+  body { display: flex; }
+
+  /* left rail with tabs */
+  .rail {
+    width: 200px; flex: none; padding: 22px 14px;
+    display: flex; flex-direction: column; gap: 4px;
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    height: 100%;
+  }
+  .rail h1 { font-size: 15px; font-weight: 700; margin: 0 10px 16px; letter-spacing: 0.4px; }
+  .rail h1 span { color: var(--accent); }
+  .tab {
+    display: flex; align-items: center; gap: 9px;
+    padding: 9px 12px; border-radius: 10px; cursor: pointer;
+    font-size: 13px; font-weight: 600; color: var(--dim);
+    transition: background 0.15s ease, color 0.15s ease;
+    border: none; background: transparent; font-family: inherit; text-align: left; width: 100%;
+  }
+  .tab:hover { background: var(--panel); color: var(--text); }
+  .tab.active { background: rgba(154, 167, 255, 0.16); color: var(--text); }
+  .tab svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .rail .close {
+    margin-top: auto; display: flex; align-items: center; gap: 9px;
+    padding: 9px 12px; border-radius: 10px; cursor: pointer;
+    font-size: 12.5px; font-weight: 600; color: var(--dim);
+    border: none; background: transparent; font-family: inherit; text-align: left; width: 100%;
+  }
+  .rail .close:hover { background: rgba(255, 80, 80, 0.12); color: #ffb2b2; }
+  .rail .close svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+
+  /* content */
+  .content { flex: 1; padding: 26px 30px; overflow-y: auto; }
+  .tab-panel { display: none; }
+  .tab-panel.show { display: block; animation: rise 0.4s var(--spring); }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
+  .content h2 { font-size: 19px; font-weight: 700; margin-bottom: 4px; }
+  .content .sub { font-size: 12px; color: var(--dim); margin-bottom: 18px; }
+  .card {
+    background: var(--panel); border-radius: 14px; padding: 4px 14px; margin-bottom: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.05);
+  }
+  .row {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 12px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .row:last-child { border-bottom: none; }
+  .row .lbl { font-size: 13px; font-weight: 600; }
+  .row .lbl small { display: block; font-size: 11px; color: var(--dim); font-weight: 400; margin-top: 2px; }
+
+  select {
+    background: rgba(255, 255, 255, 0.08); color: var(--text);
+    border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px;
+    padding: 5px 9px; font-family: inherit; font-size: 12px; font-weight: 600; outline: none;
+  }
+
+  .switch { position: relative; width: 38px; height: 22px; flex: none; cursor: pointer; }
+  .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+  .switch .slider {
+    position: absolute; inset: 0; background: rgba(255, 255, 255, 0.14);
+    border-radius: 12px; transition: background 0.25s var(--spring);
+  }
+  .switch .slider:before {
+    content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px;
+    background: #fff; border-radius: 50%; transition: transform 0.25s var(--spring);
+  }
+  .switch input:checked + .slider { background: var(--accent); }
+  .switch input:checked + .slider:before { transform: translateX(16px); }
+
+  .savebar {
+    position: fixed; bottom: 18px; right: 30px;
+    display: flex; align-items: center; gap: 10px;
+  }
+  .savebar .msg { font-size: 12px; color: var(--dim); }
+  .savebtn {
+    border: none; cursor: pointer; font-family: inherit;
+    background: var(--accent); color: #0a0b12;
+    font-size: 13px; font-weight: 700;
+    padding: 9px 20px; border-radius: 10px;
+    transition: filter 0.15s ease, transform 0.15s var(--spring);
+  }
+  .savebtn:hover { filter: brightness(1.08); }
+  .savebtn:active { transform: scale(0.96); }
+</style>
+</head>
+<body>
+
+<div class="rail">
+  <h1>Start Up <span>Notch</span></h1>
+  <button class="tab active" data-tab="appearance">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z"/></svg>
+    Appearance
+  </button>
+  <button class="tab" data-tab="system">
+    <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h5"/></svg>
+    System
+  </button>
+  <button class="tab" data-tab="clipboard">
+    <svg viewBox="0 0 24 24"><rect x="6" y="4.5" width="12" height="16" rx="2"/><path d="M9.5 4.5v-1h5v1M9 11h6M9 15h4"/></svg>
+    Tools
+  </button>
+  <button class="close" id="closeWin">
+    <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    Close
+  </button>
+</div>
+
+<div class="content">
+
+  <div class="tab-panel show" data-panel="appearance">
+    <h2>Appearance</h2>
+    <p class="sub">How the notch looks.</p>
+    <div class="card">
+      <div class="row">
+        <span class="lbl">Theme<small>Black or glass rim lighting</small></span>
+        <select id="set-theme">
+          <option value="black">Black</option>
+          <option value="glass">Glass</option>
+        </select>
+      </div>
+      <div class="row">
+        <span class="lbl">Compact notch<small>Smaller panel height</small></span>
+        <label class="switch"><input type="checkbox" id="set-compact"><span class="slider"></span></label>
+      </div>
+      <div class="row">
+        <span class="lbl">24-hour clock</span>
+        <label class="switch"><input type="checkbox" id="set-clock24"><span class="slider"></span></label>
+      </div>
+    </div>
+  </div>
+
+  <div class="tab-panel" data-panel="system">
+    <h2>System</h2>
+    <p class="sub">Real system controls behind the notch.</p>
+    <div class="card">
+      <div class="row">
+        <span class="lbl">Launch at startup<small>Start with Windows</small></span>
+        <label class="switch"><input type="checkbox" id="set-autostart"><span class="slider"></span></label>
+      </div>
+      <div class="row">
+        <span class="lbl">Clipboard history<small>Record copied text on this PC</small></span>
+        <label class="switch"><input type="checkbox" id="set-clipon"><span class="slider"></span></label>
+      </div>
+    </div>
+  </div>
+
+  <div class="tab-panel" data-panel="clipboard">
+    <h2>Tools</h2>
+    <p class="sub">What the notch remembers.</p>
+    <div class="card">
+      <div class="row">
+        <span class="lbl">Focus session<small>Default pomodoro minutes</small></span>
+        <select id="set-focusmin">
+          <option>15</option><option>25</option><option>30</option><option>50</option>
+        </select>
+      </div>
+      <div class="row">
+        <span class="lbl">Water goal<small>ml per day</small></span>
+        <select id="set-water">
+          <option>1000</option><option>1500</option><option>2000</option><option>2500</option><option>3000</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<div class="savebar">
+  <span class="msg" id="saveMsg"></span>
+  <button class="savebtn" id="saveBtn">Save</button>
+</div>
+
+<script>
+const invoke = window.__TAURI_INTERNALS__?.invoke || window.__TAURI__?.core?.invoke || null;
+const demo = !invoke;
+
+/* tab switching (no content wipe) */
+document.querySelectorAll('.tab').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+    document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('show'));
+    tab.classList.add('active');
+    document.querySelector(`[data-panel="${tab.dataset.tab}"]`).classList.add('show');
+  });
+});
+
+async function load() {
+  if (!invoke) {
+    document.getElementById('saveMsg').textContent = 'demo mode — values are not persisted';
+    return;
+  }
+  try {
+    const r = await invoke('settings_get');
+    const s = r.settings;
+    document.getElementById('set-theme').value = s.theme || 'black';
+    document.getElementById('set-compact').checked = !!s.compact;
+    document.getElementById('set-clock24').checked = !!s.clock_24;
+    document.getElementById('set-autostart').checked = !!s.launch_at_startup;
+    document.getElementById('set-clipon').checked = !!s.clipboard_on;
+    document.getElementById('set-focusmin').value = String(s.focus_min || 25);
+    document.getElementById('set-water').value = String(s.goal_ml || 2000);
+  } catch (e) {
+    console.error('settings load failed', e);
+    document.getElementById('saveMsg').textContent = 'could not load settings';
+  }
+}
+
+document.getElementById('saveBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('saveMsg');
+  if (demo) { msg.textContent = 'demo mode — nothing saved'; return; }
+  try {
+    const s = {
+      theme: document.getElementById('set-theme').value,
+      compact: document.getElementById('set-compact').checked,
+      clock_24: document.getElementById('set-clock24').checked,
+      launch_at_startup: document.getElementById('set-autostart').checked,
+      clipboard_on: document.getElementById('set-clipon').checked,
+      focus_min: Number(document.getElementById('set-focusmin').value),
+      goal_ml: Number(document.getElementById('set-water').value),
+    };
+    await invoke('settings_patch', { request: { settings: s, pomo: null, water: null } });
+    // keep the Windows startup registry entry in sync
+    invoke('settings_autostart', { enable: s.launch_at_startup }).catch(() => {});
+    msg.textContent = 'saved';
+    setTimeout(() => { msg.textContent = ''; }, 2000);
+  } catch (e) {
+    msg.textContent = 'save failed: ' + e;
+  }
+});
+
+document.getElementById('closeWin').addEventListener('click', () => {
+  if (invoke) invoke('settings_close').catch(() => {});
+  else window.close();
+});
+
+load();
+</script>
+</body>
+</html>

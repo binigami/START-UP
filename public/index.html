@@ -1,37 +1,173 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en" data-theme="glass">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Start Up Notch</title>
 <link rel="stylesheet" href="island.css">
 </head>
 <body>
 
-<!-- A single transparent, frameless, always-on-top window. The island is pinned to the
-     top-center of the window; the OS window is resized/recentered (Rust) to match it. -->
-<div class="island" id="island" data-s="idle">
-  <div class="clip">
+<div class="island" id="island" data-s="idle" data-p="sys">
+<div class="clip">
 
-    <!-- Ambient glow behind the content (fills the notch + ears). -->
-    <div class="glow"></div>
+  <!-- Desk image slot -->
+  <img class="desk" id="deskImg" alt="">
+  <div class="glassbody" id="glassBody"></div>
 
-    <!-- Collapsed: sleeping cat, centered in the pill. -->
-    <div class="ly l-idle">
-      <div class="cat" id="cat"></div>
+  <!-- Idle / collapsed layer - clock + sleeping cat -->
+  <div class="ly l-idle">
+    <div class="clock" id="clock">--<i>:</i>--</div>
+    <span id="cat"></span>
+    <div class="bdate" id="bdate"></div>
+    <div class="hint">hover</div>
+  </div>
+
+  <!-- ============ PAGE: SYSTEM CONTROLS (Control Center) ============ -->
+  <div class="ly l-sys off" id="sysLayer">
+    <div class="glow glow-pomo"></div>
+    <div class="thead a">
+      <span class="ttl">System <b>Controls</b></span>
+      <span class="sysbat" id="sysBat" hidden><svg viewBox="0 0 24 24" id="sysBatIc"></svg><b id="sysBatTxt"></b></span>
     </div>
-
-    <!-- Expanded: large clock, date, brand hint. -->
-    <div class="ly l-exp">
-      <div class="bigclock"><span class="hh">--</span><i>:</i><span class="mm">--</span><small class="mer">PM</small></div>
-      <div class="bdate">—</div>
-      <div class="hint">Start Up Notch</div>
+    <div class="cc-body">
+      <!-- 2x2 connectivity toggles -->
+      <div class="cc-tiles a">
+        <button class="cc-tile" id="ccPlane" data-k="plane"><span class="ic"></span><span class="nm">Airplane</span></button>
+        <button class="cc-tile" id="ccWifi" data-k="wifi"><span class="ic"></span><span class="nm">Wi-Fi</span></button>
+        <button class="cc-tile" id="ccBt" data-k="bt"><span class="ic"></span><span class="nm">Bluetooth</span></button>
+        <button class="cc-tile" id="ccMute" data-k="mute"><span class="ic"></span><span class="nm">Mute</span></button>
+      </div>
+      <!-- vertical brightness + volume sliders -->
+      <div class="cc-sliders a">
+        <div class="vsl" id="vslBri" title="Brightness">
+          <div class="vsl-track"><i id="vslBriFill"></i></div>
+          <span class="vsl-ic" id="vslBriIc"></span>
+          <em id="vslBriVal">--</em>
+        </div>
+        <div class="vsl" id="vslVol" title="Volume">
+          <div class="vsl-track"><i id="vslVolFill"></i></div>
+          <span class="vsl-ic" id="vslVolIc"></span>
+          <em id="vslVolVal">0</em>
+        </div>
+      </div>
+      <!-- circular system shortcuts -->
+      <div class="cc-quick a">
+        <button class="cc-q" id="ccLock" title="Lock screen"><span class="ic" id="ccLockIc"></span><span class="nm">Lock</span></button>
+        <button class="cc-q" id="ccSnap" title="Screen capture"><span class="ic" id="ccSnapIc"></span><span class="nm">Shot</span></button>
+        <button class="cc-q" id="ccSleep" title="Sleep"><span class="ic" id="ccSleepIc"></span><span class="nm">Sleep</span></button>
+      </div>
     </div>
+  </div>
 
+  <!-- ============ PAGE: POWER ============ -->
+  <div class="ly l-power off" id="powerLayer">
+    <div class="thead a"><span class="ttl">Power</span></div>
+    <div class="pwrgrid a" id="pwrGrid">
+      <button class="ltile" data-k="sleep"><span class="ic"></span><span class="nm">Sleep</span></button>
+      <button class="ltile" data-k="screenoff"><span class="ic"></span><span class="nm">Screen off</span></button>
+      <button class="ltile" data-k="lock"><span class="ic"></span><span class="nm">Lock</span></button>
+      <button class="ltile" data-k="signout"><span class="ic"></span><span class="nm">Sign out</span></button>
+      <button class="ltile danger" data-k="restart"><span class="ic"></span><span class="nm">Restart</span></button>
+      <button class="ltile danger" data-k="shutdown"><span class="ic"></span><span class="nm">Shut down</span></button>
+    </div>
+  </div>
+
+  <!-- ============ PAGE: PHONE LINK (demo) ============ -->
+  <div class="ly l-phone off" id="phoneLayer">
+    <div class="thead a"><span class="ttl">Phone Link</span><span class="ph-demo">Demo</span></div>
+    <div class="ph-main a">
+      <span class="ph-orb"><span id="phOrbIc"></span></span>
+      <div class="ph-mid"><b id="phName">No phone</b><span id="phStatus">not connected — demo mode</span></div>
+      <button class="pill ph-conn" id="phConnect">Connect</button>
+    </div>
+    <div class="ph-actions a">
+      <button class="ph-act" data-a="sms"><span class="ic" id="phActSms"></span><span>SMS</span></button>
+      <button class="ph-act" data-a="files"><span class="ic" id="phActFiles"></span><span>Files</span></button>
+      <button class="ph-act" data-a="mirror"><span class="ic" id="phActMirror"></span><span>Mirror</span></button>
+    </div>
+  </div>
+
+  <!-- ============ PAGE: FILES (shelf) ============ -->
+  <div class="ly l-shelf off" id="shelfLayer">
+    <div class="thead a"><span class="ttl">Files</span><span class="cnt" id="shelfCount"></span><button class="pill hbtn" id="shelfClear" title="Clear unpinned">Clear</button></div>
+    <div class="tlist a" id="shelfList"></div>
+    <div class="tempty a" id="shelfEmpty">Nothing held yet — files you pin show up here</div>
+  </div>
+
+  <!-- ============ PAGE: CLIPBOARD ============ -->
+  <div class="ly l-clip off" id="clipLayer">
+    <div class="thead a"><span class="ttl">Clipboard</span><span class="cnt" id="clipCount"></span><button class="pill hbtn" id="clipClear" title="Clear history">Clear</button></div>
+    <div class="tlist a" id="clipList"></div>
+    <div class="tempty a" id="clipEmpty">Text you copy shows up here</div>
+  </div>
+
+  <!-- ============ PAGE: TO-DO ============ -->
+  <div class="ly l-todo off" id="todoLayer">
+    <div class="thead a"><span class="ttl">To-Do</span><span class="cnt" id="todoCount"></span></div>
+    <div class="td-add a"><input id="todoIn" maxlength="80" placeholder="Add a task…" autocomplete="off"><button class="pill td-addbtn" id="todoAdd">+</button></div>
+    <div class="tlist a" id="todoList"></div>
+    <div class="tempty a" id="todoEmpty">Nothing to do</div>
+  </div>
+
+  <!-- ============ PAGE: FOCUS TIMER ============ -->
+  <div class="ly l-pomo off" id="pomoLayer">
+    <div class="thead a"><span class="ttl">Focus</span><span class="cnt" id="pomoState"></span></div>
+    <div class="pomo-body">
+      <div class="pstep stepper a" id="pomoStep">
+        <button id="pomoMinus"><svg viewBox="0 0 24 24"><path d="M19 13H5v-2h14v2z"/></svg></button>
+        <span class="val" id="pomoMin">25</span>
+        <button id="pomoPlus"><svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg></button>
+      </div>
+      <div class="pbtns a">
+        <button class="pill primary" id="pomoStart">
+          <svg viewBox="0 0 24 24"><path id="pomoStartIcon" d="M8 5v14l11-7z"/></svg>
+          <span id="pomoStartText">Start</span>
+        </button>
+        <button class="pill icon" id="pomoReset" title="Reset">
+          <svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+        </button>
+      </div>
+      <div class="pomo-time a" id="pomoTime">25:00</div>
+    </div>
+  </div>
+</div>
+
+<!-- Page navigation dots (icons appear on hover / near-hover) -->
+<div class="dots" id="pageDots">
+  <i data-p="sys"></i>
+  <i data-p="power"></i>
+  <i data-p="phone"></i>
+  <i data-p="shelf"></i>
+  <i data-p="todo"></i>
+  <i data-p="clip"></i>
+  <i data-p="pomo"></i>
+</div>
+
+<!-- Pin button -->
+<button class="btn-pin" id="btnPin" title="Toggle Pin">
+  <svg viewBox="0 0 24 24"><path d="M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"/></svg>
+</button>
+
+<!-- Toast notification -->
+<div class="toast" id="toast"></div>
+
+<!-- Context menu -->
+<div class="context-menu" id="contextMenu">
+  <div class="menu-item" id="menuSettings">
+    <svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="15" cy="7" r="2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="17" r="2" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+    <span>Settings</span>
+  </div>
+  <div class="menu-divider"></div>
+  <div class="menu-item" id="menuExit">
+    <svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+    <span>Exit</span>
   </div>
 </div>
 
 <script src="vendor/lottie.min.js"></script>
-<script src="notch.js"></script>
+<script src="icons.js"></script>
+<script src="glass.js"></script>
+<script src="app.js"></script>
 </body>
 </html>
