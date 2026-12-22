@@ -155,3 +155,71 @@ pub async fn media_action(
     .await
     .map_err(|e| e.to_string())?
 }
+
+fn guard_mixer_caller(window: &WebviewWindow) -> Result<(), String> {
+    if !matches!(window.label(), "notch" | "dock" | "settings") {
+        return Err("local shell or settings window required".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn audio_mixer_list(
+    window: WebviewWindow,
+) -> Result<Vec<types::AudioMixerSession>, String> {
+    guard_mixer_caller(&window)?;
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(crate::platform::windows::audio_mixer::list_sessions)
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Per-app audio mixer is only available on Windows".into())
+    }
+}
+
+#[tauri::command]
+pub async fn audio_mixer_set_volume(
+    window: WebviewWindow,
+    session_id: String,
+    volume: f32,
+) -> Result<(), String> {
+    guard_mixer_caller(&window)?;
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::platform::windows::audio_mixer::set_session_volume(&session_id, volume)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (session_id, volume);
+        Err("Per-app audio mixer is only available on Windows".into())
+    }
+}
+
+#[tauri::command]
+pub async fn audio_mixer_set_mute(
+    window: WebviewWindow,
+    session_id: String,
+    muted: bool,
+) -> Result<(), String> {
+    guard_mixer_caller(&window)?;
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::platform::windows::audio_mixer::set_session_mute(&session_id, muted)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (session_id, muted);
+        Err("Per-app audio mixer is only available on Windows".into())
+    }
+}

@@ -8,6 +8,7 @@ pub(crate) mod storage;
 
 pub(crate) mod media_sessions;
 pub(crate) mod audio_output;
+pub(crate) mod audio_mixer;
 
 pub(crate) mod transfer;
 pub(crate) mod watchers;
@@ -21,3 +22,4 @@ pub(crate) mod pc_notifications;
 pub(crate) mod wallpaper_host;
 pub(crate) mod widgets_host;
 pub(crate) mod taskbar_host;
+pub(crate) mod screen_tools;

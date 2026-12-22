@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Start Up Screen Tools</title>
+<link rel="stylesheet" href="tools/screen-tools.css">
+</head>
+<body>
+<div id="st-root" class="st-root" data-mode="eyedropper" data-phase="idle">
+  <canvas id="st-canvas" class="st-canvas"></canvas>
+
+  <div id="st-banner" class="st-banner" role="status" aria-live="polite">
+    <span id="st-banner-mode" class="st-pill-mode">Eyedropper</span>
+    <span id="st-banner-hint" class="st-pill-hint">Click to copy · Tab to switch format · Esc to cancel</span>
+  </div>
+
+  <div id="st-loupe" class="st-loupe" hidden>
+    <div class="st-loupe-ring">
+      <canvas id="st-loupe-canvas" width="162" height="162"></canvas>
+      <div class="st-loupe-reticle" aria-hidden="true"></div>
+    </div>
+    <div id="st-loupe-readout" class="st-loupe-readout">
+      <span id="st-loupe-swatch" class="st-loupe-swatch"></span>
+      <strong id="st-loupe-value">#000000</strong>
+      <span id="st-loupe-format" class="st-loupe-fmt">HEX</span>
+    </div>
+  </div>
+
+  <div id="st-ruler-readout" class="st-ruler-readout" hidden>
+    <strong id="st-ruler-dims">0 × 0 px</strong>
+    <span id="st-ruler-diag">Diag: 0.0 px (physical)</span>
+  </div>
+
+  <div id="st-toolbar" class="st-toolbar" role="toolbar" aria-label="Markup Snip tools" hidden>
+    <button type="button" class="st-btn" data-tool="callout" data-active="true" title="Numbered callout (1, 2, 3)">1·2·3 Callout</button>
+    <button type="button" class="st-btn" data-tool="highlight" data-active="false" title="Highlighter brush">Highlight</button>
+    <button type="button" class="st-btn" data-tool="redact" data-active="false" title="Pixelate / blur redact">Redact</button>
+    <span class="st-sep" aria-hidden="true"></span>
+    <button type="button" id="st-undo" class="st-btn" disabled title="Undo last markup">Undo</button>
+    <button type="button" id="st-copy" class="st-btn st-btn-primary" title="Copy PNG to clipboard">Copy PNG</button>
+    <button type="button" id="st-save" class="st-btn st-btn-accent" title="Save PNG to File Shelf">Save to Shelf</button>
+    <button type="button" id="st-cancel" class="st-btn st-btn-ghost" title="Cancel (Esc)">Cancel</button>
+  </div>
+
+  <div id="st-error" class="st-error" role="alert" hidden></div>
+</div>
+<script src="tools/screen-tools.js"></script>
+</body>
+</html>

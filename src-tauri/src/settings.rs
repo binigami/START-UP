@@ -81,6 +81,7 @@ mod menu;
 mod phone_fields;
 mod shelf_fields;
 mod skin_fields;
+pub mod screen_tools_fields;
 pub mod taskbar_fields;
 pub mod wallpaper_fields;
 pub mod widget_fields;
@@ -203,6 +204,10 @@ pub struct Settings {
     pub start_menu_alt_space: bool,
     #[serde(deserialize_with = "taskbar_fields::start_drawer_pinned")]
     pub start_drawer_pinned: Vec<PinnedApp>,
+    #[serde(deserialize_with = "screen_tools_fields::bool_default_false")]
+    pub screen_tools_hotkeys_enabled: bool,
+    #[serde(deserialize_with = "screen_tools_fields::recent_color_swatches")]
+    pub recent_color_swatches: Vec<String>,
     #[serde(deserialize_with = "shelf_fields::shelf_enabled")]
     pub shelf_enabled: bool,
     #[serde(deserialize_with = "shelf_fields::shelf_watch_downloads")]
@@ -474,6 +479,8 @@ impl Default for Settings {
             start_menu_win_key: true,
             start_menu_alt_space: true,
             start_drawer_pinned: Vec::new(),
+            screen_tools_hotkeys_enabled: false,
+            recent_color_swatches: Vec::new(),
             shelf_enabled: true,
             shelf_watch_downloads: true,
             shelf_downloads_path: "".into(),
@@ -691,6 +698,8 @@ impl Settings {
             taskbar_fields::normalize_maximized_style(&self.taskbar_maximized_style);
         self.start_drawer_pinned =
             taskbar_fields::sanitize_pinned_apps(self.start_drawer_pinned);
+        self.recent_color_swatches =
+            screen_tools_fields::sanitize_recent_swatches(self.recent_color_swatches);
         if self.bar_monitor.trim().is_empty() || self.bar_monitor.len() > 256 {
             self.bar_monitor = "primary".into();
         }
@@ -1050,7 +1059,7 @@ mod tests {
             .unwrap()
             .extend(media.as_object().unwrap().clone());
         let mut added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false,"start_with_windows":false,"skin_slots":{"notch":"default","dock":"default","settings":"default","wallpaper":"default","widgets":"default","taskbar":"default"},"wallpaper_enabled":false,"wallpaper_mode":"skin","wallpaper_custom_path":null,"wallpaper_fit":"cover","wallpaper_pause_fullscreen":true,"wallpaper_pause_maximized":true,"wallpaper_pause_battery":true,"wallpaper_dim":0.0,"wallpaper_muted":true,"wallpaper_monitor":"primary","widgets_enabled":false,"widgets_locked":false,"widgets_snap_grid":12,"widgets_opacity":0.9200000166893005,"widgets_monitor":"primary","widgets_items":widget_fields::default_widget_items(),"scratchpad_text":"","pinned_snippets":[]});
-        let added_taskbar = json!({"taskbar_enabled":false,"taskbar_mode":"floating","taskbar_auto_slim":true,"taskbar_reclaim_work_area":true,"taskbar_icon_style":"original","taskbar_shape":"island","taskbar_hide_native":true,"taskbar_wave_effect":true,"taskbar_show_media":true,"taskbar_style":"acrylic","taskbar_opacity":taskbar_fields::DEFAULT_TASKBAR_OPACITY,"taskbar_tint_hex":"#0d1016","taskbar_use_skin_tint":true,"taskbar_dynamic_maximized":true,"taskbar_maximized_style":"opaque","start_drawer_enabled":false,"start_menu_win_key":true,"start_menu_alt_space":true,"start_drawer_pinned":[]});
+        let added_taskbar = json!({"taskbar_enabled":false,"taskbar_mode":"floating","taskbar_auto_slim":true,"taskbar_reclaim_work_area":true,"taskbar_icon_style":"original","taskbar_shape":"island","taskbar_hide_native":true,"taskbar_wave_effect":true,"taskbar_show_media":true,"taskbar_style":"acrylic","taskbar_opacity":taskbar_fields::DEFAULT_TASKBAR_OPACITY,"taskbar_tint_hex":"#0d1016","taskbar_use_skin_tint":true,"taskbar_dynamic_maximized":true,"taskbar_maximized_style":"opaque","start_drawer_enabled":false,"start_menu_win_key":true,"start_menu_alt_space":true,"start_drawer_pinned":[],"screen_tools_hotkeys_enabled":false,"recent_color_swatches":[]});
         added
             .as_object_mut()
             .unwrap()

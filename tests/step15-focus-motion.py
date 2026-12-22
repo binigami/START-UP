@@ -178,7 +178,7 @@ def test_reduced_motion(page):
 def test_settings_focus_toggles(page):
     s9.ready(page, url, "settings.html?shell")
     s9.tab(page, "Features")
-    expect(page.get_by_text("07 AVAILABLE")).to_be_visible()
+    expect(page.get_by_text("08 AVAILABLE")).to_be_visible()
     page.locator(".cv-feature-row").filter(has_text="Focus").first.click()
     focus_toggle = page.get_by_role("switch", name="Focus Timer")
     chime_toggle = page.get_by_role("switch", name="Completion chime")

@@ -14,7 +14,7 @@
 ## The one-line mental model
 
 ```
-What the user sees        → public/          (raw static shell, 6 HTML pages: index.html, dock.html, wallpaper.html, widgets.html, start-drawer.html, taskbar-island.html)
+What the user sees        → public/          (raw static shell, 7 HTML pages: index.html, dock.html, wallpaper.html, widgets.html, start-drawer.html, taskbar-island.html, screen-tools.html)
                            settings.html      (React Settings panel entry, at repo root)
                            src/features/     (React Settings app)
                            src/services/      (TS wrappers over the Rust IPC bridge)
@@ -43,6 +43,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ widgets.html              lazy single-canvas desktop widgets window (0 MB RAM when disabled)
 │  ├─ start-drawer.html         lazy DWM-blurred Frosted Start Menu window (0 MB RAM when disabled)
 │  ├─ taskbar-island.html       lazy Floating Living-Glass Island Taskbar window (0 MB RAM when disabled)
+│  ├─ screen-tools.html         lazy on-demand Screen Tools overlay (Eyedropper 9×9 loupe, Pixel Ruler, Markup Snip; destroyed on finish/Esc)
 │  ├─ vendor/lottie.min.js      [PROTECTED] Lottie runtime — never edit bytes
 │  ├─ cat_sleeping.json         [PROTECTED] sleeping-cat Lottie data — never edit bytes
 │  ├─ shells/                   notch.js, dock.js, shell-runtime.js + island.css, dock.css
@@ -50,7 +51,8 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ media/                    media-panel.js/.css, media-wheel.js
 │  ├─ tools/                    shelf.js, clipboard.js, desktop-tools.js/.css,
 │  │                            focus-panel.js/.css, phone-panel.js/.css,
-│  │                            conversion-shell.js/.css, compression-panel.js/.css
+│  │                            conversion-shell.js/.css, compression-panel.js/.css,
+│  │                            screen-tools.js/.css
 │  ├─ surface/                  shell-glass.css, surface-themes.css, shell-motion.css,
 │  │                            living-glass.js/.css, desktop-effects.js/.css,
 │  │                            dock-skins.js/.css, skin-runtime.js/.css, live-video.js/.css,
@@ -58,10 +60,10 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  └─ icons/                    shell-icons.svg   (shared SVG symbol sheet)
 ├─ src/
 │  ├─ features/settings/   the live React Settings app (components, hooks, css, types)
-│  │  └─ components/       TaskbarStudio.tsx, PhoneFeatures.tsx, WidgetsStudio.tsx, WallpaperStudio.tsx, SkinsStudio.tsx and shared controls
+│  │  └─ components/       TaskbarStudio.tsx, PhoneFeatures.tsx, ScreenToolsFeatures.tsx, WidgetsStudio.tsx, WallpaperStudio.tsx, SkinsStudio.tsx and shared controls
 │  └─ services/            thin TS wrappers over the Rust IPC bridge
 │     ├─ media.ts   loads /media/media-panel.css + /media/media-wheel.js
-│     ├─ shelf.ts  clipboard.ts  focus.ts  phone.ts  skins.ts  wallpaper.ts  widgets.ts  taskbar.ts  conversion.ts  tauri.ts  studio101.ts
+│     ├─ shelf.ts  clipboard.ts  focus.ts  phone.ts  skins.ts  wallpaper.ts  widgets.ts  taskbar.ts  screenTools.ts  conversion.ts  tauri.ts  studio101.ts
 ├─ src-tauri/
 │  ├─ Cargo.toml
 │  ├─ capabilities/           default.json for shell surfaces, settings.json for the Settings WebView
@@ -155,12 +157,14 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 │     ├─ media_fields.rs      media (surface finish) settings
 │     ├─ menu.rs              bar/wheel/menu enums + settings
 │     ├─ phone_fields.rs      phone defaults, paired clipboard hotkeys and deserializers
+│     ├─ screen_tools_fields.rs screen tools opt-in hotkeys & bounded 12-color recent swatches
 │     ├─ shelf_fields.rs     shelf (watch downloads, auto-close) settings
 │     ├─ skin_fields.rs      per-surface mix-and-match skin_slots defaults/deserializer
 │     ├─ taskbar_fields.rs   Windows 11 taskbar glass & Start Drawer settings defaults, clamping & app target validation
 │     ├─ wallpaper_fields.rs live wallpaper defaults, bounds, and local media path validator
 │     └─ widget_fields.rs    desktop widgets defaults, placement clamping, 16 KiB scratchpad & pinned snippets
 ├─ preferences.rs settings commands, per-window privacy projection and monitor helpers
+├─ screen_tools.rs lazy Screen Tools engine (Eyedropper, Pixel Ruler, Markup Snip, PNG validation & no-clobber Shelf save)
 ├─ focus.rs       event-driven Focus / Pomodoro timer state machine + commands
 ├─ phone_bridge/  zero-cloud Phone Bridge (v3 OTP, v2 AES-256-GCM, DPAPI and 3-tier failover)
 │  ├─ mod.rs            targeted snapshots, pairing lifecycle, link inbox and commands
@@ -190,10 +194,10 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ├─ features/notch/ notch geometry + behavior + native controller
 └─ platform/      OS abstraction
    ├─ windows/  ★ ALL Windows-only Win32/COM/OLE calls live here (no where else)
-   │              (adb.rs, audio_output.rs, autostart.rs, bluetooth.rs, crypto.rs,
+   │              (adb.rs, audio_mixer.rs, audio_output.rs, autostart.rs, bluetooth.rs, crypto.rs,
    │               dialog.rs, engine_child.rs, engine_install.rs, health.rs,
    │               launcher.rs, media_sessions.rs, net.rs, pc_notifications.rs,
-   │               phone_hotkeys.rs, storage.rs, taskbar_host.rs, transfer.rs, wallpaper_host.rs, watchers.rs, widgets_host.rs, window.rs)
+   │               phone_hotkeys.rs, screen_tools.rs, storage.rs, taskbar_host.rs, transfer.rs, wallpaper_host.rs, watchers.rs, widgets_host.rs, window.rs)
    │              taskbar_host.rs owns AppBar restore, Taskband PIDLs, AppsFolder, icons and deferred Win input.
    │              crypto.rs owns CNG/DPAPI. transfer.rs handles clipboard preservation.
    │              pc_notifications.rs owns UI Automation. adb.rs and net.rs isolate transport helpers.
@@ -211,7 +215,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ## `tests/`
 
 - **Geometry (Node, `node` directly):** `step9-wheel-math.mjs`, `step13-media-ring.mjs`.
-- **Browser (Chromium + Playwright):** `step82/step9/step10/step10-shells/step101-*/step11-*/step12-*/step13-media-ui/step14-ui/step15-focus-motion/step16-phone-focus/step18-continuity/step20-skins/step21-wallpaper/step22-widgets/step23-taskbar/reliability_browser.py`.
+- **Browser (Chromium + Playwright):** `step82/step9/step10/step10-shells/step101-*/step11-*/step12-*/step13-media-ui/step14-ui/step15-focus-motion/step16-phone-focus/step18-continuity/step20-skins/step21-wallpaper/step22-widgets/step23-taskbar/step24-screen-mixer/reliability_browser.py`.
 - **`fixtures/`** — sample media the suites load.
 - Convention: `stepNN-*.py` (browser) / `stepNN-*.mjs` (geometry).
 

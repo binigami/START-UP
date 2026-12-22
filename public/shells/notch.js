@@ -30,9 +30,29 @@
     onMedia:()=>openTab('media'),
     onFocus:()=>openTab('focus'),
     onPhone:()=>openTab('phone'),
+    onScreenTool:mode=>{
+      dismiss('escape');
+      void window.__TAURI__?.core?.invoke('screen_tools_open',{mode}).catch(()=>{});
+    },
     clockElement:island.querySelector('.bar-time-block'),remember:true,
     onSettings:()=>openTab('settings'),onClose:()=>dismiss('escape')
   });
+  let stToastTimer=null,stToastUnlisten=null;
+  function showScreenToolToast(payload){
+    if(!payload||!payload.text)return;
+    clearTimeout(stToastTimer);
+    island.querySelector('.st-notch-toast')?.remove();
+    const toast=document.createElement('div');toast.className='st-notch-toast';toast.setAttribute('role','status');
+    if(payload.kind==='color'&&typeof payload.hex==='string'&&/^#[0-9A-Fa-f]{6}$/.test(payload.hex)){
+      const dot=document.createElement('span');dot.className='st-notch-swatch';dot.style.backgroundColor=payload.hex;toast.append(dot);
+    }
+    const label=document.createElement('span');label.textContent=String(payload.text);toast.append(label);
+    island.append(toast);
+    stToastTimer=setTimeout(()=>{toast.remove();stToastTimer=null},2800);
+  }
+  if(window.__TAURI__?.event?.listen){
+    void window.__TAURI__.event.listen('screen-tools:toast',e=>showScreenToolToast(e?.payload)).then(u=>{stToastUnlisten=u}).catch(()=>{});
+  }
   const hud=MediaHUD.mount(menuHost,'bar',()=>api?.settings);
   const tools=DesktopTools.mount(menuHost,'bar',()=>api?.settings,hud,()=>expand('keyboard',false),()=>{if(!api.settings.bar_pin_open)collapse()},()=>conversion,()=>api.action('open_settings'));
   const focusHud=window.FocusHUD.mount(menuHost,()=>api?.settings,{
@@ -207,7 +227,7 @@
   }
   api=window.ShellRuntime.create('bar',{
     apply:surface,menuItems,conversion:p=>{phoneHud.clearPeek();return conversion?.drag(p)},conversionProgress:p=>conversion?.progress(p),expanded:()=>open||!!conversion?.active,hover,trigger,triggerHover,
-    menuClose:p=>{if(phoneHud.active&&p?.reason==='escape'){phoneHud.back();return}if(focusHud.active&&p?.reason==='escape'){focusHud.back();return}if(tools.active&&p?.reason==='escape'){tools.back();return}if(hud.output&&p?.reason==="escape"){hud.back();return}if(conversion?.active){if(p?.reason==='escape')void conversion.close();return;}if(p?.reason==='escape'||p?.reason==='outside')dismiss(p.reason)},
+    menuClose:p=>{if(phoneHud.active&&p?.reason==='escape'){phoneHud.back();return}if(focusHud.active&&p?.reason==='escape'){focusHud.back();return}if(tools.active&&p?.reason==='escape'){tools.back();return}if((hud.output||hud.mixer)&&p?.reason==="escape"){hud.back();return}if(conversion?.active){if(p?.reason==='escape')void conversion.close();return;}if(p?.reason==='escape'||p?.reason==='outside')dismiss(p.reason)},
     visibility:(shown,ctx)=>{api=ctx;if(!shown){phoneHud.clearPeek();if(conversion?.active)void conversion.close(true);++contextSeq;over=false;suppressUntilLeave=false;triggerHover(false);collapse('hidden');stopDwell();stopFold()}else restoreRequested();playback();updateClock()},
     maximized:(v,ctx)=>{maximized=v;island.dataset.slim=String(v&&ctx.settings.slim_on_maximized);if(!strip())triggerHover(false);playback();ctx.geometry(950)},
     menu:on=>{stopFold();if(!on&&contextWide){contextWide=false;void api.menuState(false,false,true);}if(!on&&!over)scheduleFold()},
@@ -230,7 +250,7 @@
   const resizeObserver=new ResizeObserver(()=>api.geometry());
   resizeObserver.observe(island);
   document.addEventListener('visibilitychange',()=>{playback();updateClock()},{signal});
-  addEventListener('pagehide',()=>{ac.abort();trackObserver.disconnect();resizeObserver.disconnect();stopFold();stopDwell();clearFoldEnd();conversion?.destroy();clearTimeout(clock);phoneHud.destroy();focusHud.destroy();tools.destroy();hud.destroy();menu.destroy();film.destroy();pet.destroy();skinRuntime?.destroy()},{once:true});
+  addEventListener('pagehide',()=>{clearTimeout(stToastTimer);stToastUnlisten?.();ac.abort();trackObserver.disconnect();resizeObserver.disconnect();stopFold();stopDwell();clearFoldEnd();conversion?.destroy();clearTimeout(clock);phoneHud.destroy();focusHud.destroy();tools.destroy();hud.destroy();menu.destroy();film.destroy();pet.destroy();skinRuntime?.destroy()},{once:true});
   if(!api.native){
     // Demo only. Never add a transparent DOM catcher to the desktop overlay.
     let lastOver=false;

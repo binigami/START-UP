@@ -8,7 +8,8 @@
     "wallpaper",
     "widgets",
     "start-drawer",
-    "taskbar-island"
+    "taskbar-island",
+    "screen-tools"
   ],
   "permissions": [
     "core:event:allow-listen",

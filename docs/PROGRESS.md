@@ -1090,3 +1090,35 @@ Modified files (37)
 - `tests/step18-continuity.py`
 - `tests/step23-taskbar.py`
 - `tests/step82-browser.py`
+
+
+---
+
+## 2026-12-23 — Step 24 · Desktop Power Tools (Per-App Volume Mixer, Screen Eyedropper with Live 9×9 Pixel Loupe & Recent Swatches, Pixel Ruler & 2-Click Markup Screen Snip)
+
+- **What changed:**
+  - **Per-App Volume Mixer (`src-tauri/src/platform/windows/audio_mixer.rs`, `media_hud/{types,mod}.rs`, `public/media/media-panel.{js,css}`):**
+    - Enumerates active/inactive per-app audio sessions via Windows Core Audio (`IAudioSessionManager2`, `IAudioSessionControl2`, `ISimpleAudioVolume`) on the active `eMultimedia` render endpoint with `eConsole` fallback and RAII COM (`CoInitializeEx`/`CoUninitialize` including `S_FALSE`) + process handle guards.
+    - Normalizes executable names (`chrome.exe` → `Chrome`, `msedge.exe` → `Edge`, `Code.exe` → `VS Code`, `Spotify.exe` → `Spotify`, etc.), skips expired sessions and idle system noise, clamps volume to `0.0..=1.0`, and returns honest errors when a session disappears.
+    - Added caller-guarded Tauri commands (`audio_mixer_list`, `audio_mixer_set_volume`, `audio_mixer_set_mute`) and a progressive-disclosure **`Mixer`** pill in the Notch Media HUD that expands an inline obsidian-glass per-app slider drawer (zero polling when closed, honest error/empty states).
+  - **Native Frozen Monitor Capture & Screen Tools Engine (`src-tauri/src/platform/windows/screen_tools.rs`, `src-tauri/src/screen_tools.rs`, `settings/screen_tools_fields.rs`, `platform/windows/watchers.rs`, `preferences.rs`, `capabilities/default.json`):**
+    - Captures the physical monitor under the cursor via `MonitorFromPoint` + `GetMonitorInfoW` + `GetDpiForMonitor` + top-down 32-bit `CreateDIBSection` + `BitBlt(SRCCOPY | CAPTUREBLT)` using strict RAII GDI guards (`ReleaseDC`, `DeleteDC`, `DeleteObject`, `SelectObject` deselect-before-read), encoding in-memory PNGs with zero temp files written to disk until Save.
+    - Spawns the frameless, topmost, `WS_EX_TOOLWINDOW` `screen-tools` WebView lazily on demand and destroys it cleanly on finish or `Escape` using a monotonic lifetime generation guard.
+    - Added targeted `emit_to` events (`screen-tools:init` to `screen-tools`; `screen-tools:toast` to `notch`/`settings`), PNG magic-byte + `<= 16 MiB` validation, clipboard PNG/`CF_DIB` copy via `platform/windows/transfer.rs`, unique no-clobber PNG save to `<app_data>/snips/` staged onto File Shelf (`shelf.rs`), and opt-in global hotkeys (`Ctrl+Shift+C`, `Ctrl+Shift+S`, `Ctrl+Shift+R`) using the `PeekMessageW` readiness pattern.
+  - **Screen Tools Overlay, Notch Quick Tools & Settings (`public/screen-tools.html`, `public/tools/screen-tools.{css,js}`, `public/menus/bar-menu.{js,css}`, `public/shells/notch.js`, `src/services/screenTools.ts`, `src/features/settings/components/ScreenToolsFeatures.tsx`, `ConversionFeatures.tsx`, `SettingsApp.tsx`, `types.ts`, `gallery.css`):**
+    - Standard HTML 2D `<canvas>` overlay supporting **Eyedropper** (circular 9×9 pixel loupe, center reticle, `Tab` cycles `HEX`/`RGB`/`HSL`, click copies & saves to 12-color Recent Swatches), **Pixel Ruler** (`W × H px` + diagonal), and **2-Click Markup Snip** (viewport-clamped toolbar with numbered callouts `1, 2, 3…`, highlighter, irreversible pixelate redaction, Undo, Copy PNG, Save to Shelf, and `Esc` cancel).
+    - Added Notch Bar Menu quick-launch pills (`Dropper`, `Ruler`, `Snip`), Notch confirmation toast with live swatch dot, and Settings → Features → **Screen Tools** (launch buttons, click-to-copy Recent Swatches using scoped `sync(..., ["recent_color_swatches"])`, and opt-in global hotkeys toggle).
+- **Exact files touched:**
+  - Added: `src-tauri/src/platform/windows/audio_mixer.rs`, `src-tauri/src/platform/windows/screen_tools.rs`, `src-tauri/src/screen_tools.rs`, `src-tauri/src/settings/screen_tools_fields.rs`, `public/screen-tools.html`, `public/tools/screen-tools.css`, `public/tools/screen-tools.js`, `src/services/screenTools.ts`, `src/features/settings/components/ScreenToolsFeatures.tsx`, `tests/step24-screen-mixer.py`.
+  - Modified: `src-tauri/capabilities/default.json`, `src-tauri/src/lib.rs`, `src-tauri/src/media_hud/mod.rs`, `src-tauri/src/media_hud/types.rs`, `src-tauri/src/platform/windows/mod.rs`, `src-tauri/src/platform/windows/watchers.rs`, `src-tauri/src/preferences.rs`, `src-tauri/src/settings.rs`, `public/media/media-panel.css`, `public/media/media-panel.js`, `public/menus/bar-menu.css`, `public/menus/bar-menu.js`, `public/shells/notch.js`, `src/features/settings/SettingsApp.tsx`, `src/features/settings/components/ConversionFeatures.tsx`, `src/features/settings/gallery.css`, `src/features/settings/types.ts`, `tests/step15-focus-motion.py`, `docs/FOLDER_STRUCTURE.md`, `docs/PROGRESS.md`.
+- **Verification counts:**
+  - `npm run typecheck`: PASS
+  - `npm run build` + `dist/screen-tools.html` + strict CSP check: PASS
+  - Node geometry tests: `step9-wheel-math.mjs` 5/5 PASS; `step13-media-ring.mjs` PASS
+  - All 23 Chromium Playwright suites sequentially: **23/23 PASS** (`step24-screen-mixer.py` PASS + all 22 existing suites)
+  - `cargo test --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --lib`: **238/238 PASS** (7 new tests across `audio_mixer::tests`, `screen_tools::tests`, and `screen_tools_fields::tests`)
+  - `cargo clippy --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --all-targets -- -D warnings`: PASS (0 warnings)
+  - `cargo build --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup`: PASS (`D:\Caches\cargo-target\debug\startup.exe`, **26,918,400 bytes** @ `2026-12-23 12:42:53 AM`)
+  - Protected assets (`public/cat_sleeping.json`, `public/vendor/lottie.min.js`) diff: empty; attribution scan: 0 hits; `Cargo.lock` unchanged.
+- **Deliberate defaults:** `screen_tools_hotkeys_enabled = false` (opt-in; hotkeys unregistered when off); `recent_color_swatches = []` (bounded max 12 deduplicated `#RRGGBB` entries); `screen-tools` WebView created lazily and destroyed immediately on finish or `Escape`.
+- **Remaining live Windows 11 checks:** Verify live Core Audio per-app volume/mute control with multiple audio players (Chrome, Spotify, Discord), live DPI-accurate 1:1 frozen capture on mixed-DPI multi-monitor setups, live 9×9 loupe sampling & clipboard PNG/`CF_DIB` paste into Paint/Discord/Word, live no-clobber Shelf staging, and opt-in global hotkeys (`Ctrl+Shift+C`/`S`/`R`) registration & cleanup.

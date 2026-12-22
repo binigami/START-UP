@@ -17,7 +17,18 @@
   function mount(host,options={}) {
     const root=node('div','sb9'),head=node('div','sb9-head'),title=node('div','sb9-heading'),readout=node('span','sb9-edition','01 / 01');
     const heading=node('strong','sb9-title','Quick menu');
-    title.append(heading);head.append(title,options.clockElement||readout);
+    title.append(heading);
+    if(typeof options.onScreenTool==='function'){
+      const qt=node('div','sb9-quick-tools');qt.setAttribute('role','group');qt.setAttribute('aria-label','Screen tools');
+      for(const [mode,label,tip] of [['eyedropper','Dropper','Screen Eyedropper (9x9 loupe)'],['ruler','Ruler','Pixel Ruler'],['snip','Snip','2-Click Markup Snip']]){
+        const btn=node('button','sb9-qt-btn',label);btn.type='button';btn.dataset.screenTool=mode;btn.title=tip;btn.setAttribute('aria-label',tip);
+        btn.addEventListener('click',()=>options.onScreenTool(mode));
+        qt.append(btn);
+      }
+      head.append(title,qt,options.clockElement||readout);
+    }else{
+      head.append(title,options.clockElement||readout);
+    }
     const body=node('div','sb9-body'),toolbar=node('div','sb9-slots'),status=node('span','sb9-status');
     toolbar.setAttribute('role','toolbar');toolbar.setAttribute('aria-label','Bar menu slots');
     const empty=node('p','sb9-empty','No enabled slots. Edit Bar Menu in Settings.');

@@ -10,6 +10,7 @@ mod phone_bridge;
 mod shelf;
 mod platform;
 mod preferences;
+mod screen_tools;
 mod settings;
 mod shells;
 mod skins;
@@ -58,6 +59,7 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     app.manage(wallpaper::WallpaperManager::default());
     app.manage(widgets::WidgetsManager::default());
     app.manage(taskbar::TaskbarManager::default());
+    app.manage(screen_tools::ScreenToolsManager::default());
     app.manage(media_hud::start(app,&saved));
     media::on_start(app, &saved, loaded.allow_cache_sweep);
     if saved.wallpaper_enabled {
@@ -158,6 +160,16 @@ pub fn run() {
             taskbar::start_drawer_pin_toggle,
             media_hud::media_finish,
             media_hud::media_action,
+            media_hud::audio_mixer_list,
+            media_hud::audio_mixer_set_volume,
+            media_hud::audio_mixer_set_mute,
+            screen_tools::screen_tools_open,
+            screen_tools::screen_tools_session,
+            screen_tools::screen_tools_close,
+            screen_tools::screen_tools_commit_color,
+            screen_tools::screen_tools_commit_ruler,
+            screen_tools::screen_tools_copy_snip,
+            screen_tools::screen_tools_save_snip,
             media::pick_live_video,
             media::clear_live_video,
             media::live_video_source,
@@ -207,6 +219,7 @@ pub fn run() {
                 wallpaper::stop(app);
                 widgets::stop(app);
                 taskbar::stop(app);
+                screen_tools::stop(app);
                 media_hud::stop(app);
                 if let Some(monitor) = app.try_state::<shells::Desktop>() {
                     monitor.stop();

@@ -46,6 +46,15 @@ pub struct Volume {
     pub level: u32,
     pub muted: bool,
 }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioMixerSession {
+    pub session_id: String,
+    pub pid: u32,
+    pub name: String,
+    pub volume: f32,
+    pub muted: bool,
+    pub active: bool,
+}
 #[derive(Deserialize)]
 #[serde(tag = "action", content = "value", rename_all = "snake_case")]
 pub enum Action {

@@ -19,6 +19,7 @@ struct Tasks {
     watch: Option<(PathBuf, usize, JoinHandle<()>)>,
     phone_hotkeys: Option<(u32, JoinHandle<()>)>,
     pc_notifications: Option<(u32, JoinHandle<()>)>,
+    screen_tools_hotkeys: Option<(u32, JoinHandle<()>)>,
 }
 #[derive(Default)]
 pub struct Watchers(Mutex<Tasks>);
@@ -59,6 +60,14 @@ impl Tasks {
             let _ = join.join();
         }
     }
+    fn stop_screen_tools_hotkeys(&mut self) {
+        if let Some((tid, join)) = self.screen_tools_hotkeys.take() {
+            unsafe {
+                PostThreadMessageW(tid, WM_QUIT, 0, 0);
+            }
+            let _ = join.join();
+        }
+    }
 }
 impl Drop for Tasks {
     fn drop(&mut self) {
@@ -66,6 +75,7 @@ impl Drop for Tasks {
         self.stop_clipboard();
         self.stop_phone_hotkeys();
         self.stop_pc_notifications();
+        self.stop_screen_tools_hotkeys();
     }
 }
 pub fn sync_phone_hotkeys(app: &AppHandle, s: &Settings) {
@@ -119,6 +129,19 @@ pub fn configure(app: &AppHandle, s: &Settings) {
             }
         }
     }
+    if !s.screen_tools_hotkeys_enabled {
+        t.stop_screen_tools_hotkeys();
+    } else if t.screen_tools_hotkeys.is_none() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = app.clone();
+        let j = thread::spawn(move || super::screen_tools::listen_hotkeys(handle, tx));
+        match rx.recv() {
+            Ok(Ok(tid)) => t.screen_tools_hotkeys = Some((tid, j)),
+            _ => {
+                let _ = j.join();
+            }
+        }
+    }
     let dir = if !s.shelf_enabled || !s.shelf_watch_downloads {
         None
     } else if s.shelf_downloads_path.is_empty() {
@@ -151,6 +174,7 @@ pub fn stop(app: &AppHandle) {
             t.stop_clipboard();
             t.stop_phone_hotkeys();
             t.stop_pc_notifications();
+            t.stop_screen_tools_hotkeys();
         }
     }
 }
