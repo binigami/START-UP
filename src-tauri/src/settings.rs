@@ -82,7 +82,9 @@ mod phone_fields;
 mod shelf_fields;
 mod skin_fields;
 pub mod wallpaper_fields;
+pub mod widget_fields;
 pub use skin_fields::SkinSlots;
+pub use widget_fields::{PinnedSnippet, WidgetPlacement};
 pub use menu::{
     BarAnimSpeed, BarMenuLayout, BarOpenTrigger, BarTabTransition, MenuSlot, WheelAnimSpeed,
     WheelAtmosphere, WheelLabelMode, WheelOpenStyle, WheelShape, WheelSizePreset, WheelTrigger,
@@ -143,6 +145,22 @@ pub struct Settings {
     pub wallpaper_muted: bool,
     #[serde(deserialize_with = "wallpaper_fields::wallpaper_monitor")]
     pub wallpaper_monitor: String,
+    #[serde(deserialize_with = "widget_fields::bool_default_false")]
+    pub widgets_enabled: bool,
+    #[serde(deserialize_with = "widget_fields::bool_default_false")]
+    pub widgets_locked: bool,
+    #[serde(deserialize_with = "widget_fields::widgets_snap_grid")]
+    pub widgets_snap_grid: u16,
+    #[serde(deserialize_with = "widget_fields::widgets_opacity")]
+    pub widgets_opacity: f32,
+    #[serde(deserialize_with = "widget_fields::widgets_monitor")]
+    pub widgets_monitor: String,
+    #[serde(deserialize_with = "widget_fields::widgets_items")]
+    pub widgets_items: Vec<WidgetPlacement>,
+    #[serde(deserialize_with = "widget_fields::scratchpad_text")]
+    pub scratchpad_text: String,
+    #[serde(deserialize_with = "widget_fields::pinned_snippets")]
+    pub pinned_snippets: Vec<PinnedSnippet>,
     #[serde(deserialize_with = "shelf_fields::shelf_enabled")]
     pub shelf_enabled: bool,
     #[serde(deserialize_with = "shelf_fields::shelf_watch_downloads")]
@@ -386,6 +404,14 @@ impl Default for Settings {
             wallpaper_dim: 0.0,
             wallpaper_muted: true,
             wallpaper_monitor: "primary".into(),
+            widgets_enabled: false,
+            widgets_locked: false,
+            widgets_snap_grid: widget_fields::DEFAULT_WIDGET_SNAP_GRID,
+            widgets_opacity: widget_fields::DEFAULT_WIDGET_OPACITY,
+            widgets_monitor: "primary".into(),
+            widgets_items: widget_fields::default_widget_items(),
+            scratchpad_text: String::new(),
+            pinned_snippets: widget_fields::default_pinned_snippets(),
             shelf_enabled: true,
             shelf_watch_downloads: true,
             shelf_downloads_path: "".into(),
@@ -584,6 +610,14 @@ impl Settings {
         if self.wallpaper_monitor.trim().is_empty() || self.wallpaper_monitor.len() > 256 {
             self.wallpaper_monitor = "primary".into();
         }
+        self.widgets_snap_grid = widget_fields::clamp_snap_grid(self.widgets_snap_grid);
+        self.widgets_opacity = widget_fields::clamp_widget_opacity(self.widgets_opacity);
+        if self.widgets_monitor.trim().is_empty() || self.widgets_monitor.len() > 256 {
+            self.widgets_monitor = "primary".into();
+        }
+        self.widgets_items = widget_fields::normalize_widget_items(self.widgets_items);
+        self.scratchpad_text = widget_fields::clamp_scratchpad_text(&self.scratchpad_text);
+        self.pinned_snippets = widget_fields::sanitize_pinned_snippets(self.pinned_snippets);
         if self.bar_monitor.trim().is_empty() || self.bar_monitor.len() > 256 {
             self.bar_monitor = "primary".into();
         }
@@ -941,7 +975,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .extend(media.as_object().unwrap().clone());
-        let added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false,"start_with_windows":false,"skin_slots":{"notch":"default","dock":"default","settings":"default","wallpaper":"default","widgets":"default","taskbar":"default"},"wallpaper_enabled":false,"wallpaper_mode":"skin","wallpaper_custom_path":null,"wallpaper_fit":"cover","wallpaper_pause_fullscreen":true,"wallpaper_pause_maximized":true,"wallpaper_pause_battery":true,"wallpaper_dim":0.0,"wallpaper_muted":true,"wallpaper_monitor":"primary"});
+        let added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false,"start_with_windows":false,"skin_slots":{"notch":"default","dock":"default","settings":"default","wallpaper":"default","widgets":"default","taskbar":"default"},"wallpaper_enabled":false,"wallpaper_mode":"skin","wallpaper_custom_path":null,"wallpaper_fit":"cover","wallpaper_pause_fullscreen":true,"wallpaper_pause_maximized":true,"wallpaper_pause_battery":true,"wallpaper_dim":0.0,"wallpaper_muted":true,"wallpaper_monitor":"primary","widgets_enabled":false,"widgets_locked":false,"widgets_snap_grid":12,"widgets_opacity":0.9200000166893005,"widgets_monitor":"primary","widgets_items":widget_fields::default_widget_items(),"scratchpad_text":"","pinned_snippets":[]});
         expected
             .as_object_mut()
             .unwrap()

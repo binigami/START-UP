@@ -1,7 +1,7 @@
 //! Built-in showcase packs: Default Obsidian Studio + 3 original fandom-inspired packs.
 use super::manifest::{
     DockSkinConfig, NotchSkinConfig, SettingsSkinConfig, SkinManifest, SkinTokens,
-    WallpaperSkinConfig, SUPPORTED_SCHEMA,
+    WallpaperSkinConfig, WidgetsSkinConfig, SUPPORTED_SCHEMA,
 };
 
 pub const BUILTIN_IDS: &[&str] = &["default", "apex-gt", "solar-ki", "chrono-core"];
@@ -25,6 +25,7 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
                 "dock".into(),
                 "settings".into(),
                 "wallpaper".into(),
+                "widgets".into(),
             ],
             tokens: SkinTokens {
                 accent: "#96afff".into(),
@@ -60,7 +61,14 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
                 fit: Some("cover".into()),
                 label: Some("Obsidian Horizon".into()),
             }),
-            widgets: None,
+            widgets: Some(WidgetsSkinConfig {
+                card_bg: Some("rgba(11, 13, 20, 0.82)".into()),
+                card_border: Some("rgba(255, 255, 255, 0.14)".into()),
+                accent: Some("#96afff".into()),
+                glow: Some("rgba(150, 175, 255, 0.36)".into()),
+                clock_style: Some("studio-clean".into()),
+                radius_scale: Some(1.0),
+            }),
             taskbar: None,
         },
         SkinManifest {
@@ -76,6 +84,7 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
                 "dock".into(),
                 "settings".into(),
                 "wallpaper".into(),
+                "widgets".into(),
             ],
             tokens: SkinTokens {
                 accent: "#ff3b4e".into(),
@@ -111,7 +120,14 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
                 fit: Some("cover".into()),
                 label: Some("Carbon Horizon Grid".into()),
             }),
-            widgets: None,
+            widgets: Some(WidgetsSkinConfig {
+                card_bg: Some("rgba(18, 16, 21, 0.86)".into()),
+                card_border: Some("rgba(255, 72, 92, 0.36)".into()),
+                accent: Some("#ff3b4e".into()),
+                glow: Some("rgba(255, 59, 78, 0.48)".into()),
+                clock_style: Some("cockpit-mono".into()),
+                radius_scale: Some(0.92),
+            }),
             taskbar: None,
         },
         SkinManifest {
@@ -127,6 +143,7 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
                 "dock".into(),
                 "settings".into(),
                 "wallpaper".into(),
+                "widgets".into(),
             ],
             tokens: SkinTokens {
                 accent: "#ffb326".into(),
@@ -162,7 +179,14 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
                 fit: Some("cover".into()),
                 label: Some("Twilight Ki Aura".into()),
             }),
-            widgets: None,
+            widgets: Some(WidgetsSkinConfig {
+                card_bg: Some("rgba(19, 16, 34, 0.84)".into()),
+                card_border: Some("rgba(255, 190, 64, 0.38)".into()),
+                accent: Some("#ffb326".into()),
+                glow: Some("rgba(255, 146, 24, 0.52)".into()),
+                clock_style: Some("aura-radiant".into()),
+                radius_scale: Some(1.08),
+            }),
             taskbar: None,
         },
         SkinManifest {
@@ -178,6 +202,7 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
                 "dock".into(),
                 "settings".into(),
                 "wallpaper".into(),
+                "widgets".into(),
             ],
             tokens: SkinTokens {
                 accent: "#3df58a".into(),
@@ -213,7 +238,14 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
                 fit: Some("cover".into()),
                 label: Some("Emerald Reactor Grid".into()),
             }),
-            widgets: None,
+            widgets: Some(WidgetsSkinConfig {
+                card_bg: Some("rgba(8, 20, 14, 0.85)".into()),
+                card_border: Some("rgba(74, 248, 148, 0.36)".into()),
+                accent: Some("#3df58a".into()),
+                glow: Some("rgba(61, 245, 138, 0.48)".into()),
+                clock_style: Some("chrono-dial".into()),
+                radius_scale: Some(1.0),
+            }),
             taskbar: None,
         },
     ]

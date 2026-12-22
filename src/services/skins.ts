@@ -1,8 +1,8 @@
 import { browserPreview } from "./tauri";
 import { call, sub } from "./studio101";
 
-export type ActiveSkinSurface = "notch" | "dock" | "settings" | "wallpaper";
-export type SkinSurface = ActiveSkinSurface | "widgets" | "taskbar";
+export type ActiveSkinSurface = "notch" | "dock" | "settings" | "wallpaper" | "widgets";
+export type SkinSurface = ActiveSkinSurface | "taskbar";
 
 export interface SkinSlots {
   notch: string;
@@ -75,6 +75,14 @@ export interface SkinSummary {
     fit?: string;
     label?: string;
   } | null;
+  widgets?: {
+    card_bg?: string;
+    card_border?: string;
+    accent?: string;
+    glow?: string;
+    clock_style?: string;
+    radius_scale?: number;
+  } | null;
 }
 
 export interface ResolvedSurfaceSkin {
@@ -95,6 +103,12 @@ export interface ResolvedSurfaceSkin {
   builtin_emblem?: string | null;
   card_tint?: string | null;
   backdrop_style?: string | null;
+  widgets_card_bg?: string | null;
+  widgets_card_border?: string | null;
+  widgets_accent?: string | null;
+  widgets_glow?: string | null;
+  widgets_clock_style?: string | null;
+  widgets_radius_scale?: number | null;
 }
 
 export const BUILTIN_SKINS: SkinSummary[] = [
@@ -105,7 +119,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     version: "1.0.0",
     category: "Studio",
     description: "Signature dark living glass with the original sleeping cat mascot.",
-    surfaces: ["notch", "dock", "settings", "wallpaper"],
+    surfaces: ["notch", "dock", "settings", "wallpaper", "widgets"],
     builtin: true,
     tokens: {
       accent: "#96afff",
@@ -119,6 +133,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     dock: { wheel_style: "studio-glass", rim_accent: "#96afff" },
     settings: { card_tint: "rgba(150, 175, 255, 0.06)", backdrop_style: "obsidian-studio" },
     wallpaper: { media_kind: "css", builtin_preset: "default", fit: "cover", label: "Obsidian Horizon" },
+    widgets: { card_bg: "rgba(11, 13, 20, 0.82)", card_border: "rgba(255, 255, 255, 0.14)", accent: "#96afff", glow: "rgba(150, 175, 255, 0.36)", clock_style: "studio-clean", radius_scale: 1.0 },
   },
   {
     id: "apex-gt",
@@ -127,7 +142,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     version: "1.0.0",
     category: "Motorsport",
     description: "Carbon-crimson tachometer notch, alloy-spoke caliper wheel, and dark cockpit glass.",
-    surfaces: ["notch", "dock", "settings", "wallpaper"],
+    surfaces: ["notch", "dock", "settings", "wallpaper", "widgets"],
     builtin: true,
     tokens: {
       accent: "#ff3b4e",
@@ -141,6 +156,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     dock: { wheel_style: "alloy-caliper", rim_accent: "#ff3b4e", builtin_emblem: "apex-gt" },
     settings: { card_tint: "rgba(255, 59, 78, 0.08)", backdrop_style: "carbon-cockpit" },
     wallpaper: { media_kind: "css", builtin_preset: "apex-gt", fit: "cover", label: "Carbon Horizon Grid" },
+    widgets: { card_bg: "rgba(18, 16, 21, 0.86)", card_border: "rgba(255, 72, 92, 0.36)", accent: "#ff3b4e", glow: "rgba(255, 59, 78, 0.48)", clock_style: "cockpit-mono", radius_scale: 0.92 },
   },
   {
     id: "solar-ki",
@@ -149,7 +165,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     version: "1.0.0",
     category: "Anime Energy",
     description: "Radiant amber-gold Ki energy orb, luminous star-core radial wheel, and twilight aura.",
-    surfaces: ["notch", "dock", "settings", "wallpaper"],
+    surfaces: ["notch", "dock", "settings", "wallpaper", "widgets"],
     builtin: true,
     tokens: {
       accent: "#ffb326",
@@ -163,6 +179,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     dock: { wheel_style: "star-core", rim_accent: "#ffb326", builtin_emblem: "solar-ki" },
     settings: { card_tint: "rgba(255, 179, 38, 0.09)", backdrop_style: "twilight-aura" },
     wallpaper: { media_kind: "css", builtin_preset: "solar-ki", fit: "cover", label: "Twilight Ki Aura" },
+    widgets: { card_bg: "rgba(19, 16, 34, 0.84)", card_border: "rgba(255, 190, 64, 0.38)", accent: "#ffb326", glow: "rgba(255, 146, 24, 0.52)", clock_style: "aura-radiant", radius_scale: 1.08 },
   },
   {
     id: "chrono-core",
@@ -171,7 +188,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     version: "1.0.0",
     category: "Sci-Fi Dial",
     description: "Emerald-core reactor emblem, sci-fi chronometer radial dial, and laboratory glass.",
-    surfaces: ["notch", "dock", "settings", "wallpaper"],
+    surfaces: ["notch", "dock", "settings", "wallpaper", "widgets"],
     builtin: true,
     tokens: {
       accent: "#3df58a",
@@ -185,6 +202,7 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     dock: { wheel_style: "chrono-dial", rim_accent: "#3df58a", builtin_emblem: "chrono-core" },
     settings: { card_tint: "rgba(61, 245, 138, 0.08)", backdrop_style: "emerald-lab" },
     wallpaper: { media_kind: "css", builtin_preset: "chrono-core", fit: "cover", label: "Emerald Reactor Grid" },
+    widgets: { card_bg: "rgba(8, 20, 14, 0.85)", card_border: "rgba(74, 248, 148, 0.36)", accent: "#3df58a", glow: "rgba(61, 245, 138, 0.48)", clock_style: "chrono-dial", radius_scale: 1.0 },
   },
 ];
 
@@ -203,6 +221,12 @@ export function resolveBuiltinSurface(surface: ActiveSkinSurface, skinId: string
     builtin_emblem: pack.dock?.builtin_emblem ?? null,
     card_tint: pack.settings?.card_tint ?? null,
     backdrop_style: pack.settings?.backdrop_style ?? null,
+    widgets_card_bg: pack.widgets?.card_bg ?? null,
+    widgets_card_border: pack.widgets?.card_border ?? null,
+    widgets_accent: pack.widgets?.accent ?? null,
+    widgets_glow: pack.widgets?.glow ?? null,
+    widgets_clock_style: pack.widgets?.clock_style ?? null,
+    widgets_radius_scale: pack.widgets?.radius_scale ?? null,
   };
 }
 
@@ -234,7 +258,7 @@ export const skinsApi = {
     if (browserPreview) {
       return skinId === "default"
         ? { ...defaultSkinSlots }
-        : { ...defaultSkinSlots, notch: skinId, dock: skinId, settings: skinId, wallpaper: skinId };
+        : { ...defaultSkinSlots, notch: skinId, dock: skinId, settings: skinId, wallpaper: skinId, widgets: skinId };
     }
     return call<SkinSlots>("skins_apply_pack", { skinId });
   },

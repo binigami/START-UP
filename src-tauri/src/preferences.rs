@@ -66,6 +66,7 @@ pub(crate) fn change_on_main(
     crate::focus::configure(app,&value);
     crate::phone_bridge::configure(app,&value);
     crate::wallpaper::configure(app, &value);
+    crate::widgets::configure(app, &value);
     crate::media::after_commit(app, previous.as_deref(), &value);
     // Do not hold the JSON store lock across desktop/WebView calls.
     let result = app.state::<Desktop>().refresh(app, &value, glide);

@@ -848,3 +848,38 @@ Nothing committed or pushed. Branch `dev/notch-tray-fixes` has all changes in th
   - Protected assets (`public/cat_sleeping.json`, `public/vendor/lottie.min.js`) diff: empty.
 - **Deliberate defaults:** Custom video wallpapers stay strictly `muted = true`, `loop = true`, `playsInline = true` for reliable non-focusable WebView2 autoplay; narrow single-file `allow_file` grants remain active per validated file so Custom → Skin → Custom round-trips never hit Tauri's permanent `forbid_file` block.
 - **Remaining live Windows 11 checks:** Live pick of a local `.mp4`/`.webm` + immediate switch back to Skin mode without lockout; rapid 5× live skin hot-swap behind desktop icons without Off → On toggle; live Custom Video → Skin → Custom Video playback verification on Windows 11 24H2.
+
+
+---
+
+## 2026-12-22 — Step 22 (Living-Glass Desktop Widgets Engine: Single-WebView Desktop-Layer Host, 5 Interactive Widgets, Drag-and-Snap Layout, Quick Scratchpad & Pinned Snippets, and `.startskin` Widgets Slot Integration)
+
+- **What changed:**
+  - **Windows Desktop-Layer Widgets Host & System Glance (`src-tauri/src/platform/windows/widgets_host.rs`, `platform/windows/mod.rs`):**
+    - Isolated all Win32 desktop-layer calls inside `platform/windows/widgets_host.rs`: positions the transparent, frameless `widgets` window across the target monitor work area (`GetMonitorInfoW`) at `HWND_BOTTOM` with `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT` (never shown in `Alt+Tab` / `Win+Tab`, never rises above normal application windows, zero `SetWindowRgn`).
+    - Implemented zero-`SetWindowRgn` selective click-through (`point_in_any_widget_rect` + `set_click_through`) so empty desktop space stays click-through for desktop icons/context menus while hovering an active widget or enabling **Arrange Widgets** edit mode makes controls, Quick Scratchpad, and drag handles interactive.
+    - Implemented lightweight native system glance (`sample_system_glance`) using `GetSystemTimes`, `GlobalMemoryStatusEx`, and `GetSystemPowerStatus` (zero WMI / PowerShell subprocess spawning, honest metrics only).
+  - **Backend Widgets Engine, Settings & `.startskin` Widgets Slot (`src-tauri/src/widgets.rs`, `settings/widget_fields.rs`, `settings.rs`, `skins/{manifest,builtin,mod}.rs`, `preferences.rs`, `focus.rs`, `media_hud/mod.rs`, `lib.rs`, `capabilities/default.json`):**
+    - Enforced **Single-WebView RAM discipline (`0 MB RAM / 0% CPU` when off)**: creates one lazy `widgets` WebView only when `widgets_enabled && any widget enabled`, stops the cursor/occlusion watcher thread and destroys the window cleanly on disable or exit.
+    - Added leniently-deserialized widget settings (`widgets_enabled: false`, `widgets_locked: false`, `widgets_snap_grid: 12`, `widgets_opacity: 0.92` clamped `0.5..=1.0`, `widgets_monitor: "primary"`, `widgets_items` for 5 built-in widgets: `clock`, `system`, `media`, `scratchpad`, `focus`, `scratchpad_text` capped `<= 16 KiB`, `pinned_snippets` capped max 24 / `<= 1024` chars each).
+    - Upgraded `.startskin` (`manifest.rs`, `builtin.rs`, `mod.rs`) with validated `WidgetsSkinConfig` (`card_bg`, `card_border`, `accent`, `glow`, `clock_style`, `radius_scale`) across all 4 built-in packs (`default`, `apex-gt`, `solar-ki`, `chrono-core`), added `"widgets"` to `capabilities/default.json`, `focus_action`, `media_action`, and `skins_resolved_surface`, and wired `skins_apply_slot` / `skins_apply_pack` / `skins_delete` to hot-swap live desktop widgets immediately.
+    - Added caller-guarded Tauri commands: `widgets_state`, `widgets_update_layout`, `widgets_scratchpad_save`, `widgets_copy_snippet`, `widgets_system_glance`, and `widgets_set_edit_mode`.
+  - **Dedicated Living-Glass Widgets Surface (`public/widgets.html`, `public/surface/widgets.{css,js}`):**
+    - Strict-CSP, zero-WebGL, zero-`innerHTML` canvas rendering all 5 interactive widgets with `--skin-*` tokens, pointer-tracking rim glow, 12px drag-and-snap positioning with bounds clamping, Quick Scratchpad debounced save + 1-click Pinned Snippets clipboard copy (`"Copied ✓"` flash + inline `+ Add` / `×`), Media & Focus live controls, and immediate timer/animation pause on `widgets:power_state { occluded: true }` or `reduce_motion_mode: "on"`.
+  - **Settings UI (`src/services/widgets.ts`, `src/services/skins.ts`, `src/features/settings/components/{WidgetsStudio,SkinsStudio,Sidebar,Icon}.tsx`, `SettingsApp.tsx`, `types.ts`, `settings.css`):**
+    - Unlocked the **`Widgets`** slot in `SkinsStudio` Mix & Match bar and per-pack skin cards (leaving only `Taskbar` as `"Coming Soon"`).
+    - Added the **Widgets** Studio tab (`07 / 10`) with master enable toggle (`"Single lightweight canvas · 0 MB RAM when off"`), live skin-themed layout preview, 5 widget toggles, Lock Positions, Opacity slider (`50%–100%`), Arrange Widgets, Reset Layout, and Pinned Snippets Manager synced via `useSettings.ts`'s `sync(snapshot)`.
+- **Exact files touched:**
+  - Added: `src-tauri/src/platform/windows/widgets_host.rs`, `src-tauri/src/settings/widget_fields.rs`, `src-tauri/src/widgets.rs`, `public/widgets.html`, `public/surface/widgets.css`, `public/surface/widgets.js`, `src/services/widgets.ts`, `src/features/settings/components/WidgetsStudio.tsx`, `tests/step22-widgets.py`.
+  - Modified: `src-tauri/capabilities/default.json`, `src-tauri/src/platform/windows/mod.rs`, `src-tauri/src/settings.rs`, `src-tauri/src/skins/{manifest,builtin,mod}.rs`, `src-tauri/src/preferences.rs`, `src-tauri/src/focus.rs`, `src-tauri/src/media_hud/mod.rs`, `src-tauri/src/lib.rs`, `src/services/skins.ts`, `src/features/settings/{types.ts,SettingsApp.tsx,settings.css}`, `src/features/settings/components/{Icon,Sidebar,SkinsStudio}.tsx`, `tests/step20-skins.py`, `docs/{STARTSKIN_SPEC,FOLDER_STRUCTURE,PROGRESS}.md`.
+- **Verification counts:**
+  - `npm run typecheck`: PASS
+  - `npm run build` + CSP & `dist/` local asset check (`dist/widgets.html`, `dist/surface/widgets.{js,css}`): PASS (0 external CDN hits, 0 `innerHTML`)
+  - Node geometry tests: `step9-wheel-math.mjs` 5/5 PASS; `step13-media-ring.mjs` PASS
+  - All 21 Chromium Playwright suites sequentially: **21/21 PASS** (`step22-widgets.py` 3/3 PASS, `step20-skins.py` 3/3 PASS, `step21-wallpaper.py` 5/5 PASS, plus all 18 existing suites)
+  - `cargo test --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --lib`: **199/199 PASS** (4 new tests in `widgets::tests`)
+  - `cargo clippy --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --all-targets -- -D warnings`: PASS (0 warnings)
+  - `cargo build --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup`: PASS (`D:\Caches\cargo-target\debug\startup.exe`, **25,525,248 bytes** @ `2026-12-22 01:10:04 AM`)
+  - Protected assets (`public/cat_sleeping.json`, `public/vendor/lottie.min.js`) diff: empty; attribution scan: 0 hits.
+- **Deliberate defaults:** `widgets_enabled = false` (0 MB RAM / 0% CPU until enabled); `widgets_locked = false`; `widgets_snap_grid = 12`; `widgets_opacity = 0.92`; `widgets_monitor = "primary"`; all 5 widgets enabled by default once master toggle is turned on.
+- **Remaining live Windows 11 checks:** Verify live `HWND_BOTTOM` Z-order behind normal app windows and above Live Wallpaper, selective desktop click-through over empty desktop icons vs. active widgets (typing in Quick Scratchpad, 1-click snippet copy, drag-and-snap), live occlusion auto-pause when maximizing/fullscreening an app, and live clean WebView2 teardown when toggling Desktop Widgets off.

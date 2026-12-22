@@ -15,6 +15,7 @@ mod shells;
 mod skins;
 mod studio;
 mod wallpaper;
+mod widgets;
 #[cfg(windows)]
 mod tray;
 
@@ -54,10 +55,14 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     app.manage(platform::power_tier::Meter::default());
     app.manage(studio::Studio::default());
     app.manage(wallpaper::WallpaperManager::default());
+    app.manage(widgets::WidgetsManager::default());
     app.manage(media_hud::start(app,&saved));
     media::on_start(app, &saved, loaded.allow_cache_sweep);
     if saved.wallpaper_enabled {
         wallpaper::configure(app, &saved);
+    }
+    if saved.widgets_enabled {
+        widgets::configure(app, &saved);
     }
     let desktop = shells::Desktop::start(app, &saved)?;
     app.manage(desktop);
@@ -121,6 +126,12 @@ pub fn run() {
             wallpaper::wallpaper_clear_media,
             wallpaper::wallpaper_set_paused,
             wallpaper::wallpaper_report_error,
+            widgets::widgets_state,
+            widgets::widgets_update_layout,
+            widgets::widgets_scratchpad_save,
+            widgets::widgets_copy_snippet,
+            widgets::widgets_system_glance,
+            widgets::widgets_set_edit_mode,
             media_hud::media_finish,
             media_hud::media_action,
             media::pick_live_video,
@@ -164,6 +175,7 @@ pub fn run() {
                 focus::stop(app);
                 phone_bridge::stop(app);
                 wallpaper::stop(app);
+                widgets::stop(app);
                 media_hud::stop(app);
                 if let Some(monitor) = app.try_state::<shells::Desktop>() {
                     monitor.stop();

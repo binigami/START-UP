@@ -1,0 +1,515 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: #f0f2f9;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.widgets-stage {
+  --skin-card-bg: rgba(11, 13, 20, 0.82);
+  --skin-card-border: rgba(255, 255, 255, 0.14);
+  --skin-accent: #96afff;
+  --skin-accent-soft: rgba(150, 175, 255, 0.20);
+  --skin-glow: rgba(150, 175, 255, 0.36);
+  --skin-radius-scale: 1;
+  --widget-opacity: 0.92;
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: transparent;
+}
+
+.widgets-canvas {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.widgets-stage[data-edit-mode="true"] .widgets-canvas::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(color-mix(in srgb, var(--skin-accent) 26%, transparent) 1px, transparent 1px);
+  background-size: 12px 12px;
+  pointer-events: none;
+  opacity: 0.55;
+}
+
+.wg-card {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  border-radius: calc(18px * var(--skin-radius-scale));
+  background:
+    radial-gradient(
+      240px circle at var(--mx, 50%) var(--my, 0%),
+      color-mix(in srgb, var(--skin-accent) 18%, transparent),
+      transparent 72%
+    ),
+    linear-gradient(
+      160deg,
+      color-mix(in srgb, var(--skin-card-bg) 96%, #ffffff 4%),
+      var(--skin-card-bg)
+    );
+  border: 1px solid var(--skin-card-border);
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.42),
+    0 0 0 1px rgba(255, 255, 255, 0.04) inset,
+    0 0 28px -12px var(--skin-glow);
+  backdrop-filter: blur(22px) saturate(135%);
+  opacity: var(--widget-opacity);
+  overflow: hidden;
+  transition: border-color 180ms ease, box-shadow 180ms ease, opacity 180ms ease;
+}
+
+.wg-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: radial-gradient(
+    180px circle at var(--mx, 50%) var(--my, 0%),
+    var(--skin-accent),
+    transparent 70%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: 0.45;
+  transition: opacity 200ms ease;
+}
+
+.wg-card:hover::after {
+  opacity: 0.9;
+}
+
+.wg-card.dragging {
+  z-index: 50;
+  border-color: var(--skin-accent);
+  box-shadow:
+    0 22px 48px rgba(0, 0, 0, 0.56),
+    0 0 36px -8px var(--skin-glow);
+  transition: none;
+}
+
+.wg-handle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px 5px;
+  cursor: grab;
+  flex-shrink: 0;
+}
+
+.widgets-stage[data-locked="true"] .wg-handle {
+  cursor: default;
+}
+
+.wg-card.dragging .wg-handle {
+  cursor: grabbing;
+}
+
+.wg-title {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: rgba(235, 240, 255, 0.64);
+}
+
+.wg-grip {
+  width: 24px;
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--skin-accent) 45%, rgba(255, 255, 255, 0.2));
+  opacity: 0.65;
+}
+
+.widgets-stage[data-locked="true"] .wg-grip {
+  opacity: 0.22;
+}
+
+.wg-body {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+}
+
+/* 1. Studio Clock & Date */
+.wg-clock-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.wg-clock-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wg-clock-time {
+  font-size: 38px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 22px var(--skin-glow);
+}
+
+.widgets-stage[data-clock-style="cockpit-mono"] .wg-clock-time,
+.widgets-stage[data-clock-style="chrono-dial"] .wg-clock-time {
+  font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+  letter-spacing: -0.02em;
+}
+
+.widgets-stage[data-clock-style="aura-radiant"] .wg-clock-time {
+  color: #fff6e0;
+  text-shadow: 0 0 26px var(--skin-glow);
+}
+
+.wg-clock-date {
+  font-size: 12px;
+  color: rgba(226, 232, 248, 0.72);
+  letter-spacing: 0.01em;
+}
+
+.wg-clock-ring {
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+}
+
+.wg-ring-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.1);
+  stroke-width: 4;
+}
+
+.wg-ring-arc {
+  fill: none;
+  stroke: var(--skin-accent);
+  stroke-width: 4;
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+  transform-origin: 50% 50%;
+  transition: stroke-dashoffset 220ms linear;
+}
+
+.wg-ring-sec {
+  fill: rgba(240, 244, 255, 0.82);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+/* 2. System Glance */
+.wg-metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.wg-metric-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wg-metric-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 11.5px;
+}
+
+.wg-metric-label {
+  color: rgba(226, 232, 248, 0.72);
+  font-weight: 500;
+}
+
+.wg-metric-val {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: #f4f7ff;
+}
+
+.wg-bar-track {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.wg-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--skin-accent), color-mix(in srgb, var(--skin-accent) 60%, #ffffff));
+  box-shadow: 0 0 10px var(--skin-glow);
+  transition: width 260ms ease;
+}
+
+/* 3. Now Playing Mini-Card */
+.wg-media-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.wg-media-art {
+  width: 52px;
+  height: 52px;
+  border-radius: 11px;
+  background:
+    radial-gradient(circle at 30% 25%, var(--skin-accent-soft), rgba(14, 17, 26, 0.92));
+  border: 1px solid var(--skin-card-border);
+  object-fit: cover;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--skin-accent);
+  font-size: 18px;
+}
+
+.wg-media-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wg-media-title {
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wg-media-artist {
+  font-size: 11px;
+  color: rgba(220, 228, 246, 0.68);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wg-media-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.wg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f0f2f9;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, transform 100ms ease;
+}
+
+.wg-btn:hover {
+  background: color-mix(in srgb, var(--skin-accent) 22%, rgba(255, 255, 255, 0.08));
+  border-color: color-mix(in srgb, var(--skin-accent) 55%, transparent);
+}
+
+.wg-btn:active {
+  transform: scale(0.96);
+}
+
+.wg-btn.primary {
+  background: color-mix(in srgb, var(--skin-accent) 28%, rgba(255, 255, 255, 0.08));
+  border-color: color-mix(in srgb, var(--skin-accent) 60%, transparent);
+}
+
+/* 4. Quick Scratchpad & Pinned Snippets */
+.wg-scratchpad-body {
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.wg-textarea {
+  width: 100%;
+  flex: 1;
+  min-height: 76px;
+  resize: none;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(5, 7, 12, 0.45);
+  color: #f0f2f9;
+  padding: 8px 10px;
+  font: 12px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  outline: none;
+  user-select: text;
+}
+
+.wg-textarea:focus {
+  border-color: var(--skin-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--skin-accent) 22%, transparent);
+}
+
+.wg-snippets-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  max-height: 64px;
+  overflow-y: auto;
+}
+
+.wg-snip-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--skin-accent) 36%, rgba(255, 255, 255, 0.14));
+  background: color-mix(in srgb, var(--skin-accent) 14%, rgba(255, 255, 255, 0.05));
+  color: #eef3ff;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wg-snip-pill:hover {
+  background: color-mix(in srgb, var(--skin-accent) 26%, rgba(255, 255, 255, 0.08));
+}
+
+.wg-snip-pill.copied {
+  border-color: #3df58a;
+  background: rgba(61, 245, 138, 0.22);
+  color: #d8ffea;
+}
+
+.wg-snip-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: rgba(240, 244, 255, 0.65);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+
+.wg-snip-del:hover {
+  background: rgba(255, 80, 95, 0.25);
+  color: #fff;
+}
+
+.wg-snip-add-form {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.wg-snip-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 7px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(6, 8, 14, 0.62);
+  color: #f0f2f9;
+  font-size: 11px;
+  outline: none;
+  user-select: text;
+}
+
+.wg-snip-input:focus {
+  border-color: var(--skin-accent);
+}
+
+/* 5. Focus Mini-Ring */
+.wg-focus-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.wg-focus-ring {
+  width: 72px;
+  height: 72px;
+  flex-shrink: 0;
+}
+
+.wg-focus-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wg-focus-phase {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--skin-accent);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.wg-focus-time {
+  font-size: 24px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.wg-focus-actions {
+  display: flex;
+  gap: 6px;
+}
+
+/* Pause / Reduced Motion */
+.widgets-stage[data-occluded="true"] *,
+.widgets-stage[data-occluded="true"] *::before,
+.widgets-stage[data-occluded="true"] *::after,
+.widgets-stage[data-reduced-motion="true"] *,
+.widgets-stage[data-reduced-motion="true"] *::before,
+.widgets-stage[data-reduced-motion="true"] *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+}

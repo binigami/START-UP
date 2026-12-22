@@ -78,6 +78,22 @@ pub struct WallpaperSkinConfig {
     pub label: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct WidgetsSkinConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_bg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_border: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_scale: Option<f64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SkinManifest {
     pub schema: u32,
@@ -97,9 +113,9 @@ pub struct SkinManifest {
     pub settings: Option<SettingsSkinConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wallpaper: Option<WallpaperSkinConfig>,
-    // Forward-compatible future surface metadata preserved declaratively.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub widgets: Option<serde_json::Value>,
+    pub widgets: Option<WidgetsSkinConfig>,
+    // Forward-compatible future surface metadata preserved declaratively.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taskbar: Option<serde_json::Value>,
 }
@@ -385,6 +401,27 @@ pub fn parse_and_validate(bytes: &[u8], allow_builtin_fields: bool) -> Result<Sk
         }
         if !allow_builtin_fields {
             wp.builtin_preset = None;
+        }
+    }
+
+    if let Some(wg) = &mut m.widgets {
+        if let Some(bg) = &wg.card_bg {
+            wg.card_bg = Some(validate_color_token("widgets.card_bg", bg)?);
+        }
+        if let Some(border) = &wg.card_border {
+            wg.card_border = Some(validate_color_token("widgets.card_border", border)?);
+        }
+        if let Some(accent) = &wg.accent {
+            wg.accent = Some(validate_color_token("widgets.accent", accent)?);
+        }
+        if let Some(glow) = &wg.glow {
+            wg.glow = Some(validate_color_token("widgets.glow", glow)?);
+        }
+        if let Some(style) = &wg.clock_style {
+            wg.clock_style = Some(validate_short_ident("widgets.clock_style", style)?);
+        }
+        if let Some(rs) = wg.radius_scale {
+            wg.radius_scale = Some(validate_radius_scale(rs)?);
         }
     }
 

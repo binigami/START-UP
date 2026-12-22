@@ -17,10 +17,10 @@ const ACTIVE_SURFACES: { id: ActiveSkinSurface; label: string }[] = [
   { id: "dock", label: "Dock" },
   { id: "settings", label: "Settings" },
   { id: "wallpaper", label: "Wallpaper" },
+  { id: "widgets", label: "Widgets" },
 ];
 
 const FUTURE_SURFACES: { id: string; label: string }[] = [
-  { id: "widgets", label: "Widgets" },
   { id: "taskbar", label: "Taskbar" },
 ];
 
@@ -107,6 +107,7 @@ export function SkinsStudio({ s, change }: { s: Settings; change: Patch }) {
             dock: pack?.surfaces.includes("dock") ? skinId : slots.dock,
             settings: pack?.surfaces.includes("settings") ? skinId : slots.settings,
             wallpaper: pack?.surfaces.includes("wallpaper") ? skinId : slots.wallpaper,
+            widgets: pack?.surfaces.includes("widgets") ? skinId : slots.widgets,
           };
     if (browserPreview) {
       change({ skin_slots: nextSlots });
@@ -191,7 +192,7 @@ export function SkinsStudio({ s, change }: { s: Settings; change: Patch }) {
         <div className="skins-mix-head">
           <div className="cv-kicker">MIX &amp; MATCH SURFACE SLOTS</div>
           <span className="skins-mix-summary" data-testid="skins-mix-summary">
-            Notch: <b>{nameOf(slots.notch)}</b> · Dock: <b>{nameOf(slots.dock)}</b> · Settings: <b>{nameOf(slots.settings)}</b> · Wallpaper: <b>{nameOf(slots.wallpaper)}</b>
+            Notch: <b>{nameOf(slots.notch)}</b> · Dock: <b>{nameOf(slots.dock)}</b> · Settings: <b>{nameOf(slots.settings)}</b> · Wallpaper: <b>{nameOf(slots.wallpaper)}</b> · Widgets: <b>{nameOf(slots.widgets)}</b>
           </span>
         </div>
         <div className="skins-slot-row">
@@ -232,7 +233,8 @@ export function SkinsStudio({ s, change }: { s: Settings; change: Patch }) {
               slots.notch === pack.id &&
               slots.dock === pack.id &&
               slots.settings === pack.id &&
-              slots.wallpaper === pack.id;
+              slots.wallpaper === pack.id &&
+              slots.widgets === pack.id;
             return (
               <article
                 key={pack.id}

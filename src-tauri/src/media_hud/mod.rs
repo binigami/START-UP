@@ -113,7 +113,7 @@ pub async fn media_finish(
     window: WebviewWindow,
     finish: String,
 ) -> Result<(), String> {
-    if !matches!(window.label(), "notch" | "dock" | "settings") {
+    if !matches!(window.label(), "notch" | "dock" | "settings" | "widgets") {
         return Err("local shell or settings window required".into());
     }
     if !matches!(finish.as_str(), "adaptive" | "frosted" | "liquid") {
@@ -132,7 +132,7 @@ pub async fn media_action(
     window: WebviewWindow,
     command: Action,
 ) -> Result<(), String> {
-    if !matches!(window.label(), "notch" | "dock" | "settings") {
+    if !matches!(window.label(), "notch" | "dock" | "settings" | "widgets") {
         return Err("local shell or settings window required".into());
     }
     let (tx, rx) = mpsc::channel();

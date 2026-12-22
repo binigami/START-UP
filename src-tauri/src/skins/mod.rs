@@ -11,7 +11,7 @@ use crate::{
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use manifest::{
     DockSkinConfig, NotchSkinConfig, SettingsSkinConfig, SkinManifest, SkinTokens,
-    WallpaperSkinConfig,
+    WallpaperSkinConfig, WidgetsSkinConfig,
 };
 use serde::Serialize;
 use std::{
@@ -128,6 +128,12 @@ impl SkinStore {
             wallpaper_media_path: None,
             wallpaper_data_url: None,
             wallpaper_fit: None,
+            widgets_card_bg: None,
+            widgets_card_border: None,
+            widgets_accent: None,
+            widgets_glow: None,
+            widgets_clock_style: None,
+            widgets_radius_scale: None,
         };
 
         match surface {
@@ -197,6 +203,16 @@ impl SkinStore {
                     }
                 }
             }
+            "widgets" => {
+                if let Some(wg) = &manifest.widgets {
+                    resolved.widgets_card_bg = wg.card_bg.clone();
+                    resolved.widgets_card_border = wg.card_border.clone();
+                    resolved.widgets_accent = wg.accent.clone();
+                    resolved.widgets_glow = wg.glow.clone();
+                    resolved.widgets_clock_style = wg.clock_style.clone();
+                    resolved.widgets_radius_scale = wg.radius_scale;
+                }
+            }
             _ => {}
         }
 
@@ -248,6 +264,7 @@ pub struct SkinSummary {
     pub dock: Option<DockSkinConfig>,
     pub settings: Option<SettingsSkinConfig>,
     pub wallpaper: Option<WallpaperSkinConfig>,
+    pub widgets: Option<WidgetsSkinConfig>,
 }
 
 impl SkinSummary {
@@ -266,6 +283,7 @@ impl SkinSummary {
             dock: m.dock,
             settings: m.settings,
             wallpaper: m.wallpaper,
+            widgets: m.widgets,
         }
     }
 }
@@ -294,10 +312,16 @@ pub struct ResolvedSurfaceSkin {
     pub wallpaper_media_path: Option<String>,
     pub wallpaper_data_url: Option<String>,
     pub wallpaper_fit: Option<String>,
+    pub widgets_card_bg: Option<String>,
+    pub widgets_card_border: Option<String>,
+    pub widgets_accent: Option<String>,
+    pub widgets_glow: Option<String>,
+    pub widgets_clock_style: Option<String>,
+    pub widgets_radius_scale: Option<f64>,
 }
 
 fn shell_or_settings(win: &WebviewWindow) -> Result<(), String> {
-    if matches!(win.label(), "notch" | "dock" | "settings" | "wallpaper") {
+    if matches!(win.label(), "notch" | "dock" | "settings" | "wallpaper" | "widgets") {
         Ok(())
     } else {
         Err("local shell or settings window required".into())
@@ -365,6 +389,7 @@ pub fn skins_delete(
     )?;
     emit_skins_updated(&app, &updated.skin_slots);
     crate::wallpaper::configure(&app, &updated);
+    crate::widgets::configure(&app, &updated);
     Ok(updated.skin_slots)
 }
 
@@ -404,6 +429,7 @@ pub fn skins_apply_slot(
     )?;
     emit_skins_updated(&app, &updated.skin_slots);
     crate::wallpaper::configure(&app, &updated);
+    crate::widgets::configure(&app, &updated);
     Ok(updated.skin_slots)
 }
 
@@ -436,6 +462,7 @@ pub fn skins_apply_pack(
     )?;
     emit_skins_updated(&app, &updated.skin_slots);
     crate::wallpaper::configure(&app, &updated);
+    crate::widgets::configure(&app, &updated);
     Ok(updated.skin_slots)
 }
 
@@ -450,7 +477,7 @@ pub fn skins_resolved_surface(
     let surface_norm = surface.trim().to_ascii_lowercase();
     if !matches!(
         surface_norm.as_str(),
-        "notch" | "dock" | "settings" | "wallpaper"
+        "notch" | "dock" | "settings" | "wallpaper" | "widgets"
     ) {
         return Err(format!("Unsupported live skin surface '{surface}'."));
     }

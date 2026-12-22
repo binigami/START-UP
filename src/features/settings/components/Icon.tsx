@@ -31,6 +31,7 @@ const paths = {
   shield: "m12 2 8 3v6c0 5-5 9-8 11-3-2-8-6-8-11V5l8-3Zm-4 10 3 3 5-6",
   arrow: "m5 12 14 0m-6-6 6 6-6 6",
   phone: "M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm4 15h2",
+  widgets: "M4 4h7v7H4zM13 4h7v5h-7zM13 11h7v9h-7zM4 13h7v7H4z",
 };
 export type IconName = keyof typeof paths;
 export function Icon({ name, size = 17 }: { name: IconName; size?: number }) {

@@ -127,9 +127,9 @@ def test_settings_skins_studio_mix_and_match_and_import_error(page):
     for pack_id in ("default", "apex-gt", "solar-ki", "chrono-core"):
         expect(page.locator(f"[data-skin-card='{pack_id}']")).to_be_visible()
 
-    # Future Coming Soon pills visible (Wallpaper unlocked in Step 21)
+    # Future Coming Soon pills visible (Wallpaper unlocked in Step 21, Widgets unlocked in Step 22)
     expect(page.locator("[data-surface-slot='wallpaper']")).to_be_visible()
-    expect(page.get_by_text("Widgets Coming Soon")).to_be_visible()
+    expect(page.locator("[data-surface-slot='widgets']")).to_be_visible()
     expect(page.get_by_text("Taskbar Coming Soon")).to_be_visible()
 
     # Mix & Match: Notch = solar-ki, Dock = chrono-core, Settings = apex-gt

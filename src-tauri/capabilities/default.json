@@ -5,7 +5,8 @@
   "windows": [
     "notch",
     "dock",
-    "wallpaper"
+    "wallpaper",
+    "widgets"
   ],
   "permissions": [
     "core:event:allow-listen",
