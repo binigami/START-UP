@@ -93,6 +93,10 @@ fn widgets_changed(a: &Settings, b: &Settings) -> bool {
 
 fn taskbar_changed(a: &Settings, b: &Settings) -> bool {
     a.taskbar_enabled != b.taskbar_enabled
+        || a.taskbar_mode != b.taskbar_mode
+        || a.taskbar_auto_slim != b.taskbar_auto_slim
+        || a.taskbar_reclaim_work_area != b.taskbar_reclaim_work_area
+        || a.taskbar_icon_style != b.taskbar_icon_style
         || a.taskbar_shape != b.taskbar_shape
         || a.taskbar_hide_native != b.taskbar_hide_native
         || a.taskbar_wave_effect != b.taskbar_wave_effect
@@ -104,6 +108,8 @@ fn taskbar_changed(a: &Settings, b: &Settings) -> bool {
         || a.taskbar_dynamic_maximized != b.taskbar_dynamic_maximized
         || a.taskbar_maximized_style != b.taskbar_maximized_style
         || a.start_drawer_enabled != b.start_drawer_enabled
+        || a.start_menu_win_key != b.start_menu_win_key
+        || a.start_menu_alt_space != b.start_menu_alt_space
         || a.start_drawer_pinned != b.start_drawer_pinned
         || a.reduce_motion_mode != b.reduce_motion_mode
         || a.skin_slots.taskbar != b.skin_slots.taskbar

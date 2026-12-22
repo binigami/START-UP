@@ -13,17 +13,18 @@ use crate::{
     settings::{
         taskbar_fields::{
             clamp_taskbar_opacity, is_safe_app_target, normalize_hex_tint,
-            normalize_maximized_style, normalize_taskbar_shape, normalize_taskbar_style,
-            sanitize_pinned_apps, PinnedApp,
+            normalize_maximized_style, normalize_taskbar_icon_style, normalize_taskbar_mode,
+            normalize_taskbar_shape, normalize_taskbar_style, sanitize_pinned_apps, PinnedApp,
         },
         Reduce, Settings, Store,
     },
     skins::{manifest::SkinTokens, SkinStore},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    path::Path,
+    fs,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -36,6 +37,109 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 const START_DRAWER_WIDTH: i32 = 620;
 const START_DRAWER_HEIGHT: i32 = 560;
 const APP_CACHE_TTL_SECS: u64 = 45;
+const RECOVERY_MARKER_FILE: &str = "taskbar_recovery.json";
+
+/// Tiny crash-recovery marker written ONLY while we actively hide `Shell_TrayWnd` or reclaim
+/// `SPI_SETWORKAREA`, and deleted immediately on clean restore.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskbarRecoveryMarker {
+    pub native_taskbar_hidden: bool,
+    #[serde(default)]
+    pub saved_appbar_state: Option<u32>,
+    pub saved_work_area: Option<[i32; 4]>,
+}
+
+pub fn recovery_marker_path(config_dir: &Path) -> PathBuf {
+    config_dir.join(RECOVERY_MARKER_FILE)
+}
+
+pub fn write_recovery_marker(path: &Path, marker: &TaskbarRecoveryMarker) -> bool {
+    if !marker.native_taskbar_hidden
+        && marker.saved_work_area.is_none()
+        && marker.saved_appbar_state.is_none()
+    {
+        clear_recovery_marker(path);
+        return true;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if read_recovery_marker(path).as_ref() == Some(marker) {
+        return true;
+    }
+    let Ok(json) = serde_json::to_vec(marker) else {
+        return false;
+    };
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json)
+        .and_then(|_| fs::rename(tmp, path))
+        .is_ok()
+}
+
+pub fn read_recovery_marker(path: &Path) -> Option<TaskbarRecoveryMarker> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn clear_recovery_marker(path: &Path) {
+    let _ = fs::remove_file(path);
+}
+
+fn app_recovery_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|d| recovery_marker_path(&d))
+}
+
+// Serialize every Explorer mutation. A stale watcher or pending WebView build
+// may finish after Quit or Restore starts, but cannot hide Explorer again.
+#[cfg(windows)]
+use crate::platform::windows::taskbar_host as host;
+
+#[cfg(windows)]
+static SHELL_ENABLED: Mutex<bool> = Mutex::new(false);
+static EXITING: AtomicBool = AtomicBool::new(false);
+
+pub fn begin_shutdown() {
+    EXITING.store(true, Ordering::Release);
+}
+
+pub fn recover_from_unclean_exit(app: &AppHandle) {
+    if app_recovery_path(app).is_some_and(|p| p.exists()) {
+        restore_native_taskbar_and_workarea_sync(app);
+    }
+}
+
+pub fn restore_native_taskbar_and_workarea_sync(app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        let mut enabled = SHELL_ENABLED.lock().unwrap_or_else(|e| e.into_inner());
+        *enabled = false;
+        let path = app_recovery_path(app);
+        if let Some(marker) = path.as_deref().and_then(read_recovery_marker) {
+            if let Some(state) = marker.saved_appbar_state {
+                host::seed_appbar(state);
+            }
+            if let Some(rect) = marker.saved_work_area {
+                host::seed_saved_work_area(rect);
+            }
+        }
+        let restored = (0..3).any(|attempt| {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(50));
+            }
+            host::restore_native_taskbar()
+        });
+        if restored {
+            if let Some(path) = path {
+                clear_recovery_marker(&path);
+            }
+        } else {
+            eprintln!("[taskbar] Explorer restore pending, retaining recovery marker");
+        }
+    }
+}
 
 /// Pure ARGB -> Win32 `0xAABBGGRR` packer for native DWM backdrop tinting.
 pub fn pack_accent_abgr(hex: &str, opacity: f32) -> u32 {
@@ -82,7 +186,14 @@ pub struct PinnedAppWithIcon {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WindowEntry {
+    pub hwnd: usize,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TaskbarRunningApp {
+    pub windows: Vec<WindowEntry>,
     pub hwnd: usize,
     pub pid: u32,
     pub title: String,
@@ -175,7 +286,10 @@ pub fn merge_pinned_and_running(
                 is_active: r.is_active,
                 is_minimized: r.is_minimized,
                 hwnd: Some(r.hwnd),
-                icon_data_url: r.icon_data_url.clone().or_else(|| pin.icon_data_url.clone()),
+                icon_data_url: r
+                    .icon_data_url
+                    .clone()
+                    .or_else(|| pin.icon_data_url.clone()),
             });
         } else {
             out.push(MergedTaskbarItem {
@@ -215,12 +329,11 @@ pub fn merge_pinned_and_running(
 }
 
 /// Pure safe filter for Start Menu app search results.
-pub fn filter_start_apps(
-    apps: &[StartAppEntry],
-    query: &str,
-    limit: usize,
-) -> Vec<StartAppEntry> {
-    let q = query.trim().to_ascii_lowercase();
+pub fn filter_start_apps(apps: &[StartAppEntry], query: &str, limit: usize) -> Vec<StartAppEntry> {
+    let mut q = query.trim().to_lowercase();
+    if matches!(q.as_str(), "vs code" | "vscode") {
+        q = "visual studio code".into();
+    }
     let max = limit.min(200);
     let mut scored: Vec<(u8, &StartAppEntry)> = apps
         .iter()
@@ -229,7 +342,7 @@ pub fn filter_start_apps(
             if q.is_empty() {
                 return Some((2, app));
             }
-            let name_l = app.name.to_ascii_lowercase();
+            let name_l = app.name.to_lowercase();
             let cat_l = app.category.to_ascii_lowercase();
             if name_l.starts_with(&q) {
                 Some((0, app))
@@ -249,12 +362,20 @@ pub fn filter_start_apps(
                 .cmp(&b.1.name.to_ascii_lowercase())
         })
     });
-    scored.into_iter().take(max).map(|(_, a)| a.clone()).collect()
+    scored
+        .into_iter()
+        .take(max)
+        .map(|(_, a)| a.clone())
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TaskbarState {
     pub enabled: bool,
+    pub mode: String,
+    pub auto_slim: bool,
+    pub reclaim_work_area: bool,
+    pub icon_style: String,
     pub shape: String,
     pub hide_native: bool,
     pub native_hidden: bool,
@@ -271,6 +392,8 @@ pub struct TaskbarState {
     pub any_maximized: bool,
     pub alignment: String,
     pub start_drawer_enabled: bool,
+    pub start_menu_win_key: bool,
+    pub start_menu_alt_space: bool,
     pub start_drawer_open: bool,
     pub start_drawer_pinned: Vec<PinnedAppWithIcon>,
     pub reduce_motion: bool,
@@ -291,6 +414,8 @@ struct Inner {
     island_hwnd: usize,
     island_spawning: bool,
     island_gen: u64,
+    island_slim: bool,
+    surfaces: Vec<[f64; 5]>,
     drawer_open: bool,
     drawer_spawning: bool,
     drawer_gen: u64,
@@ -301,8 +426,11 @@ struct Inner {
     hotkey_tid: u32,
     hotkey_thread: Option<JoinHandle<()>>,
     hotkey_registered: bool,
+    hotkey_win_key: bool,
+    hotkey_alt_space: bool,
     hotkey_error: Option<String>,
     cached_apps: Option<(Instant, Vec<StartAppEntry>)>,
+    pins_seeded: bool,
 }
 
 impl Inner {
@@ -312,6 +440,8 @@ impl Inner {
 
     fn take_hotkey(&mut self) -> (u32, Option<JoinHandle<()>>) {
         self.hotkey_registered = false;
+        self.hotkey_win_key = false;
+        self.hotkey_alt_space = false;
         (
             std::mem::take(&mut self.hotkey_tid),
             self.hotkey_thread.take(),
@@ -366,7 +496,9 @@ impl TaskbarManager {
             (g.take_watcher(), g.take_hotkey())
         };
         #[cfg(windows)]
-        if crate::platform::windows::taskbar_host::is_native_taskbar_hidden() {
+        if crate::platform::windows::taskbar_host::is_native_taskbar_hidden()
+            || crate::platform::windows::taskbar_host::is_work_area_reclaimed()
+        {
             crate::platform::windows::taskbar_host::restore_native_taskbar();
         }
         if let Some(f) = flag {
@@ -457,9 +589,10 @@ fn resolve_taskbar_colors(
     )
 }
 
-fn enrich_pinned_with_icons(pinned: &[PinnedApp]) -> Vec<PinnedAppWithIcon> {
+fn enrich_pinned_with_icons(app: &AppHandle, pinned: &[PinnedApp]) -> Vec<PinnedAppWithIcon> {
     pinned
         .iter()
+        .filter(|p| verified_target(app, &p.target))
         .map(|p| {
             #[cfg(windows)]
             let icon_data_url =
@@ -473,6 +606,104 @@ fn enrich_pinned_with_icons(pinned: &[PinnedApp]) -> Vec<PinnedAppWithIcon> {
             }
         })
         .collect()
+}
+
+fn effective_shape(s: &Settings) -> String {
+    if normalize_taskbar_mode(&s.taskbar_mode) == "docked" {
+        "docked".into()
+    } else {
+        let raw = normalize_taskbar_shape(&s.taskbar_shape);
+        if raw == "compact" {
+            "compact".into()
+        } else {
+            "island".into()
+        }
+    }
+}
+
+fn discover_initial_windows_pins(mgr: &TaskbarManager) -> Vec<PinnedApp> {
+    #[cfg(windows)]
+    {
+        let mut pins: Vec<PinnedApp> =
+            crate::platform::windows::taskbar_host::discover_windows_taskbar_pins()
+                .into_iter()
+                .filter(|a| is_safe_app_target(&a.target))
+                .map(|a| PinnedApp {
+                    name: a.name,
+                    target: a.target,
+                })
+                .collect();
+        if pins.len() < 12 {
+            for app in cached_apps(mgr) {
+                if pins.len() >= 12 {
+                    break;
+                }
+                if matches!(
+                    app.name.to_lowercase().as_str(),
+                    "microsoft edge"
+                        | "file explorer"
+                        | "microsoft store"
+                        | "terminal"
+                        | "windows terminal"
+                        | "settings"
+                        | "calculator"
+                        | "whatsapp"
+                        | "visual studio code"
+                        | "steam"
+                        | "google chrome"
+                ) && !pins.iter().any(|p| p.name.eq_ignore_ascii_case(&app.name))
+                    && is_safe_app_target(&app.target)
+                {
+                    pins.push(PinnedApp {
+                        name: app.name,
+                        target: app.target,
+                    });
+                }
+            }
+        }
+        sanitize_pinned_apps(pins)
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+fn ensure_pinned_seeded(app: &AppHandle, s: &Settings) -> Vec<PinnedApp> {
+    if !s.start_drawer_pinned.is_empty() {
+        return s.start_drawer_pinned.clone();
+    }
+    let mgr = app.state::<TaskbarManager>();
+    let should_seed = {
+        let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.pins_seeded {
+            false
+        } else {
+            g.pins_seeded = true;
+            true
+        }
+    };
+    if !should_seed {
+        return app
+            .state::<Store>()
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .start_drawer_pinned
+            .clone();
+    }
+    let seeded = discover_initial_windows_pins(&mgr);
+    if seeded.is_empty() {
+        return seeded;
+    }
+    if let Some(store) = app.try_state::<Store>() {
+        let mut cur = store.current.lock().unwrap_or_else(|e| e.into_inner());
+        if cur.start_drawer_pinned.is_empty() {
+            cur.start_drawer_pinned = seeded.clone();
+            let _ = crate::settings::persist(&store.path, cur.clone());
+        }
+    }
+    seeded
 }
 
 pub fn build_state(app: &AppHandle, s: &Settings) -> TaskbarState {
@@ -491,6 +722,8 @@ pub fn build_state(app: &AppHandle, s: &Settings) -> TaskbarState {
         skin_name,
         tokens,
     ) = resolve_taskbar_colors(app, s);
+    let mode = normalize_taskbar_mode(&s.taskbar_mode);
+    let shape = effective_shape(s);
     let effective_style = if !s.taskbar_enabled {
         "normal".into()
     } else {
@@ -511,10 +744,20 @@ pub fn build_state(app: &AppHandle, s: &Settings) -> TaskbarState {
     #[cfg(not(windows))]
     let native_hidden = false;
 
+    let pinned_source = if s.taskbar_enabled || s.start_drawer_enabled {
+        ensure_pinned_seeded(app, s)
+    } else {
+        s.start_drawer_pinned.clone()
+    };
+
     let (user_name, pc_name) = current_user_and_pc();
     TaskbarState {
         enabled: s.taskbar_enabled,
-        shape: normalize_taskbar_shape(&s.taskbar_shape),
+        mode,
+        auto_slim: s.taskbar_auto_slim,
+        reclaim_work_area: s.taskbar_reclaim_work_area,
+        icon_style: normalize_taskbar_icon_style(&s.taskbar_icon_style),
+        shape,
         hide_native: s.taskbar_hide_native,
         native_hidden,
         wave_effect: s.taskbar_wave_effect,
@@ -530,8 +773,10 @@ pub fn build_state(app: &AppHandle, s: &Settings) -> TaskbarState {
         any_maximized,
         alignment,
         start_drawer_enabled: s.start_drawer_enabled,
+        start_menu_win_key: s.start_menu_win_key,
+        start_menu_alt_space: s.start_menu_alt_space,
         start_drawer_open: drawer_open,
-        start_drawer_pinned: enrich_pinned_with_icons(&s.start_drawer_pinned),
+        start_drawer_pinned: enrich_pinned_with_icons(app, &pinned_source),
         reduce_motion: s.reduce_motion_mode == Reduce::On,
         skin_id,
         skin_name,
@@ -545,27 +790,78 @@ pub fn build_state(app: &AppHandle, s: &Settings) -> TaskbarState {
     }
 }
 
-fn ensure_taskbar_island(app: &AppHandle, shape: &str, hide_native: bool) {
+#[cfg(windows)]
+fn apply_work_area_policy(app: &AppHandle, s: &Settings, island_shown: bool) {
+    let mut enabled = SHELL_ENABLED.lock().unwrap_or_else(|e| e.into_inner());
+    if !*enabled || EXITING.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(path) = app_recovery_path(app) else {
+        return;
+    };
+    let hide = island_shown
+        && s.taskbar_enabled
+        && s.taskbar_hide_native
+        && normalize_taskbar_mode(&s.taskbar_mode) == "floating";
+    if !hide {
+        *enabled = false;
+    }
+    if !hide || !s.taskbar_reclaim_work_area && host::saved_appbar().is_some() {
+        if !host::restore_native_taskbar() {
+            return;
+        }
+        clear_recovery_marker(&path);
+        if !hide {
+            return;
+        }
+    }
+    let persist = || {
+        write_recovery_marker(
+            &path,
+            &TaskbarRecoveryMarker {
+                native_taskbar_hidden: true,
+                saved_work_area: host::current_saved_work_area(),
+                saved_appbar_state: host::saved_appbar(),
+            },
+        )
+    };
+    let ready = if s.taskbar_reclaim_work_area {
+        host::reclaim_primary_work_area(persist).is_some()
+    } else {
+        persist()
+    };
+    if ready {
+        host::set_native_taskbar_visible(false);
+    } else {
+        *enabled = false;
+        host::restore_native_taskbar();
+    }
+}
+
+fn ensure_taskbar_island(app: &AppHandle, s: &Settings) {
     let mgr = app.state::<TaskbarManager>();
+    let mode = normalize_taskbar_mode(&s.taskbar_mode);
+    let shape = effective_shape(s);
+    // Both modes reserve transparent popover space. Only the SVG is tinted.
     if let Some(win) = app.get_webview_window("taskbar-island") {
         #[cfg(windows)]
         if let Ok(raw_hwnd) = win.hwnd() {
             let hwnd = raw_hwnd.0 as usize;
-            mgr.inner.lock().unwrap_or_else(|e| e.into_inner()).island_hwnd = hwnd;
-            let shown = crate::platform::windows::taskbar_host::position_and_show_taskbar_island(
-                hwnd, shape,
-            );
-            if shown {
-                let _ = crate::platform::windows::taskbar_host::set_native_taskbar_visible(
-                    !hide_native,
-                );
-            } else if crate::platform::windows::taskbar_host::is_native_taskbar_hidden() {
-                crate::platform::windows::taskbar_host::restore_native_taskbar();
+            {
+                let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+                g.island_hwnd = hwnd;
+                if mode == "docked" || !s.taskbar_auto_slim {
+                    g.island_slim = false;
+                }
             }
+            let shown = crate::platform::windows::taskbar_host::position_and_show_taskbar_island(
+                hwnd, &shape,
+            );
+            apply_work_area_policy(app, s, shown);
         }
         #[cfg(not(windows))]
         {
-            let _ = (shape, hide_native);
+            let _ = (mode, shape);
             let _ = win.show();
         }
         return;
@@ -581,12 +877,16 @@ fn ensure_taskbar_island(app: &AppHandle, shape: &str, hide_native: bool) {
     };
 
     let app_clone = app.clone();
-    let shape_owned = shape.to_string();
+    let shape_owned = shape;
     let _ = thread::Builder::new()
         .name("taskbar-island-spawn".into())
         .spawn(move || {
             #[cfg(windows)]
-            let logical_h = f64::from(crate::platform::windows::taskbar_host::ISLAND_WINDOW_HEIGHT);
+            let logical_h = if shape_owned == "docked" {
+                f64::from(crate::platform::windows::taskbar_host::DOCKED_WINDOW_HEIGHT)
+            } else {
+                f64::from(crate::platform::windows::taskbar_host::ISLAND_WINDOW_HEIGHT)
+            };
             #[cfg(not(windows))]
             let logical_h = 160.0;
 
@@ -614,9 +914,7 @@ fn ensure_taskbar_island(app: &AppHandle, shape: &str, hide_native: bool) {
                     .unwrap_or_else(|e| e.into_inner())
                     .clone()
             });
-            let still_enabled = current_settings
-                .as_ref()
-                .is_some_and(|s| s.taskbar_enabled);
+            let still_enabled = current_settings.as_ref().is_some_and(|s| s.taskbar_enabled);
 
             match res {
                 Ok(win) => {
@@ -630,41 +928,8 @@ fn ensure_taskbar_island(app: &AppHandle, shape: &str, hide_native: bool) {
                         return;
                     }
 
-                    let mut island_shown = false;
-                    #[cfg(windows)]
-                    if let Ok(raw_hwnd) = win.hwnd() {
-                        let hwnd = raw_hwnd.0 as usize;
-                        mgr.inner
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .island_hwnd = hwnd;
-                        island_shown =
-                            crate::platform::windows::taskbar_host::position_and_show_taskbar_island(
-                                hwnd,
-                                &shape_owned,
-                            );
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        island_shown = win.show().is_ok();
-                    }
-
-                    #[cfg(windows)]
-                    if island_shown {
-                        let should_hide = current_settings
-                            .as_ref()
-                            .map(|s| s.taskbar_hide_native)
-                            .unwrap_or(hide_native);
-                        let _ = crate::platform::windows::taskbar_host::set_native_taskbar_visible(
-                            !should_hide,
-                        );
-                    } else if crate::platform::windows::taskbar_host::is_native_taskbar_hidden() {
-                        crate::platform::windows::taskbar_host::restore_native_taskbar();
-                    }
-                    #[cfg(not(windows))]
-                    let _ = island_shown;
-
                     if let Some(s) = current_settings {
+                        ensure_taskbar_island(&app_clone, &s);
                         let st = build_state(&app_clone, &s);
                         let _ = app_clone.emit("taskbar:updated", &st);
                     }
@@ -677,7 +942,9 @@ fn ensure_taskbar_island(app: &AppHandle, shape: &str, hide_native: bool) {
                         .island_spawning = false;
                     // Fail open: keep native Windows taskbar visible if Island creation fails.
                     #[cfg(windows)]
-                    if crate::platform::windows::taskbar_host::is_native_taskbar_hidden() {
+                    if crate::platform::windows::taskbar_host::is_native_taskbar_hidden()
+                        || crate::platform::windows::taskbar_host::is_work_area_reclaimed()
+                    {
                         crate::platform::windows::taskbar_host::restore_native_taskbar();
                     }
                     if let Some(s) = current_settings {
@@ -695,6 +962,7 @@ fn destroy_taskbar_island(app: &AppHandle) {
         let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.island_gen = g.island_gen.wrapping_add(1);
         g.island_spawning = false;
+        g.surfaces.clear();
         std::mem::take(&mut g.island_hwnd)
     };
     #[cfg(windows)]
@@ -709,22 +977,56 @@ fn destroy_taskbar_island(app: &AppHandle) {
     }
 }
 
+fn group_windows(rows: impl Iterator<Item = TaskbarRunningApp>) -> Vec<TaskbarRunningApp> {
+    let mut groups: Vec<TaskbarRunningApp> = Vec::new();
+    for mut row in rows {
+        let child = WindowEntry {
+            hwnd: row.hwnd,
+            title: row.title.clone(),
+        };
+        if let Some(group) = groups.iter_mut().find(|g| {
+            !row.exe_path.is_empty()
+                && g.exe_path.eq_ignore_ascii_case(&row.exe_path)
+                && (!row
+                    .exe_path
+                    .to_ascii_lowercase()
+                    .ends_with("applicationframehost.exe")
+                    || g.app_name == row.app_name)
+        }) {
+            group.windows.push(child);
+            group.is_minimized &= row.is_minimized;
+            if row.is_active {
+                group.is_active = true;
+                group.hwnd = row.hwnd;
+                group.pid = row.pid;
+                group.title = row.title;
+            }
+        } else {
+            row.windows.push(child);
+            groups.push(row);
+        }
+    }
+    groups
+}
+
 fn read_running_apps_platform() -> Vec<TaskbarRunningApp> {
     #[cfg(windows)]
     {
-        crate::platform::windows::taskbar_host::enumerate_running_apps()
-            .into_iter()
-            .map(|r| TaskbarRunningApp {
-                hwnd: r.hwnd,
-                pid: r.pid,
-                title: r.title,
-                exe_path: r.exe_path,
-                app_name: r.app_name,
-                is_active: r.is_active,
-                is_minimized: r.is_minimized,
-                icon_data_url: r.icon_data_url,
-            })
-            .collect()
+        group_windows(
+            host::enumerate_running_apps()
+                .into_iter()
+                .map(|r| TaskbarRunningApp {
+                    windows: Vec::new(),
+                    hwnd: r.hwnd,
+                    pid: r.pid,
+                    title: r.title,
+                    exe_path: r.exe_path,
+                    app_name: r.app_name,
+                    is_active: r.is_active,
+                    is_minimized: r.is_minimized,
+                    icon_data_url: r.icon_data_url,
+                }),
+        )
     }
     #[cfg(not(windows))]
     {
@@ -756,6 +1058,64 @@ fn read_system_status_platform() -> SystemStatus {
             charging: true,
             time_label: "12:00 pm".into(),
             date_label: "01/01/2026".into(),
+        }
+    }
+}
+
+// Sample independently of icon extraction, COM and audio polling. Only the HWND
+// owner thread changes styles, and it rechecks the pointer before accepting hits.
+#[cfg(windows)]
+fn track_island_pointer(app: AppHandle, stop: Arc<AtomicBool>) {
+    let pending = Arc::new(AtomicBool::new(false));
+    let mut pressed = false;
+    while !stop.load(Ordering::Acquire) {
+        thread::sleep(Duration::from_millis(8));
+        let mgr = app.state::<TaskbarManager>();
+        let (hwnd, slim, menu, hit) = {
+            let g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                g.island_hwnd,
+                g.island_slim,
+                g.surfaces.len() > 1,
+                !g.island_slim
+                    && g.island_hwnd != 0
+                    && host::cursor_over_surfaces(g.island_hwnd, &g.surfaces),
+            )
+        };
+        if hwnd == 0 {
+            continue;
+        }
+        let down = menu && host::pointer_pressed();
+        if down && !pressed && !hit {
+            let _ = app.emit_to("taskbar-island", "taskbar:dismiss", ());
+        }
+        pressed = down;
+        if slim && host::is_cursor_in_slim_trigger(hwnd) {
+            let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.island_slim && g.island_hwnd == hwnd {
+                g.island_slim = false;
+                drop(g);
+                let _ = app.emit_to("taskbar-island", "taskbar:slim", false);
+            }
+        }
+        if host::is_click_through(hwnd) == hit && !pending.swap(true, Ordering::AcqRel) {
+            let done = pending.clone();
+            let handle = app.clone();
+            if app
+                .run_on_main_thread(move || {
+                    let mgr = handle.state::<TaskbarManager>();
+                    let g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.island_hwnd == hwnd {
+                        let pass = g.island_slim || !host::cursor_over_surfaces(hwnd, &g.surfaces);
+                        drop(g);
+                        host::set_island_click_through(hwnd, pass);
+                    }
+                    done.store(false, Ordering::Release);
+                })
+                .is_err()
+            {
+                break;
+            }
         }
     }
 }
@@ -822,10 +1182,12 @@ fn ensure_taskbar_watcher(app: &AppHandle) {
                             }
 
                             #[cfg(windows)]
-                            let tray_changed =
-                                crate::platform::windows::taskbar_host::reconcile_native_taskbar_visibility(
-                                    s.taskbar_hide_native,
-                                );
+                            let tray_changed = {
+                                let enabled = SHELL_ENABLED.lock().unwrap_or_else(|e| e.into_inner());
+                                *enabled && !EXITING.load(Ordering::Acquire) && s.taskbar_hide_native && s.taskbar_mode == "floating"
+                                    && app_recovery_path(&app_handle).is_some_and(|p| p.exists())
+                                    && host::reconcile_native_taskbar_visibility(true)
+                            };
                             #[cfg(not(windows))]
                             let tray_changed = false;
 
@@ -863,6 +1225,12 @@ fn ensure_taskbar_watcher(app: &AppHandle) {
             }
         }) {
         Ok(handle) => {
+            #[cfg(windows)]
+            {
+                let app = app.clone();
+                let flag = stop.clone();
+                thread::spawn(move || track_island_pointer(app, flag));
+            }
             g.watcher_stop = Some(stop);
             g.watcher_thread = Some(handle);
         }
@@ -872,8 +1240,22 @@ fn ensure_taskbar_watcher(app: &AppHandle) {
     }
 }
 
-fn ensure_start_hotkey(app: &AppHandle) {
+fn ensure_start_hotkey(app: &AppHandle, enable_win_key: bool, enable_alt_space: bool) {
     let mgr = app.state::<TaskbarManager>();
+    if !enable_win_key && !enable_alt_space {
+        mgr.stop_hotkey_unlocked();
+        return;
+    }
+
+    let needs_restart = {
+        let g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.hotkey_thread.as_ref().is_some_and(|h| !h.is_finished())
+            && (g.hotkey_win_key != enable_win_key || g.hotkey_alt_space != enable_alt_space)
+    };
+    if needs_restart {
+        mgr.stop_hotkey_unlocked();
+    }
+
     let stale_handle = {
         let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref h) = g.hotkey_thread {
@@ -882,6 +1264,8 @@ fn ensure_start_hotkey(app: &AppHandle) {
             }
             g.hotkey_tid = 0;
             g.hotkey_registered = false;
+            g.hotkey_win_key = false;
+            g.hotkey_alt_space = false;
             g.hotkey_thread.take()
         } else {
             None
@@ -898,7 +1282,12 @@ fn ensure_start_hotkey(app: &AppHandle) {
         if let Ok(join) = thread::Builder::new()
             .name("start-drawer-hotkey-loop".into())
             .spawn(move || {
-                crate::platform::windows::taskbar_host::listen_start_hotkey(handle, tx);
+                crate::platform::windows::taskbar_host::listen_start_hotkey(
+                    handle,
+                    enable_win_key,
+                    enable_alt_space,
+                    tx,
+                );
             })
         {
             match rx.recv() {
@@ -907,15 +1296,19 @@ fn ensure_start_hotkey(app: &AppHandle) {
                     g.hotkey_tid = tid;
                     g.hotkey_thread = Some(join);
                     g.hotkey_registered = true;
+                    g.hotkey_win_key = enable_win_key;
+                    g.hotkey_alt_space = enable_alt_space;
                     g.hotkey_error = None;
                 }
                 Ok(Err(err)) => {
-                    eprintln!("[taskbar] Alt+Space registration failed: {err}");
+                    eprintln!("[taskbar] Start Menu hotkey registration failed: {err}");
                     let _ = join.join();
                     let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
                     g.hotkey_tid = 0;
                     g.hotkey_thread = None;
                     g.hotkey_registered = false;
+                    g.hotkey_win_key = false;
+                    g.hotkey_alt_space = false;
                     g.hotkey_error = Some(err);
                 }
                 Err(_) => {
@@ -924,13 +1317,16 @@ fn ensure_start_hotkey(app: &AppHandle) {
                     g.hotkey_tid = 0;
                     g.hotkey_thread = None;
                     g.hotkey_registered = false;
-                    g.hotkey_error = Some("Hotkey listener exited before signaling readiness.".into());
+                    g.hotkey_win_key = false;
+                    g.hotkey_alt_space = false;
+                    g.hotkey_error =
+                        Some("Hotkey listener exited before signaling readiness.".into());
                 }
             }
         }
     }
     #[cfg(not(windows))]
-    let _ = app;
+    let _ = (app, enable_win_key, enable_alt_space);
 }
 
 fn destroy_start_drawer(app: &AppHandle) {
@@ -962,19 +1358,20 @@ pub fn configure(app: &AppHandle, s: &Settings) {
     let mgr = app.state::<TaskbarManager>();
 
     if !s.taskbar_enabled {
+        restore_native_taskbar_and_workarea_sync(app);
         mgr.stop_watcher_unlocked();
         {
             let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.any_maximized = false;
+            g.island_slim = false;
         }
         destroy_taskbar_island(app);
-        #[cfg(windows)]
-        if crate::platform::windows::taskbar_host::is_native_taskbar_hidden() {
-            crate::platform::windows::taskbar_host::restore_native_taskbar();
-        }
     } else {
-        let shape = normalize_taskbar_shape(&s.taskbar_shape);
-        ensure_taskbar_island(app, &shape, s.taskbar_hide_native);
+        #[cfg(windows)]
+        {
+            *SHELL_ENABLED.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        }
+        ensure_taskbar_island(app, s);
         ensure_taskbar_watcher(app);
     }
 
@@ -982,7 +1379,7 @@ pub fn configure(app: &AppHandle, s: &Settings) {
         mgr.stop_hotkey_unlocked();
         destroy_start_drawer(app);
     } else {
-        ensure_start_hotkey(app);
+        ensure_start_hotkey(app, s.start_menu_win_key, s.start_menu_alt_space);
     }
 
     if !s.taskbar_enabled && !s.start_drawer_enabled {
@@ -998,9 +1395,12 @@ pub fn configure(app: &AppHandle, s: &Settings) {
     let _ = app.emit("taskbar:updated", &state);
 }
 
-/// Clean shutdown on app exit / tray quit: stops threads without holding mutex, destroys
-/// Island + Start Drawer, clears caches, and restores native Windows taskbar if hidden by us.
+/// Clean shutdown on app exit / tray quit: synchronously restores native Windows taskbar +
+/// original work area first, stops threads without holding mutex, destroys Island + Start Drawer,
+/// and clears caches.
 pub fn stop(app: &AppHandle) {
+    begin_shutdown();
+    restore_native_taskbar_and_workarea_sync(app);
     if let Some(mgr) = app.try_state::<TaskbarManager>() {
         mgr.stop_threads_and_restore();
         let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -1012,17 +1412,15 @@ pub fn stop(app: &AppHandle) {
     crate::platform::windows::taskbar_host::clear_icon_cache();
 }
 
-/// Tray & emergency failsafe action: restores native Windows taskbar immediately
-/// and disables Island Taskbar hiding.
+/// Tray & emergency failsafe action: restores native Windows taskbar and original work area
+/// immediately and disables Island Taskbar hiding.
 pub fn restore_native_taskbar_action(app: &AppHandle) -> Result<(), String> {
-    #[cfg(windows)]
-    crate::platform::windows::taskbar_host::restore_native_taskbar();
+    restore_native_taskbar_and_workarea_sync(app);
     preferences::change(
         app,
         |s| {
             let mut n = s.clone();
             n.taskbar_enabled = false;
-            n.taskbar_hide_native = false;
             Ok(n)
         },
         None,
@@ -1034,6 +1432,9 @@ fn hide_start_drawer_internal(app: &AppHandle, from_blur: bool) {
     let mgr = app.state::<TaskbarManager>();
     let hwnd = {
         let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if from_blur && !g.drawer_open {
+            return;
+        }
         g.drawer_open = false;
         if from_blur {
             g.last_blur_hide_at = Some(Instant::now());
@@ -1089,19 +1490,26 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
         return Ok(false);
     }
 
-    let (island_active, backdrop_abgr) = if let Some(store) = app.try_state::<Store>() {
+    let (island_active, drawer_style, backdrop_abgr) = if let Some(store) = app.try_state::<Store>()
+    {
         let s = store
             .current
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let (effective_tint, ..) = resolve_taskbar_colors(app, &s);
+        let style = normalize_taskbar_style(&s.taskbar_style);
         (
             s.taskbar_enabled,
-            pack_accent_abgr(&effective_tint, s.taskbar_opacity.clamp(0.45, 0.85)),
+            style,
+            pack_accent_abgr(&effective_tint, s.taskbar_opacity),
         )
     } else {
-        (false, pack_accent_abgr("#0d1016", 0.65))
+        (
+            false,
+            "acrylic".to_string(),
+            pack_accent_abgr("#0d1016", 0.65),
+        )
     };
 
     if let Some(win) = app.get_webview_window("start-drawer") {
@@ -1118,13 +1526,17 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
                 START_DRAWER_WIDTH,
                 START_DRAWER_HEIGHT,
                 island_active,
+                &drawer_style,
                 backdrop_abgr,
             );
         }
         #[cfg(not(windows))]
         {
-            let _ = (island_active, backdrop_abgr);
-            mgr.inner.lock().unwrap_or_else(|e| e.into_inner()).drawer_open = true;
+            let _ = (island_active, &drawer_style, backdrop_abgr);
+            mgr.inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .drawer_open = true;
             let _ = win.show();
             let _ = win.set_focus();
         }
@@ -1209,6 +1621,7 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
                             START_DRAWER_WIDTH,
                             START_DRAWER_HEIGHT,
                             island_active,
+                            &drawer_style,
                             backdrop_abgr,
                         );
                     }
@@ -1323,11 +1736,18 @@ pub fn taskbar_system_status(window: WebviewWindow) -> Result<SystemStatus, Stri
 }
 
 #[tauri::command]
-pub fn taskbar_focus_window(window: WebviewWindow, hwnd: usize) -> Result<(), String> {
+pub fn taskbar_focus_window(
+    window: WebviewWindow,
+    hwnd: usize,
+    focus_only: Option<bool>,
+) -> Result<(), String> {
     drawer_island_or_settings(&window)?;
     #[cfg(windows)]
     {
-        crate::platform::windows::taskbar_host::focus_or_toggle_window(hwnd)
+        crate::platform::windows::taskbar_host::focus_or_toggle_window(
+            hwnd,
+            focus_only.unwrap_or(false),
+        )
     }
     #[cfg(not(windows))]
     {
@@ -1398,21 +1818,80 @@ pub fn taskbar_set_alignment(
 }
 
 #[tauri::command]
+pub fn taskbar_tray_action(
+    app: AppHandle,
+    window: WebviewWindow,
+    action: String,
+) -> Result<(), String> {
+    if window.label() != "taskbar-island" {
+        return Err("Island Taskbar required.".into());
+    }
+    match action.as_str() {
+        #[cfg(windows)]
+        "overflow" => {
+            let _guard = SHELL_ENABLED.lock().unwrap_or_else(|e| e.into_inner());
+            host::open_tray_overflow()
+        }
+        "settings" => preferences::open(&app),
+        "restore" => restore_native_taskbar_action(&app),
+        "quit" => {
+            begin_shutdown();
+            restore_native_taskbar_and_workarea_sync(&app);
+            stop(&app);
+            app.exit(0);
+            Ok(())
+        }
+        _ => Err("Unsupported taskbar action.".into()),
+    }
+}
+
+#[tauri::command]
 pub fn taskbar_revert_now(app: AppHandle, window: WebviewWindow) -> Result<Settings, String> {
     settings_only(&window)?;
-    #[cfg(windows)]
-    crate::platform::windows::taskbar_host::restore_native_taskbar();
+    restore_native_taskbar_and_workarea_sync(&app);
     preferences::change(
         &app,
         |s| {
             let mut n = s.clone();
             n.taskbar_enabled = false;
-            n.taskbar_hide_native = false;
             n.taskbar_style = "normal".into();
             Ok(n)
         },
         None,
     )
+}
+
+#[tauri::command]
+pub fn taskbar_set_slim(
+    app: AppHandle,
+    window: WebviewWindow,
+    slim: bool,
+    surfaces: Option<Vec<[f64; 5]>>,
+) -> Result<(), String> {
+    if window.label() != "taskbar-island" {
+        return Err("Island Taskbar required.".into());
+    }
+    let allow_slim = app.try_state::<Store>().is_some_and(|st| {
+        let s = st.current.lock().unwrap_or_else(|e| e.into_inner());
+        s.taskbar_enabled
+            && normalize_taskbar_mode(&s.taskbar_mode) == "floating"
+            && s.taskbar_auto_slim
+    });
+    let next_slim = slim && allow_slim;
+    let hwnd = {
+        let mgr = app.state::<TaskbarManager>();
+        let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.island_slim = next_slim;
+        g.surfaces = surfaces.unwrap_or_default().into_iter().take(3).collect();
+        g.island_hwnd
+    };
+    #[cfg(windows)]
+    if hwnd != 0 && next_slim {
+        host::set_island_click_through(hwnd, true);
+    }
+    #[cfg(not(windows))]
+    let _ = hwnd;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1464,6 +1943,14 @@ pub fn start_drawer_apps(
     Ok(page)
 }
 
+fn verified_target(app: &AppHandle, target: &str) -> bool {
+    is_safe_app_target(target)
+        && (!target.starts_with("shell:")
+            || cached_apps(&app.state::<TaskbarManager>())
+                .iter()
+                .any(|a| a.target == target))
+}
+
 #[tauri::command]
 pub fn start_drawer_launch(
     app: AppHandle,
@@ -1472,11 +1959,15 @@ pub fn start_drawer_launch(
 ) -> Result<(), String> {
     drawer_island_or_settings(&window)?;
     let clean = target.trim();
-    if !is_safe_app_target(clean) {
+    if !verified_target(&app, clean) {
         return Err("Blocked unsafe application target path.".into());
     }
     #[cfg(windows)]
-    crate::platform::windows::taskbar_host::launch_local_target(Path::new(clean))?;
+    if clean.starts_with("shell:") {
+        host::launch_shell_item(clean)?;
+    } else {
+        host::launch_local_target(Path::new(clean))?;
+    }
     #[cfg(not(windows))]
     let _ = Path::new(clean);
     hide_start_drawer(&app);
@@ -1516,7 +2007,7 @@ pub fn start_drawer_pin_toggle(
 ) -> Result<Settings, String> {
     drawer_island_or_settings(&window)?;
     let clean_target = target.trim().to_string();
-    if !is_safe_app_target(&clean_target) {
+    if !verified_target(&app, &clean_target) {
         return Err("Cannot pin an unsafe application path.".into());
     }
     let clean_name: String = name
@@ -1565,6 +2056,10 @@ mod tests {
     fn taskbar_settings_defaults_clamping_hex_and_lenient_deserialization() {
         let def = Settings::default();
         assert!(!def.taskbar_enabled);
+        assert_eq!(def.taskbar_mode, "floating");
+        assert!(def.taskbar_auto_slim);
+        assert!(def.taskbar_reclaim_work_area);
+        assert_eq!(def.taskbar_icon_style, "original");
         assert_eq!(def.taskbar_shape, "island");
         assert!(def.taskbar_hide_native);
         assert!(def.taskbar_wave_effect);
@@ -1576,7 +2071,17 @@ mod tests {
         assert!(def.taskbar_dynamic_maximized);
         assert_eq!(def.taskbar_maximized_style, "opaque");
         assert!(!def.start_drawer_enabled);
+        assert!(def.start_menu_win_key);
+        assert!(def.start_menu_alt_space);
         assert!(def.start_drawer_pinned.is_empty());
+
+        // Mode & icon style validation
+        assert_eq!(normalize_taskbar_mode("floating"), "floating");
+        assert_eq!(normalize_taskbar_mode("DOCKED"), "docked");
+        assert_eq!(normalize_taskbar_mode("invalid"), "floating");
+        assert_eq!(normalize_taskbar_icon_style("original"), "original");
+        assert_eq!(normalize_taskbar_icon_style("MONOCHROME"), "monochrome");
+        assert_eq!(normalize_taskbar_icon_style("neon"), "original");
 
         // Shape validation
         assert_eq!(normalize_taskbar_shape("island"), "island");
@@ -1601,6 +2106,10 @@ mod tests {
         // Lenient deserialization on invalid JSON types
         let bad = serde_json::from_value::<Settings>(json!({
             "taskbar_enabled": "yes",
+            "taskbar_mode": "upside-down",
+            "taskbar_auto_slim": "maybe",
+            "taskbar_reclaim_work_area": 123,
+            "taskbar_icon_style": "rainbow",
             "taskbar_shape": "triangle",
             "taskbar_hide_native": "nope",
             "taskbar_wave_effect": 42,
@@ -1612,11 +2121,17 @@ mod tests {
             "taskbar_dynamic_maximized": "nope",
             "taskbar_maximized_style": "clear",
             "start_drawer_enabled": 1,
+            "start_menu_win_key": "nope",
+            "start_menu_alt_space": "nope",
             "start_drawer_pinned": "broken"
         }))
         .unwrap()
         .normalize();
         assert!(!bad.taskbar_enabled);
+        assert_eq!(bad.taskbar_mode, "floating");
+        assert!(bad.taskbar_auto_slim);
+        assert!(bad.taskbar_reclaim_work_area);
+        assert_eq!(bad.taskbar_icon_style, "original");
         assert_eq!(bad.taskbar_shape, "island");
         assert!(bad.taskbar_hide_native);
         assert!(bad.taskbar_wave_effect);
@@ -1628,7 +2143,65 @@ mod tests {
         assert!(bad.taskbar_dynamic_maximized);
         assert_eq!(bad.taskbar_maximized_style, "opaque");
         assert!(!bad.start_drawer_enabled);
+        assert!(bad.start_menu_win_key);
+        assert!(bad.start_menu_alt_space);
         assert!(bad.start_drawer_pinned.is_empty());
+    }
+
+    #[test]
+    fn legacy_recovery_marker_does_not_guess_appbar_state() {
+        let legacy: TaskbarRecoveryMarker = serde_json::from_value(json!({
+            "native_taskbar_hidden": true, "saved_work_area": [0,0,1920,1032]
+        }))
+        .unwrap();
+        assert_eq!(legacy.saved_appbar_state, None);
+    }
+
+    #[test]
+    fn recovery_marker_lifecycle_persists_and_clears_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = recovery_marker_path(tmp.path());
+        assert!(read_recovery_marker(&path).is_none());
+
+        let marker = TaskbarRecoveryMarker {
+            native_taskbar_hidden: true,
+            saved_appbar_state: Some(0),
+            saved_work_area: Some([0, 0, 1920, 1032]),
+        };
+        write_recovery_marker(&path, &marker);
+        assert_eq!(read_recovery_marker(&path), Some(marker.clone()));
+        for state in [0, 1, 2, 3] {
+            let original = TaskbarRecoveryMarker {
+                saved_appbar_state: Some(state),
+                ..marker.clone()
+            };
+            assert!(write_recovery_marker(&path, &original));
+            assert_eq!(read_recovery_marker(&path), Some(original));
+        }
+
+        // Writing an all-restored marker removes the file cleanly.
+        write_recovery_marker(
+            &path,
+            &TaskbarRecoveryMarker {
+                native_taskbar_hidden: false,
+                saved_appbar_state: None,
+                saved_work_area: None,
+            },
+        );
+        assert!(read_recovery_marker(&path).is_none());
+
+        // Explicit clear also removes the file.
+        write_recovery_marker(
+            &path,
+            &TaskbarRecoveryMarker {
+                native_taskbar_hidden: true,
+                saved_appbar_state: None,
+                saved_work_area: None,
+            },
+        );
+        assert!(read_recovery_marker(&path).is_some());
+        clear_recovery_marker(&path);
+        assert!(read_recovery_marker(&path).is_none());
     }
 
     #[test]
@@ -1647,6 +2220,7 @@ mod tests {
         ];
         let running = vec![
             TaskbarRunningApp {
+                windows: Vec::new(),
                 hwnd: 101,
                 pid: 4001,
                 title: "taskbar.rs - Visual Studio Code".into(),
@@ -1657,6 +2231,7 @@ mod tests {
                 icon_data_url: Some("data:image/png;base64,RUN1".into()),
             },
             TaskbarRunningApp {
+                windows: Vec::new(),
                 hwnd: 202,
                 pid: 4002,
                 title: "Windows PowerShell".into(),
@@ -1668,6 +2243,14 @@ mod tests {
             },
         ];
 
+        let groups = group_windows((1..=4).map(|hwnd| TaskbarRunningApp {
+            hwnd,
+            is_active: hwnd == 4,
+            ..running[1].clone()
+        }));
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].windows.len(), 4);
+        assert_eq!(groups[0].hwnd, 4);
         let merged = merge_pinned_and_running(&pinned, &running);
         assert_eq!(merged.len(), 3);
 
@@ -1738,6 +2321,9 @@ mod tests {
             r"C:\Apps\app.exe & calc.exe",
             r"C:\Apps\app.exe; whoami",
             r"C:\Apps\app.exe | dir",
+            r"shell:AppsFolder\..\calc.exe",
+            r"shell:AppsFolder\fake!App & cmd",
+            r"shell:AppsFolder\http://example.org",
             "cmd.exe",
         ] {
             assert!(

@@ -3,12 +3,14 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+pub const DEFAULT_TASKBAR_MODE: &str = "floating";
 pub const DEFAULT_TASKBAR_SHAPE: &str = "island";
 pub const DEFAULT_TASKBAR_STYLE: &str = "acrylic";
 pub const DEFAULT_TASKBAR_OPACITY: f32 = 0.55;
 pub const DEFAULT_TASKBAR_TINT_HEX: &str = "#0d1016";
 pub const DEFAULT_TASKBAR_MAXIMIZED_STYLE: &str = "opaque";
-pub const MAX_START_DRAWER_PINNED: usize = 16;
+pub const DEFAULT_TASKBAR_ICON_STYLE: &str = "original";
+pub const MAX_START_DRAWER_PINNED: usize = 24;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinnedApp {
@@ -21,6 +23,22 @@ pub fn clamp_taskbar_opacity(v: f32) -> f32 {
         v.clamp(0.0, 1.0)
     } else {
         DEFAULT_TASKBAR_OPACITY
+    }
+}
+
+pub fn normalize_taskbar_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "floating" | "island" => "floating".into(),
+        "docked" => "docked".into(),
+        _ => DEFAULT_TASKBAR_MODE.into(),
+    }
+}
+
+pub fn normalize_taskbar_icon_style(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "original" => "original".into(),
+        "monochrome" => "monochrome".into(),
+        _ => DEFAULT_TASKBAR_ICON_STYLE.into(),
     }
 }
 
@@ -77,6 +95,11 @@ pub fn is_safe_app_target(raw: &str) -> bool {
     }
     if t.chars().any(|c| c.is_control()) {
         return false;
+    }
+    // Syntax only. IPC additionally requires an exact system catalog match.
+    if let Some(id) = t.strip_prefix(r"shell:AppsFolder\") {
+        return !id.is_empty() && !id.contains("..") &&
+            id.chars().all(|c| c.is_alphanumeric() || "._-!{} ".contains(c));
     }
     // Block shell metacharacters, URL schemes, UNC paths, and path traversal.
     for forbidden in ["..", "//", r"\\", "|", "&", ";", "`", "$", "<", ">", "\"", "\n", "\r"] {
@@ -137,6 +160,20 @@ pub fn bool_default_false<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Er
 
 pub fn bool_default_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     Ok(Value::deserialize(d)?.as_bool().unwrap_or(true))
+}
+
+pub fn taskbar_mode<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_str()
+        .map(normalize_taskbar_mode)
+        .unwrap_or_else(|| DEFAULT_TASKBAR_MODE.into()))
+}
+
+pub fn taskbar_icon_style<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_str()
+        .map(normalize_taskbar_icon_style)
+        .unwrap_or_else(|| DEFAULT_TASKBAR_ICON_STYLE.into()))
 }
 
 pub fn taskbar_shape<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {

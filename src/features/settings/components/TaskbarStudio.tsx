@@ -4,6 +4,8 @@ import { browserPreview } from "../../../services/tauri";
 import {
   taskbarApi,
   type TaskbarAlignment,
+  type TaskbarIconStyle,
+  type TaskbarMode,
   type TaskbarShape,
   type TaskbarState,
   type TaskbarStyle,
@@ -12,10 +14,14 @@ import type { Patch, Settings } from "../types";
 import { GlassButton, GlassToggle, SegmentedPill } from "./Glass";
 import { Icon } from "./Icon";
 
-const SHAPE_OPTIONS: { id: TaskbarShape; label: string }[] = [
-  { id: "island", label: "Island" },
-  { id: "compact", label: "Compact" },
-  { id: "docked", label: "Docked" },
+const MODE_OPTIONS: { id: TaskbarMode; label: string }[] = [
+  { id: "floating", label: "Floating Island" },
+  { id: "docked", label: "Docked Glass" },
+];
+
+const ICON_STYLE_OPTIONS: { id: TaskbarIconStyle; label: string }[] = [
+  { id: "original", label: "Original Colors" },
+  { id: "monochrome", label: "Monochrome" },
 ];
 
 const STYLE_OPTIONS: { id: Exclude<TaskbarStyle, "normal">; label: string }[] = [
@@ -79,8 +85,11 @@ export function TaskbarStudio({
     ? activeSkin.taskbar?.tint_hex ?? activeSkin.tokens.surface_bg
     : s.taskbar_tint_hex || "#0d1016";
   const rimAccent = activeSkin.taskbar?.rim_accent ?? activeSkin.tokens.accent;
-  const activeShape: TaskbarShape =
-    s.taskbar_shape === "compact" || s.taskbar_shape === "docked" ? s.taskbar_shape : "island";
+  const activeMode: TaskbarMode =
+    s.taskbar_mode === "docked" ? "docked" : "floating";
+  const activeShape: TaskbarShape = activeMode === "docked" ? "docked" : "island";
+  const activeIconStyle: TaskbarIconStyle =
+    s.taskbar_icon_style === "monochrome" ? "monochrome" : "original";
   const activeStyle: Exclude<TaskbarStyle, "normal"> =
     s.taskbar_style === "clear" ||
     s.taskbar_style === "blur" ||
@@ -93,7 +102,7 @@ export function TaskbarStudio({
     setError(null);
     setStatus(null);
     if (browserPreview) {
-      change({ taskbar_enabled: false, taskbar_hide_native: false, taskbar_style: "normal" });
+      change({ taskbar_enabled: false, taskbar_style: "normal" });
       setStatus("Native Windows taskbar restored.");
       return;
     }
@@ -102,7 +111,7 @@ export function TaskbarStudio({
       if (updated && typeof updated === "object" && sync) {
         sync(updated);
       } else {
-        change({ taskbar_enabled: false, taskbar_hide_native: false, taskbar_style: "normal" });
+        change({ taskbar_enabled: false, taskbar_style: "normal" });
       }
       setStatus("Native Windows taskbar restored cleanly.");
     } catch (e) {
@@ -163,17 +172,18 @@ export function TaskbarStudio({
     "--tb-tint": effectiveTint,
     "--tb-accent": rimAccent,
     "--tb-opacity": String(s.taskbar_enabled ? s.taskbar_opacity ?? 0.55 : 0.72),
+    "--tb-alpha": String(s.taskbar_enabled ? s.taskbar_opacity ?? 0.55 : 0.72),
   } as CSSProperties;
 
   return (
     <div className="taskbar-studio" data-testid="taskbar-studio">
       <section className="cv-section">
-        <div className="cv-kicker">FLOATING LIVING-GLASS ISLAND TASKBAR</div>
+        <div className="cv-kicker">LIVING-GLASS TASKBAR</div>
         <div className="wg-studio-head">
           <div>
             <h2>Island Taskbar &amp; Frosted Start Menu</h2>
             <p className="skins-sub">
-              Update-proof Floating Living-Glass Island Taskbar with liquid-glass cursor wave, real running app icons, and triple-failsafe native taskbar restore.
+              Update-proof Living-Glass Taskbar in Floating Island (notch-style auto-slim) or full-width Docked Glass mode with real full-color app icons and triple-failsafe native restore.
             </p>
           </div>
           <span
@@ -181,7 +191,7 @@ export function TaskbarStudio({
             data-testid="taskbar-status-pill"
           >
             {s.taskbar_enabled
-              ? `${activeShape} · ${activeStyle}`
+              ? `${activeMode === "docked" ? "Docked" : "Floating"} · ${activeStyle}`
               : liveState?.native_hidden
                 ? "Restoring..."
                 : "Off · Native"}
@@ -190,7 +200,7 @@ export function TaskbarStudio({
 
         <GlassToggle
           label="Enable Floating Island Taskbar"
-          hint="Launch the Floating Living-Glass Island Taskbar at the bottom of your primary display (0 MB RAM / 0% CPU when off)"
+          hint="Launch the Living-Glass Taskbar at the bottom of your primary display (0 MB RAM / 0% CPU when off)"
           on={s.taskbar_enabled}
           change={(v) =>
             change({
@@ -201,29 +211,58 @@ export function TaskbarStudio({
         />
 
         <SegmentedPill
-          label="Island Shape"
-          options={SHAPE_OPTIONS}
-          value={activeShape}
-          change={(v) => change({ taskbar_shape: v })}
+          label="Taskbar Style Mode"
+          options={MODE_OPTIONS}
+          value={activeMode}
+          change={(v) =>
+            change({
+              taskbar_mode: v,
+              taskbar_shape: v === "docked" ? "docked" : "island",
+            })
+          }
+        />
+
+        {activeMode === "floating" && (
+          <>
+            <GlassToggle
+              label="Auto-Slim Bottom Strip (Notch-style)"
+              hint="After 2 seconds of idle, smoothly retract the Floating Island into a sleek bottom trigger strip so bottom app controls stay 100% clickable"
+              on={s.taskbar_auto_slim ?? true}
+              change={(v) => change({ taskbar_auto_slim: v })}
+            />
+            <GlassToggle
+              label="Maximize Windows to Full Screen"
+              hint="Reclaim the hidden native taskbar gap so maximized windows extend all the way to the bottom edge (always restored on disable, mode switch, or exit)"
+              on={s.taskbar_reclaim_work_area ?? true}
+              change={(v) => change({ taskbar_reclaim_work_area: v })}
+            />
+          </>
+        )}
+
+        <SegmentedPill
+          label="App Icons"
+          options={ICON_STYLE_OPTIONS}
+          value={activeIconStyle}
+          change={(v) => change({ taskbar_icon_style: v })}
         />
 
         <GlassToggle
           label="Hide Native Windows Taskbar"
-          hint="Cleanly hides Shell_TrayWnd while the Island Taskbar is active and always restores it on disable, tray click, or exit"
+          hint="Hide the Windows taskbar in Floating mode. Docked mode keeps the Windows work area."
           on={s.taskbar_hide_native ?? true}
           change={(v) => change({ taskbar_hide_native: v })}
         />
 
         <GlassToggle
           label="Cursor Wave Hover"
-          hint="Liquid-glass top-edge wave crest that glides with your pointer across the Island Taskbar"
+          hint="Liquid-glass top-edge wave crest that glides with your pointer across the Taskbar"
           on={s.taskbar_wave_effect ?? true}
           change={(v) => change({ taskbar_wave_effect: v })}
         />
 
         <GlassToggle
           label="Show Mini Media"
-          hint="Display miniature album art and Play/Pause control inside the Island Taskbar"
+          hint="Display miniature album art and Play/Pause control inside the Taskbar"
           on={s.taskbar_show_media ?? true}
           change={(v) => change({ taskbar_show_media: v })}
         />
@@ -253,11 +292,14 @@ export function TaskbarStudio({
       </section>
 
       <section className="cv-section">
-        <div className="cv-kicker">LIVE ISLAND PREVIEW · {activeSkin.name.toUpperCase()}</div>
+        <div className="cv-kicker">LIVE TASKBAR PREVIEW · {activeSkin.name.toUpperCase()}</div>
         <div
           className="tb-preview-stage"
           data-testid="taskbar-live-preview"
+          data-mode={activeMode}
           data-style={s.taskbar_enabled ? activeStyle : "normal"}
+          data-finish={s.taskbar_enabled ? activeStyle : "normal"}
+          data-icon-style={activeIconStyle}
           data-shape={activeShape}
           data-alignment={alignment}
           data-skin={activeSkin.id}
@@ -274,12 +316,12 @@ export function TaskbarStudio({
           >
             <div className={"tb-preview-icons align-" + alignment}>
               <span className="tb-preview-start" title="Start" />
-              <span className="tb-preview-app" />
-              <span className="tb-preview-app active" />
-              <span className="tb-preview-app" />
+              <span className="tb-preview-app color-blue" />
+              <span className="tb-preview-app color-green active" />
+              <span className="tb-preview-app color-amber" />
             </div>
             <div className="tb-preview-tray">
-              <span>{s.taskbar_enabled ? activeShape.toUpperCase() : "NATIVE"}</span>
+              <span>{s.taskbar_enabled ? (activeMode === "docked" ? "DOCKED" : "FLOATING") : "NATIVE"}</span>
               <span>{s.taskbar_enabled ? `${opacityPct}%` : "100%"}</span>
             </div>
           </div>
@@ -370,13 +412,30 @@ export function TaskbarStudio({
       </section>
 
       <section className="cv-section">
-        <div className="cv-kicker">FROSTED LIVING-GLASS START MENU (ALT+SPACE / START BUTTON)</div>
+        <div className="cv-kicker">FROSTED LIVING-GLASS START MENU (WIN KEY / ALT+SPACE)</div>
         <GlassToggle
-          label="Living-Glass Start Menu (Alt+Space)"
+          label="Living-Glass Start Menu"
           hint="Lazy DWM-blurred Start Menu with instant app search, 6-column real app icons, and recent Shelf files (0 MB RAM when off)"
           on={s.start_drawer_enabled}
           change={(v) => change({ start_drawer_enabled: v })}
         />
+
+        {s.start_drawer_enabled && (
+          <>
+            <GlassToggle
+              label="Open with Windows Key (Win)"
+              hint="Tap the solo Windows key to toggle the Living-Glass Start Menu while Win+D, Win+E, Win+R, Win+V, Win+L, and Win+Shift+S stay 100% native"
+              on={s.start_menu_win_key ?? true}
+              change={(v) => change({ start_menu_win_key: v })}
+            />
+            <GlassToggle
+              label="Also enable Alt+Space"
+              hint="Keep Alt+Space registered as a secondary keyboard shortcut for opening the Start Menu"
+              on={s.start_menu_alt_space ?? true}
+              change={(v) => change({ start_menu_alt_space: v })}
+            />
+          </>
+        )}
 
         <div className="wg-action-row">
           <GlassButton

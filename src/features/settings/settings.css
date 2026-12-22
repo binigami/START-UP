@@ -1995,16 +1995,16 @@ nav button[aria-current] svg {
   background: rgba(20, 22, 28, 0.86);
 }
 .tb-preview-bar.style-clear {
-  background: transparent;
-  border-top-color: rgba(255, 255, 255, 0.12);
+  background: color-mix(in srgb, var(--tb-tint, #0d1016) calc(4% + var(--tb-alpha, 0.55) * 14%), transparent);
+  border-color: color-mix(in srgb, var(--tb-accent, #96afff) 45%, rgba(255, 255, 255, 0.28));
 }
 .tb-preview-bar.style-blur {
-  background: color-mix(in srgb, var(--tb-tint, #0d1016) calc(var(--tb-opacity, 0.55) * 85%), transparent);
-  backdrop-filter: blur(12px);
+  background: color-mix(in srgb, #141824 calc(12% + var(--tb-alpha, 0.55) * 58%), transparent);
+  backdrop-filter: blur(14px);
 }
 .tb-preview-bar.style-acrylic {
-  background: color-mix(in srgb, var(--tb-tint, #0d1016) calc(var(--tb-opacity, 0.55) * 100%), transparent);
-  backdrop-filter: blur(18px) saturate(150%);
+  background: color-mix(in srgb, var(--tb-tint, #0d1016) calc(18% + var(--tb-alpha, 0.55) * 72%), transparent);
+  backdrop-filter: blur(20px) saturate(155%);
 }
 .tb-preview-bar.style-opaque {
   background: var(--tb-tint, #0d1016);
@@ -2034,6 +2034,19 @@ nav button[aria-current] svg {
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.24);
   position: relative;
+  transition: filter 160ms ease;
+}
+.tb-preview-app.color-blue {
+  background: linear-gradient(135deg, #38bdf8, #2563eb);
+}
+.tb-preview-app.color-green {
+  background: linear-gradient(135deg, #4ade80, #16a34a);
+}
+.tb-preview-app.color-amber {
+  background: linear-gradient(135deg, #fbbf24, #ea580c);
+}
+.tb-preview-stage[data-icon-style="monochrome"] .tb-preview-app {
+  filter: grayscale(1) brightness(1.18);
 }
 .tb-preview-app.active::after {
   content: "";

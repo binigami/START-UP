@@ -37,12 +37,12 @@ use windows::Win32::{
 use windows_sys::{
     core::BOOL,
     Win32::{
-        Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM, POINT, RECT},
+        Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
-            CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits,
+            CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush,
             GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow, SelectObject,
-            BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HMONITOR, MONITORINFO,
-            MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+            BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HMONITOR,
+            MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
         },
         System::{
             Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
@@ -56,18 +56,31 @@ use windows_sys::{
             },
         },
         UI::{
-            Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT},
-            Shell::{SHGetFileInfoW, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON},
+            Input::KeyboardAndMouse::{
+                GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0,
+                INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOD_ALT,
+                MOD_NOREPEAT, VK_LBUTTON, VK_LWIN, VK_RBUTTON, VK_RWIN,
+            },
+            Shell::{
+                SHAppBarMessage, SHGetFileInfoW, SHParseDisplayName, ShellExecuteW, ABM_GETSTATE,
+                ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+                SHGFI_PIDL,
+            },
             WindowsAndMessaging::{
-                DestroyIcon, DispatchMessageW, DrawIconEx, EnumWindows, FindWindowW,
-                GetClassNameW, GetForegroundWindow, GetMessageW, GetWindow, GetWindowLongPtrW,
-                GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-                IsZoomed, PeekMessageW, PostMessageW, SendMessageTimeoutW, SetForegroundWindow,
-                SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, DI_NORMAL,
-                GWL_EXSTYLE, GW_OWNER, HWND_BROADCAST, HWND_TOPMOST, MSG, PM_NOREMOVE,
-                SMTO_ABORTIFHUNG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
-                SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNA, SW_SHOWNORMAL, WM_CLOSE, WM_HOTKEY,
-                WM_SETTINGCHANGE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                CallNextHookEx, DestroyIcon, DispatchMessageW, DrawIconEx, EnumWindows,
+                FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetMessageW,
+                GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+                GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+                PeekMessageW, PostMessageW, SendMessageTimeoutW, SetForegroundWindow,
+                SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
+                SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, DI_MASK, DI_NORMAL,
+                GWL_EXSTYLE, GW_OWNER, HHOOK, HICON, HWND_BROADCAST, HWND_TOPMOST, KBDLLHOOKSTRUCT,
+                LLKHF_INJECTED, MSG, PM_NOREMOVE, SMTO_ABORTIFHUNG, SPIF_SENDCHANGE,
+                SPI_SETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNA,
+                SW_SHOWNORMAL, WH_KEYBOARD_LL, WM_CLOSE, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP,
+                WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_APPWINDOW, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
             },
         },
     },
@@ -85,6 +98,7 @@ const DWMWA_CLOAKED: u32 = 14;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWCP_ROUND: u32 = 2;
 const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+const DWMSBT_NONE: u32 = 1;
 const DWMSBT_TRANSIENTWINDOW: u32 = 3;
 
 const EXPLORER_ADV_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
@@ -92,12 +106,14 @@ const TASKBAR_AL_VALUE: &str = "TaskbarAl";
 
 const HOTKEY_START_DRAWER: i32 = 0x51B1;
 const VK_SPACE_KEY: u32 = 0x20;
+const VK_NONAME_MASK: u16 = 0xFC;
 const MAX_ICON_CACHE: usize = 512;
 
 /// Height (in logical DIPs) of the Floating Island Taskbar window including top transparent
 /// headroom for the liquid-glass cursor wave crest, floating hover tooltip pill, and context menu.
-pub const ISLAND_WINDOW_HEIGHT: i32 = 160;
-pub const ISLAND_BOTTOM_MARGIN: i32 = 8;
+pub const ISLAND_WINDOW_HEIGHT: i32 = 268;
+pub const DOCKED_WINDOW_HEIGHT: i32 = 268;
+pub const ISLAND_BOTTOM_MARGIN: i32 = 0;
 pub const ISLAND_PILL_HEIGHT: i32 = 58;
 
 #[repr(C)]
@@ -178,8 +194,39 @@ extern "system" {
 static SWCA_FN: OnceLock<Option<SetWindowCompositionAttributeFn>> = OnceLock::new();
 static NATIVE_TASKBAR_HIDDEN: AtomicBool = AtomicBool::new(false);
 static HIDDEN_TRAY_HWND: AtomicUsize = AtomicUsize::new(0);
+static WORK_AREA_RECLAIMED: AtomicBool = AtomicBool::new(false);
+static ORIGINAL_APPBAR: Mutex<Option<u32>> = Mutex::new(None);
+
+fn appbar(hwnd: HWND, message: u32, state: u32) -> u32 {
+    let mut data = APPBARDATA {
+        cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+        hWnd: hwnd,
+        lParam: state as isize,
+        ..Default::default()
+    };
+    unsafe { SHAppBarMessage(message, &mut data) as u32 }
+}
+
+pub fn seed_appbar(state: u32) {
+    ORIGINAL_APPBAR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert(state);
+}
+
+pub fn saved_appbar() -> Option<u32> {
+    *ORIGINAL_APPBAR.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+static ORIGINAL_WORK_AREA: Mutex<Option<[i32; 4]>> = Mutex::new(None);
 static PANIC_HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
 static ICON_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
+static WIN_HOOK_APP: Mutex<Option<AppHandle>> = Mutex::new(None);
+static WIN_HOOK_STATE: Mutex<WinKeyStateMachine> = Mutex::new(WinKeyStateMachine {
+    win_down: false,
+    win_vk: 0,
+    combo_used: false,
+});
 
 /// RAII guard for per-thread COM initialization (balanced `CoInitializeEx` / `CoUninitialize`).
 pub struct ComThreadGuard {
@@ -244,8 +291,146 @@ fn find_primary_taskbar_hwnd() -> Option<HWND> {
     }
 }
 
-/// Installs a one-time panic hook that restores the native Windows taskbar if the process
-/// ever panics while `Shell_TrayWnd` is hidden.
+/// Pure rectangle helper that extends the primary monitor's work area bottom to the full
+/// monitor bottom (reclaiming the hidden taskbar gap) while preserving left/top/right bounds.
+pub fn compute_reclaimed_work_area(mon_rect: [i32; 4], orig_work: [i32; 4]) -> [i32; 4] {
+    [
+        orig_work[0],
+        orig_work[1],
+        orig_work[2].max(orig_work[0] + 1),
+        mon_rect[3].max(orig_work[3]),
+    ]
+}
+
+/// Seeds the saved original primary work area `[left, top, right, bottom]` from a crash-recovery
+/// marker so a relaunch after an unclean exit can still restore the exact pre-reclaim rect.
+pub fn seed_saved_work_area(rect: [i32; 4]) {
+    if rect[2] > rect[0] && rect[3] > rect[1] {
+        let mut g = ORIGINAL_WORK_AREA.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            *g = Some(rect);
+        }
+        WORK_AREA_RECLAIMED.store(true, Ordering::Release);
+    }
+}
+
+/// Returns the saved original primary work area `[left, top, right, bottom]` if currently captured.
+pub fn current_saved_work_area() -> Option<[i32; 4]> {
+    *ORIGINAL_WORK_AREA.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Returns whether we have currently reclaimed the primary monitor's bottom taskbar work area.
+pub fn is_work_area_reclaimed() -> bool {
+    WORK_AREA_RECLAIMED.load(Ordering::Acquire)
+}
+
+/// Captures the exact original primary monitor `rcWork` (if not already saved) and expands
+/// `SPI_SETWORKAREA` (`SPIF_SENDCHANGE`) to the full monitor height so maximized windows extend
+/// cleanly to the bottom edge with zero empty gap.
+pub fn reclaim_primary_work_area(persist: impl FnOnce() -> bool) -> Option<[i32; 4]> {
+    ensure_panic_restore_hook();
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if hmon.is_null() {
+            return current_saved_work_area();
+        }
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            rcMonitor: RECT::default(),
+            rcWork: RECT::default(),
+            dwFlags: 0,
+        };
+        if GetMonitorInfoW(hmon, &mut mi) == 0 {
+            return current_saved_work_area();
+        }
+        let mon = [
+            mi.rcMonitor.left,
+            mi.rcMonitor.top,
+            mi.rcMonitor.right,
+            mi.rcMonitor.bottom,
+        ];
+        let cur_work = [
+            mi.rcWork.left,
+            mi.rcWork.top,
+            mi.rcWork.right,
+            mi.rcWork.bottom,
+        ];
+        let orig = {
+            let mut g = ORIGINAL_WORK_AREA.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = *g {
+                existing
+            } else {
+                *g = Some(cur_work);
+                cur_work
+            }
+        };
+        let hwnd = find_primary_taskbar_hwnd()?;
+        let state = appbar(hwnd, ABM_GETSTATE, 0);
+        seed_appbar(state);
+        if !persist() {
+            return None;
+        }
+        WORK_AREA_RECLAIMED.store(true, Ordering::Release);
+        if state & ABS_AUTOHIDE == 0 {
+            appbar(hwnd, ABM_SETSTATE, ABS_AUTOHIDE);
+        }
+        let target = compute_reclaimed_work_area(mon, orig);
+        if cur_work != target || state & ABS_AUTOHIDE == 0 {
+            let mut rc = RECT {
+                left: target[0],
+                top: target[1],
+                right: target[2],
+                bottom: target[3],
+            };
+            if SystemParametersInfoW(
+                SPI_SETWORKAREA,
+                0,
+                (&mut rc as *mut RECT).cast(),
+                SPIF_SENDCHANGE,
+            ) == 0
+            {
+                return None;
+            }
+        }
+        Some(orig)
+    }
+}
+
+/// Restores the exact saved original primary monitor `rcWork` via `SPI_SETWORKAREA`
+/// (`SPIF_SENDCHANGE`). Safe to call repeatedly.
+fn restore_primary_work_area() -> bool {
+    let saved = {
+        let mut g = ORIGINAL_WORK_AREA.lock().unwrap_or_else(|e| e.into_inner());
+        g.take()
+    };
+    WORK_AREA_RECLAIMED.store(false, Ordering::Release);
+    if let Some(orig) = saved {
+        if orig[2] > orig[0] && orig[3] > orig[1] {
+            let mut rc = RECT {
+                left: orig[0],
+                top: orig[1],
+                right: orig[2],
+                bottom: orig[3],
+            };
+            unsafe {
+                if SystemParametersInfoW(
+                    SPI_SETWORKAREA,
+                    0,
+                    (&mut rc as *mut RECT).cast(),
+                    SPIF_SENDCHANGE,
+                ) == 0
+                {
+                    seed_saved_work_area(orig);
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Installs a one-time panic hook that restores the native Windows taskbar and original work area
+/// if the process ever panics while either is modified.
 fn ensure_panic_restore_hook() {
     if PANIC_HOOK_INSTALLED
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -253,7 +438,9 @@ fn ensure_panic_restore_hook() {
     {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            if NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire) {
+            if NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire)
+                || WORK_AREA_RECLAIMED.load(Ordering::Acquire)
+            {
                 restore_native_taskbar();
             }
             prev(info);
@@ -304,6 +491,9 @@ pub fn reconcile_native_taskbar_visibility(should_hide: bool) -> bool {
             let visible_now = unsafe { IsWindowVisible(hwnd) != 0 };
             if visible_now || tracked != (hwnd as usize) || !was_hidden {
                 ensure_panic_restore_hook();
+                if saved_appbar().is_some() && appbar(hwnd, ABM_GETSTATE, 0) & ABS_AUTOHIDE == 0 {
+                    appbar(hwnd, ABM_SETSTATE, ABS_AUTOHIDE);
+                }
                 unsafe {
                     ShowWindow(hwnd, SW_HIDE);
                 }
@@ -325,16 +515,60 @@ pub fn is_native_taskbar_hidden() -> bool {
     NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire)
 }
 
-/// Unconditionally restores the primary native Windows taskbar (`SW_SHOW` + `ACCENT_DISABLED`).
-pub fn restore_native_taskbar() {
-    if let Some(hwnd) = find_primary_taskbar_hwnd() {
-        let _ = apply_to_hwnd(hwnd, "normal", 0);
-        unsafe {
+unsafe extern "system" fn restore_secondary_tray_cb(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+    if hwnd.is_null() {
+        return 1;
+    }
+    let mut cls_buf = [0u16; 64];
+    let len = GetClassNameW(hwnd, cls_buf.as_mut_ptr(), cls_buf.len() as i32);
+    if len > 0 {
+        let cls = String::from_utf16_lossy(&cls_buf[..len as usize]);
+        if cls == "Shell_SecondaryTrayWnd" && IsWindowVisible(hwnd) == 0 {
+            let _ = apply_to_hwnd(hwnd, "normal", 0);
             ShowWindow(hwnd, SW_SHOW);
+            let _ = InvalidateRect(hwnd, null(), 1);
         }
     }
+    1
+}
+
+/// Unconditionally restores the primary native Windows taskbar (`Shell_TrayWnd`), any hidden
+/// secondary taskbars (`Shell_SecondaryTrayWnd`), and the exact saved `SPI_SETWORKAREA` rect.
+/// Never relies on cached HWNDs or in-memory `was_hidden` flags.
+pub fn restore_native_taskbar() -> bool {
+    let Some(hwnd) = find_primary_taskbar_hwnd() else {
+        return false;
+    };
+    let original = saved_appbar();
+    if let Some(state) = original {
+        appbar(hwnd, ABM_SETSTATE, state);
+    }
+    let work_ok = restore_primary_work_area();
+    unsafe {
+        ShowWindow(hwnd, SW_SHOW);
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+        );
+        InvalidateRect(hwnd, null(), 1);
+        EnumWindows(Some(restore_secondary_tray_cb), 0);
+        if IsWindowVisible(hwnd) == 0 {
+            return false;
+        }
+    }
+    if !work_ok || original.is_some_and(|s| (appbar(hwnd, ABM_GETSTATE, 0) ^ s) & ABS_AUTOHIDE != 0)
+    {
+        return false;
+    }
+    *ORIGINAL_APPBAR.lock().unwrap_or_else(|e| e.into_inner()) = None;
     HIDDEN_TRAY_HWND.store(0, Ordering::Release);
     NATIVE_TASKBAR_HIDDEN.store(false, Ordering::Release);
+    true
 }
 
 /// Applies the requested composition style (`normal`, `clear`, `blur`, `acrylic`, `opaque`)
@@ -391,14 +625,14 @@ fn apply_to_hwnd(hwnd: HWND, style: &str, abgr: u32) -> bool {
     }
 }
 
-/// Applies real native Win32 DWM rounded corners + Acrylic/Blur backdrop directly to our
-/// `start-drawer` HWND so real desktop/app content behind the Start Menu blurs smoothly.
-pub fn apply_start_drawer_backdrop(hwnd: usize, abgr: u32) {
+/// Applies real native Win32 DWM rounded corners + glass finish (`clear`, `blur`, `acrylic`,
+/// `opaque`) directly to our `start-drawer` HWND.
+pub fn apply_start_drawer_backdrop(hwnd: usize, style: &str, abgr: u32) {
     if hwnd == 0 {
         return;
     }
     let h = hwnd as HWND;
-    let dwm_hr = unsafe {
+    unsafe {
         let corner = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(
             h,
@@ -406,17 +640,176 @@ pub fn apply_start_drawer_backdrop(hwnd: usize, abgr: u32) {
             (&corner as *const u32).cast(),
             std::mem::size_of::<u32>() as u32,
         );
-        let backdrop = DWMSBT_TRANSIENTWINDOW;
-        DwmSetWindowAttribute(
-            h,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            (&backdrop as *const u32).cast(),
-            std::mem::size_of::<u32>() as u32,
-        )
-    };
-    if dwm_hr < 0 {
-        let _ = apply_to_hwnd(h, "acrylic", abgr);
     }
+    match style {
+        "clear" => {
+            unsafe {
+                let none = DWMSBT_NONE;
+                let _ = DwmSetWindowAttribute(
+                    h,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&none as *const u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+            let _ = apply_to_hwnd(h, "normal", 0);
+        }
+        "opaque" => {
+            unsafe {
+                let none = DWMSBT_NONE;
+                let _ = DwmSetWindowAttribute(
+                    h,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&none as *const u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+            let _ = apply_to_hwnd(h, "normal", 0);
+        }
+        "blur" => {
+            unsafe {
+                let none = DWMSBT_NONE;
+                let _ = DwmSetWindowAttribute(
+                    h,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&none as *const u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+            let _ = apply_to_hwnd(h, "blur", abgr);
+        }
+        _ => {
+            let dwm_hr = unsafe {
+                let backdrop = DWMSBT_TRANSIENTWINDOW;
+                DwmSetWindowAttribute(
+                    h,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&backdrop as *const u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                )
+            };
+            if dwm_hr < 0 {
+                let _ = apply_to_hwnd(h, "acrylic", abgr);
+            }
+        }
+    }
+}
+
+pub fn is_click_through(hwnd: usize) -> bool {
+    unsafe { GetWindowLongPtrW(hwnd as HWND, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT != 0 }
+}
+
+// Preserve a preexisting layered window, adding the layered style when
+// required for cross-process transparent hit testing (as in Tao).
+static ADDED_LAYER: AtomicUsize = AtomicUsize::new(0);
+
+fn island_style(h: HWND, ex: u32, pass: bool) -> u32 {
+    let base = (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & !WS_EX_APPWINDOW;
+    if pass {
+        if ex & WS_EX_LAYERED == 0 {
+            ADDED_LAYER.store(h as usize, Ordering::Release);
+        }
+        base | WS_EX_TRANSPARENT | WS_EX_LAYERED
+    } else if ADDED_LAYER.swap(0, Ordering::AcqRel) == h as usize {
+        base & !(WS_EX_TRANSPARENT | WS_EX_LAYERED)
+    } else {
+        base & !WS_EX_TRANSPARENT
+    }
+}
+
+/// Toggles `WS_EX_TRANSPARENT` cleanly on the Taskbar Island HWND (zero `SetWindowRgn`) so
+/// bottom app controls stay 100% clickable while the Floating Island is retracted to its slim
+/// bottom trigger strip.
+pub fn set_island_click_through(hwnd: usize, click_through: bool) {
+    if hwnd == 0 {
+        return;
+    }
+    let h = hwnd as HWND;
+    unsafe {
+        if IsWindow(h) == 0 {
+            return;
+        }
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        let has_trans = (ex & WS_EX_TRANSPARENT) != 0;
+        if has_trans == click_through {
+            return;
+        }
+        let next_ex = island_style(h, ex, click_through);
+        SetWindowLongPtrW(h, GWL_EXSTYLE, next_ex as isize);
+        SetWindowPos(
+            h,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+pub fn pointer_pressed() -> bool {
+    unsafe { GetAsyncKeyState(VK_LBUTTON as i32) < 0 || GetAsyncKeyState(VK_RBUTTON as i32) < 0 }
+}
+
+/// Returns the current physical cursor position `(x, y)` via `GetCursorPos`.
+pub fn cursor_pos() -> Option<(i32, i32)> {
+    unsafe {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt) != 0 {
+            Some((pt.x, pt.y))
+        } else {
+            None
+        }
+    }
+}
+
+/// Centered 160 by 10 DIP trigger at the primary monitor bottom.
+pub fn island_slim_trigger_hit(cursor_x: i32, cursor_y: i32, mon: [i32; 4], dpi: u32) -> bool {
+    let strip_w = scale_dip(160, dpi).min(mon[2].max(1));
+    let strip_h = scale_dip(10, dpi).min(mon[3].max(1));
+    let left = mon[0] + (mon[2] - strip_w) / 2;
+    let right = left + strip_w;
+    let bottom = mon[1] + mon[3];
+    let top = bottom - strip_h;
+    cursor_x >= left && cursor_x < right && cursor_y >= top && cursor_y < bottom
+}
+
+// WebView client coordinates in physical pixels: left, top, right, bottom, radius.
+fn surface_hit(x: f64, y: f64, [l, t, r, b, radius]: [f64; 5]) -> bool {
+    if x < l || x >= r || y < t || y >= b {
+        return false;
+    }
+    let dx = (radius - (x - l).min(r - x)).max(0.0);
+    let dy = (radius - (y - t).min(b - y)).max(0.0);
+    dx * dx + dy * dy <= radius * radius
+}
+
+pub fn cursor_over_surfaces(hwnd: usize, surfaces: &[[f64; 5]]) -> bool {
+    let Some((x, y)) = cursor_pos() else {
+        return false;
+    };
+    let mut rc = RECT::default();
+    if unsafe { GetWindowRect(hwnd as HWND, &mut rc) } == 0 {
+        return false;
+    }
+    surfaces
+        .iter()
+        .any(|&rect| surface_hit((x - rc.left) as f64, (y - rc.top) as f64, rect))
+}
+
+/// Returns whether the cursor is currently inside the primary monitor's slim trigger strip.
+pub fn is_cursor_in_slim_trigger(hwnd: usize) -> bool {
+    let Some((cx, cy)) = cursor_pos() else {
+        return false;
+    };
+    let dpi = if hwnd != 0 {
+        window_dpi(hwnd as HWND)
+    } else {
+        96
+    };
+    let mon = primary_monitor_rect();
+    island_slim_trigger_hit(cx, cy, mon, dpi)
 }
 
 /// Converts a logical DIP measurement to physical pixels for a given Win32 DPI (`96..=384`).
@@ -461,7 +854,11 @@ pub fn compute_island_rect(mon: [i32; 4], shape: &str, dpi: u32) -> [i32; 4] {
             )
         }
     };
-    let height = scale_dip(ISLAND_WINDOW_HEIGHT, dpi).min(max_h);
+    let height = if shape == "docked" {
+        scale_dip(DOCKED_WINDOW_HEIGHT, dpi).min(max_h)
+    } else {
+        scale_dip(ISLAND_WINDOW_HEIGHT, dpi).min(max_h)
+    };
     let x = mon[0] + ((max_w - width) / 2).max(0);
     let y = mon[1] + (max_h - height - bottom_margin).max(0);
     [x, y, width, height]
@@ -532,7 +929,7 @@ pub fn position_and_show_taskbar_island(hwnd: usize, shape: &str) -> bool {
             return false;
         }
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-        let next_ex = (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & !WS_EX_APPWINDOW;
+        let next_ex = island_style(h, ex, true);
         SetWindowLongPtrW(h, GWL_EXSTYLE, next_ex as isize);
         let positioned = SetWindowPos(
             h,
@@ -566,6 +963,7 @@ pub fn position_and_show_start_drawer(
     width: i32,
     height: i32,
     island_active: bool,
+    style: &str,
     backdrop_abgr: u32,
 ) {
     if hwnd == 0 {
@@ -578,8 +976,7 @@ pub fn position_and_show_start_drawer(
     } else {
         crate::platform::windows::widgets_host::monitor_work_area(0, 0)
     };
-    let [x, y, phys_w, phys_h] =
-        compute_start_drawer_rect(area, width, height, island_active, dpi);
+    let [x, y, phys_w, phys_h] = compute_start_drawer_rect(area, width, height, island_active, dpi);
     unsafe {
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         let next_ex = (ex | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
@@ -594,7 +991,7 @@ pub fn position_and_show_start_drawer(
             SWP_FRAMECHANGED | SWP_SHOWWINDOW,
         );
     }
-    apply_start_drawer_backdrop(hwnd, backdrop_abgr);
+    apply_start_drawer_backdrop(hwnd, style, backdrop_abgr);
     unsafe {
         ShowWindow(h, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(h);
@@ -660,7 +1057,10 @@ fn friendly_app_name(exe_path: &str, title: &str) -> String {
                 "msedge" => "Microsoft Edge".into(),
                 "chrome" => "Google Chrome".into(),
                 "firefox" => "Firefox".into(),
+                "brave" => "Brave".into(),
+                "opera" => "Opera".into(),
                 "code" => "Visual Studio Code".into(),
+                "devenv" => "Visual Studio".into(),
                 "explorer" => "File Explorer".into(),
                 "windowsterminal" | "wt" => "Windows Terminal".into(),
                 "powershell" | "pwsh" => "PowerShell".into(),
@@ -668,7 +1068,14 @@ fn friendly_app_name(exe_path: &str, title: &str) -> String {
                 "spotify" => "Spotify".into(),
                 "discord" => "Discord".into(),
                 "whatsapp" => "WhatsApp".into(),
+                "telegram" => "Telegram".into(),
+                "slack" => "Slack".into(),
+                "obsidian" => "Obsidian".into(),
+                "notion" => "Notion".into(),
+                "vlc" => "VLC".into(),
                 "steam" => "Steam".into(),
+                "winstore.app" => "Microsoft Store".into(),
+                "ms-teams" | "msteams" => "Microsoft Teams".into(),
                 _ => {
                     let mut chars = clean.chars();
                     match chars.next() {
@@ -684,7 +1091,7 @@ fn friendly_app_name(exe_path: &str, title: &str) -> String {
 
 unsafe extern "system" fn enum_running_apps_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let ctx = &mut *(lparam as *mut EnumRunningCtx);
-    if ctx.out.len() >= 32 {
+    if ctx.out.len() >= 128 {
         return 0;
     }
     if hwnd.is_null() || IsWindowVisible(hwnd) == 0 {
@@ -781,7 +1188,7 @@ pub fn enumerate_running_apps() -> Vec<RunningApp> {
 }
 
 /// Focuses, restores, or minimizes a running top-level window cleanly.
-pub fn focus_or_toggle_window(hwnd: usize) -> Result<(), String> {
+pub fn focus_or_toggle_window(hwnd: usize, focus_only: bool) -> Result<(), String> {
     if hwnd == 0 {
         return Err("Invalid window handle.".into());
     }
@@ -791,7 +1198,7 @@ pub fn focus_or_toggle_window(hwnd: usize) -> Result<(), String> {
             return Err("Window is no longer open.".into());
         }
         let fg = GetForegroundWindow();
-        if fg == h && IsIconic(h) == 0 {
+        if !focus_only && fg == h && IsIconic(h) == 0 {
             ShowWindow(h, SW_MINIMIZE);
         } else if IsIconic(h) != 0 {
             ShowWindow(h, SW_RESTORE);
@@ -862,30 +1269,87 @@ pub fn extract_icon_data_url(path: &str) -> Option<String> {
     extracted
 }
 
-fn extract_icon_png_uncached(path: &str) -> Option<String> {
-    let wide = wide_null(path);
-    let mut shfi: SHFILEINFOW = unsafe { std::mem::zeroed() };
-    let res = unsafe {
-        SHGetFileInfoW(
-            wide.as_ptr(),
-            0,
-            &mut shfi,
-            std::mem::size_of::<SHFILEINFOW>() as u32,
-            SHGFI_ICON | SHGFI_LARGEICON,
-        )
-    };
-    if res == 0 || shfi.hIcon.is_null() {
-        return None;
+struct IconGuard(HICON);
+impl Drop for IconGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                DestroyIcon(self.0);
+            }
+        }
     }
+}
 
-    let hicon = shfi.hIcon;
-    let size = 32usize;
-    let mut bgra = vec![0u8; size * size * 4];
-    let mut bmi = BITMAPINFO {
+struct DcGuard(HDC);
+impl Drop for DcGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                DeleteDC(self.0);
+            }
+        }
+    }
+}
+
+struct BitmapGuard(HBITMAP);
+impl Drop for BitmapGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                DeleteObject(self.0.cast());
+            }
+        }
+    }
+}
+
+/// Pure 32-bit BGRA DIB -> RGBA pixel converter preserving full-color RGB + alpha channels,
+/// with optional legacy `DI_MASK` fallback when all alpha bytes are zero.
+pub fn bgra_dib_to_rgba(bgra: &[u8], mask_bgra: Option<&[u8]>) -> Vec<u8> {
+    let pixel_count = bgra.len() / 4;
+    let mut rgba = vec![0u8; pixel_count * 4];
+    let any_alpha = bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
+    let mask_valid = mask_bgra.filter(|m| m.len() >= pixel_count * 4);
+
+    for i in 0..pixel_count {
+        let off = i * 4;
+        let b = bgra[off];
+        let g = bgra[off + 1];
+        let r = bgra[off + 2];
+        let a = bgra[off + 3];
+        rgba[off] = r;
+        rgba[off + 1] = g;
+        rgba[off + 2] = b;
+        rgba[off + 3] = if any_alpha {
+            a
+        } else if let Some(mask) = mask_valid {
+            // In a white-initialized DIB drawn with DI_MASK, opaque icon pixels are 0 (black)
+            // and transparent background pixels remain 255 (white).
+            if mask[off] < 128 || mask[off + 1] < 128 || mask[off + 2] < 128 {
+                255
+            } else {
+                0
+            }
+        } else if r != 0 || g != 0 || b != 0 {
+            255
+        } else {
+            0
+        };
+    }
+    rgba
+}
+
+fn draw_icon_to_32bit_dib(
+    hdc: HDC,
+    hicon: HICON,
+    size: usize,
+    flags: u32,
+    init_fill: u8,
+) -> Option<Vec<u8>> {
+    let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: size as i32,
-            biHeight: -(size as i32), // top-down
+            biHeight: -(size as i32), // top-down 32-bit BGRA
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB,
@@ -898,74 +1362,86 @@ fn extract_icon_png_uncached(path: &str) -> Option<String> {
         bmiColors: [unsafe { std::mem::zeroed() }],
     };
 
-    let ok = unsafe {
-        let hdc = CreateCompatibleDC(null_mut());
-        if hdc.is_null() {
-            false
-        } else {
-            let bmp = CreateCompatibleBitmap(hdc, size as i32, size as i32);
-            if bmp.is_null() {
-                DeleteDC(hdc);
-                false
-            } else {
-                let prev = SelectObject(hdc, bmp);
-                let drawn = DrawIconEx(
-                    hdc,
-                    0,
-                    0,
-                    hicon,
-                    size as i32,
-                    size as i32,
-                    0,
-                    null_mut(),
-                    DI_NORMAL,
-                ) != 0;
-                // Win32 GetDIBits requires the bitmap to NOT be selected into any DC.
-                SelectObject(hdc, prev);
-                let lines = if drawn {
-                    GetDIBits(
-                        hdc,
-                        bmp,
-                        0,
-                        size as u32,
-                        bgra.as_mut_ptr().cast(),
-                        &mut bmi,
-                        DIB_RGB_COLORS,
-                    )
-                } else {
-                    0
-                };
-                DeleteObject(bmp);
-                DeleteDC(hdc);
-                lines == size as i32
-            }
-        }
-    };
-
-    unsafe {
-        DestroyIcon(hicon);
-    }
-
-    if !ok {
+    let mut bits: *mut c_void = null_mut();
+    let hbmp = unsafe { CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0) };
+    if hbmp.is_null() || bits.is_null() {
         return None;
     }
-
-    let (bgra_chunks, _) = bgra.as_chunks::<4>();
-    let any_alpha = bgra_chunks.iter().any(|px| px[3] != 0);
-    let mut rgba = vec![0u8; bgra.len()];
-    let (rgba_chunks, _) = rgba.as_chunks_mut::<4>();
-    for (src, dst) in bgra_chunks.iter().zip(rgba_chunks.iter_mut()) {
-        dst[0] = src[2];
-        dst[1] = src[1];
-        dst[2] = src[0];
-        dst[3] = if any_alpha {
-            src[3]
-        } else if src[0] != 0 || src[1] != 0 || src[2] != 0 {
-            255
-        } else {
-            0
-        };
+    let _bmp_guard = BitmapGuard(hbmp);
+    let byte_len = size * size * 4;
+    unsafe {
+        std::ptr::write_bytes(bits.cast::<u8>(), init_fill, byte_len);
+        let prev = SelectObject(hdc, hbmp.cast());
+        let drawn = DrawIconEx(
+            hdc,
+            0,
+            0,
+            hicon,
+            size as i32,
+            size as i32,
+            0,
+            null_mut(),
+            flags,
+        ) != 0;
+        let _ = GdiFlush();
+        SelectObject(hdc, prev);
+        if !drawn {
+            return None;
+        }
+        let slice = std::slice::from_raw_parts(bits.cast::<u8>(), byte_len);
+        Some(slice.to_vec())
     }
+}
+
+fn extract_icon_png_uncached(path: &str) -> Option<String> {
+    let wide = wide_null(path);
+    let _com = ComThreadGuard::new();
+    let mut pidl = null_mut();
+    let mut flags = SHGFI_ICON | SHGFI_LARGEICON;
+    let source = if path.starts_with("shell:AppsFolder") {
+        if unsafe { SHParseDisplayName(wide.as_ptr(), null_mut(), &mut pidl, 0, null_mut()) } < 0 {
+            return None;
+        }
+        flags |= SHGFI_PIDL;
+        pidl.cast_const().cast()
+    } else {
+        wide.as_ptr()
+    };
+    let mut shfi: SHFILEINFOW = unsafe { std::mem::zeroed() };
+    let res = unsafe {
+        SHGetFileInfoW(
+            source,
+            0,
+            &mut shfi,
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            flags,
+        )
+    };
+    if !pidl.is_null() {
+        unsafe {
+            windows_sys::Win32::System::Com::CoTaskMemFree(pidl.cast());
+        }
+    }
+    if res == 0 || shfi.hIcon.is_null() {
+        return None;
+    }
+    let icon_guard = IconGuard(shfi.hIcon);
+
+    let hdc = unsafe { CreateCompatibleDC(null_mut()) };
+    if hdc.is_null() {
+        return None;
+    }
+    let _dc_guard = DcGuard(hdc);
+
+    let size = 32usize;
+    let bgra = draw_icon_to_32bit_dib(hdc, icon_guard.0, size, DI_NORMAL, 0x00)?;
+    let any_alpha = bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
+    let mask_bgra = if any_alpha {
+        None
+    } else {
+        draw_icon_to_32bit_dib(hdc, icon_guard.0, size, DI_MASK, 0xFF)
+    };
+    let rgba = bgra_dib_to_rgba(&bgra, mask_bgra.as_deref());
 
     let mut png_bytes = Vec::with_capacity(2048);
     let encoder = image::codecs::png::PngEncoder::new(&mut png_bytes);
@@ -1345,6 +1821,130 @@ fn scan_start_menu_dir(
     }
 }
 
+/// Scans the user's real Windows Taskbar pinned shortcuts directory
+/// (`%AppData%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\*.lnk`)
+/// so existing pinned Windows apps appear automatically in our Island/Docked Taskbar and
+/// seed the Start Menu Pinned grid on first use.
+pub fn discover_windows_taskbar_pins() -> Vec<DiscoveredApp> {
+    let Ok(ad) = std::env::var("APPDATA") else {
+        return Vec::new();
+    };
+    let dir =
+        PathBuf::from(ad).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+    if !dir.is_dir() {
+        return Vec::new();
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= 32 {
+            break;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let is_lnk = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+        if !is_lnk {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let name = stem.trim();
+        if name.is_empty() || name.len() > 80 {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        if !seen.insert(lower) {
+            continue;
+        }
+        if let Some(target) = path.to_str() {
+            out.push(DiscoveredApp {
+                name: name.to_string(),
+                target: target.to_string(),
+                category: "Taskbar".into(),
+            });
+        }
+    }
+    out.sort_by_key(|a| a.name.to_ascii_lowercase());
+    out
+}
+
+fn apps_folder_items() -> windows::core::Result<Vec<DiscoveredApp>> {
+    use windows::Win32::UI::Shell::{
+        BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, SHGetKnownFolderItem,
+        KF_FLAG_DEFAULT, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    };
+    fn name(item: &IShellItem, kind: SIGDN) -> Option<String> {
+        unsafe {
+            let ptr = item.GetDisplayName(kind).ok()?;
+            let value = ptr.to_string().ok();
+            windows_sys::Win32::System::Com::CoTaskMemFree(ptr.0.cast());
+            value
+        }
+    }
+    let _com = ComThreadGuard::new();
+    let mut apps = Vec::new();
+    unsafe {
+        let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
+        let iter: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
+        loop {
+            let mut slot = [None];
+            if iter.Next(&mut slot, None).is_err() {
+                break;
+            }
+            let Some(item) = slot[0].take() else {
+                break;
+            };
+            let (Some(display), Some(id)) = (
+                name(&item, SIGDN_NORMALDISPLAY),
+                name(&item, SIGDN_PARENTRELATIVEPARSING),
+            ) else {
+                continue;
+            };
+            let target = if crate::settings::taskbar_fields::is_safe_app_target(&id) {
+                id
+            } else {
+                format!(r"shell:AppsFolder\{id}")
+            };
+            apps.push(DiscoveredApp {
+                name: display,
+                target,
+                category: "Apps".into(),
+            });
+        }
+    }
+    Ok(apps)
+}
+
+fn merge_catalog(
+    mut shortcuts: Vec<DiscoveredApp>,
+    apps: Vec<DiscoveredApp>,
+) -> Vec<DiscoveredApp> {
+    shortcuts.extend(apps);
+    // Prefer packaged IDs for Store apps and real shortcuts for desktop apps.
+    shortcuts.sort_by_key(|a| !a.target.contains('!'));
+    let mut names = HashSet::new();
+    shortcuts.retain(|a| {
+        let key = a.name.split_whitespace().collect::<String>().to_lowercase();
+        !key.is_empty()
+            && crate::settings::taskbar_fields::is_safe_app_target(&a.target)
+            && names.insert(key)
+    });
+    shortcuts.sort_by_key(|a| a.name.to_lowercase());
+    shortcuts
+}
+
 /// Scans standard Windows Start Menu Programs folders (`%ProgramData%` and `%AppData%`)
 /// with bounded depth and count.
 pub fn discover_start_menu_apps() -> Vec<DiscoveredApp> {
@@ -1367,8 +1967,7 @@ pub fn discover_start_menu_apps() -> Vec<DiscoveredApp> {
     for root in &roots {
         scan_start_menu_dir(root, root, 0, &mut seen, &mut out);
     }
-    out.sort_by_key(|a| a.name.to_ascii_lowercase());
-    out
+    merge_catalog(out, apps_folder_items().unwrap_or_default())
 }
 
 /// Opens Windows File Explorer cleanly.
@@ -1377,6 +1976,26 @@ pub fn open_file_explorer() -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("Could not open File Explorer: {e}"))
+}
+
+pub fn launch_shell_item(target: &str) -> Result<(), String> {
+    let verb = wide_null("open");
+    let file = wide_null(target);
+    let res = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    if res <= 32 {
+        Err(format!("Windows could not open this app ({res})."))
+    } else {
+        Ok(())
+    }
 }
 
 /// Launches a strictly pre-validated local `.lnk` or `.exe` target without invoking a shell.
@@ -1396,25 +2015,7 @@ pub fn launch_local_target(target: &Path) -> Result<(), String> {
             .spawn()
             .map(|_| ())
             .map_err(|e| format!("Could not launch application: {e}")),
-        "lnk" => {
-            let verb = wide_null("open");
-            let file = wide_null(target.to_str().ok_or("Unsupported target path encoding.")?);
-            let res = unsafe {
-                ShellExecuteW(
-                    null_mut(),
-                    verb.as_ptr(),
-                    file.as_ptr(),
-                    null(),
-                    null(),
-                    SW_SHOWNORMAL,
-                )
-            } as isize;
-            if res <= 32 {
-                Err(format!("Windows could not launch shortcut ({res})."))
-            } else {
-                Ok(())
-            }
-        }
+        "lnk" => launch_shell_item(target.to_str().ok_or("Unsupported target path encoding.")?),
         _ => Err("Only local .lnk shortcuts and .exe applications can be launched.".into()),
     }
 }
@@ -1442,27 +2043,220 @@ pub fn execute_power_action(action: &str) -> Result<(), String> {
     }
 }
 
-/// Listens for the global `Alt+Space` hotkey to toggle the Living-Glass Start Drawer.
-/// Materializes the Win32 message queue via `PeekMessageW` and completes `RegisterHotKey`
-/// BEFORE signaling readiness back to the spawner so `PostThreadMessageW(WM_QUIT)` can
-/// never race startup.
-pub fn listen_start_hotkey(app: AppHandle, ready: std::sync::mpsc::Sender<Result<u32, String>>) {
+/// Pure state machine tracking solo `VK_LWIN` / `VK_RWIN` taps vs. `Win+<key>` combos.
+/// Returns `true` ONLY when a solo `Win` key-up occurs with no intervening keys or mouse clicks.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct WinKeyStateMachine {
+    pub win_down: bool,
+    win_vk: u32,
+    pub combo_used: bool,
+}
+
+impl WinKeyStateMachine {
+    pub fn on_key_event(&mut self, is_down: bool, vk: u32, mouse_down: bool) -> bool {
+        let is_win = vk == VK_LWIN as u32 || vk == VK_RWIN as u32;
+        if is_down {
+            if is_win {
+                if !self.win_down {
+                    self.win_down = true;
+                    self.win_vk = vk;
+                    self.combo_used = mouse_down;
+                } else if self.win_vk != vk || mouse_down {
+                    self.combo_used = true;
+                }
+            } else if self.win_down {
+                self.combo_used = true;
+            }
+            false
+        } else if is_win && self.win_down {
+            let solo = self.win_vk == vk && !self.combo_used && !mouse_down;
+            self.win_down = false;
+            self.combo_used = false;
+            solo
+        } else {
+            false
+        }
+    }
+}
+
+fn key_input(vk: u16, flags: u32) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    }
+}
+
+fn inject_keys(inputs: &[INPUT]) -> bool {
+    unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        ) == inputs.len() as u32
+    }
+}
+
+fn send_win_suppress_mask(win: u16) -> bool {
+    inject_keys(&[
+        key_input(VK_NONAME_MASK, 0),
+        key_input(VK_NONAME_MASK, KEYEVENTF_KEYUP),
+        key_input(win, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+    ])
+}
+
+pub fn open_tray_overflow() -> Result<(), String> {
+    // Win+B focuses Explorer's notification area. Enter invokes its first control.
+    let hwnd = find_primary_taskbar_hwnd().ok_or("Windows Explorer is unavailable.")?;
+    unsafe {
+        ShowWindow(hwnd, SW_SHOWNA);
+        let tray = windows_sys::Win32::UI::WindowsAndMessaging::FindWindowExW(
+            hwnd,
+            null_mut(),
+            wide_null("TrayNotifyWnd").as_ptr(),
+            null(),
+        );
+        if !tray.is_null() {
+            let chevron = windows_sys::Win32::UI::WindowsAndMessaging::FindWindowExW(
+                tray,
+                null_mut(),
+                wide_null("Button").as_ptr(),
+                null(),
+            );
+            if !chevron.is_null()
+                && IsWindowVisible(chevron) != 0
+                && PostMessageW(
+                    chevron,
+                    windows_sys::Win32::UI::WindowsAndMessaging::BM_CLICK,
+                    0,
+                    0,
+                ) != 0
+            {
+                return Ok(());
+            }
+        }
+    }
+    if !inject_keys(&[
+        key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY),
+        key_input(b'B' as u16, 0),
+        key_input(b'B' as u16, KEYEVENTF_KEYUP),
+        key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+    ]) {
+        return Err("Could not focus the Windows notification area.".into());
+    }
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    if unsafe { GetForegroundWindow() } == hwnd
+        && inject_keys(&[key_input(13, 0), key_input(13, KEYEVENTF_KEYUP)])
+    {
+        Ok(())
+    } else {
+        Err("Could not open Windows tray overflow.".into())
+    }
+}
+
+unsafe extern "system" fn win_key_ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && lparam != 0 {
+        let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
+        if (kb.flags & LLKHF_INJECTED) == 0 {
+            let msg = wparam as u32;
+            let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+            if is_down || is_up {
+                let mouse_down = pointer_pressed();
+                // Also preserve chords whose modifier was already held before Win.
+                let held = mouse_down
+                    || [0x10, 0x11, 0x12]
+                        .iter()
+                        .any(|&vk| GetAsyncKeyState(vk) < 0);
+                let trigger_solo = {
+                    let mut st = WIN_HOOK_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                    st.on_key_event(is_down, kb.vkCode, held)
+                };
+                // Only swallow the physical release once its replacement was queued.
+                let vk = kb.vkCode as u16;
+                if trigger_solo && send_win_suppress_mask(vk) {
+                    if let Some(handle) = WIN_HOOK_APP
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone()
+                    {
+                        let _ = std::thread::Builder::new()
+                            .name("start-drawer-winkey".into())
+                            .spawn(move || {
+                                // The hook runs before Windows commits asynchronous key state.
+                                // Check on the worker, never wait or inject a second release on a new tap.
+                                std::thread::sleep(std::time::Duration::from_millis(20));
+                                if GetAsyncKeyState(vk as i32) < 0
+                                    && !WIN_HOOK_STATE
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .win_down
+                                {
+                                    eprintln!("[taskbar] Windows key release still pending");
+                                }
+                                let _ = crate::taskbar::toggle_start_drawer(&handle);
+                            });
+                    }
+                    return 1;
+                }
+            }
+        }
+    }
+    CallNextHookEx(null_mut(), code, wparam, lparam)
+}
+
+/// Listens for the global `Alt+Space` hotkey and/or solo Windows-key (`WH_KEYBOARD_LL`) hook
+/// to toggle the Living-Glass Start Drawer. Materializes the Win32 message queue via
+/// `PeekMessageW` BEFORE signaling readiness back to the spawner so `PostThreadMessageW(WM_QUIT)`
+/// can never race startup, and cleanly unregisters/unhooks on exit.
+pub fn listen_start_hotkey(
+    app: AppHandle,
+    enable_win_key: bool,
+    enable_alt_space: bool,
+    ready: std::sync::mpsc::Sender<Result<u32, String>>,
+) {
     unsafe {
         let mut msg = MSG::default();
         // Force creation of this thread's Win32 message queue before exposing `tid`.
         let _ = PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
         let tid = GetCurrentThreadId();
-        let _ = UnregisterHotKey(null_mut(), HOTKEY_START_DRAWER);
-        let registered = RegisterHotKey(
-            null_mut(),
-            HOTKEY_START_DRAWER,
-            MOD_ALT | MOD_NOREPEAT,
-            VK_SPACE_KEY,
-        ) != 0;
 
-        if !registered {
+        let mut alt_registered = false;
+        if enable_alt_space {
+            let _ = UnregisterHotKey(null_mut(), HOTKEY_START_DRAWER);
+            alt_registered = RegisterHotKey(
+                null_mut(),
+                HOTKEY_START_DRAWER,
+                MOD_ALT | MOD_NOREPEAT,
+                VK_SPACE_KEY,
+            ) != 0;
+        }
+
+        let mut hhook: HHOOK = null_mut();
+        if enable_win_key {
+            {
+                let mut st = WIN_HOOK_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                *st = WinKeyStateMachine::default();
+            }
+            {
+                let mut g = WIN_HOOK_APP.lock().unwrap_or_else(|e| e.into_inner());
+                *g = Some(app.clone());
+            }
+            hhook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(win_key_ll_proc), null_mut(), 0);
+            if hhook.is_null() {
+                let mut g = WIN_HOOK_APP.lock().unwrap_or_else(|e| e.into_inner());
+                *g = None;
+            }
+        }
+
+        if !alt_registered && hhook.is_null() {
             let _ = ready.send(Err(
-                "Alt+Space is already registered by another app.".into(),
+                "Could not register Start Menu keyboard trigger (Alt+Space / Win key).".into(),
             ));
             return;
         }
@@ -1470,7 +2264,10 @@ pub fn listen_start_hotkey(app: AppHandle, ready: std::sync::mpsc::Sender<Result
         let _ = ready.send(Ok(tid));
 
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.message == WM_HOTKEY && (msg.wParam as i32) == HOTKEY_START_DRAWER {
+            if alt_registered
+                && msg.message == WM_HOTKEY
+                && (msg.wParam as i32) == HOTKEY_START_DRAWER
+            {
                 let handle = app.clone();
                 let _ = std::thread::Builder::new()
                     .name("start-drawer-hotkey".into())
@@ -1483,7 +2280,16 @@ pub fn listen_start_hotkey(app: AppHandle, ready: std::sync::mpsc::Sender<Result
             }
         }
 
-        UnregisterHotKey(null_mut(), HOTKEY_START_DRAWER);
+        if !hhook.is_null() {
+            let _ = UnhookWindowsHookEx(hhook);
+            let mut g = WIN_HOOK_APP.lock().unwrap_or_else(|e| e.into_inner());
+            *g = None;
+            let mut st = WIN_HOOK_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            *st = WinKeyStateMachine::default();
+        }
+        if alt_registered {
+            UnregisterHotKey(null_mut(), HOTKEY_START_DRAWER);
+        }
     }
 }
 
@@ -1534,8 +2340,152 @@ mod tests {
         let r200 = compute_island_rect([0, 0, 3840, 2160], "docked", 192);
         assert_eq!(r200[0], 0);
         assert_eq!(r200[2], 3840);
-        assert_eq!(r200[3], scale_dip(ISLAND_WINDOW_HEIGHT, 192));
-        assert_eq!(r200[1], 2160 - scale_dip(ISLAND_WINDOW_HEIGHT, 192));
+        assert_eq!(r200[3], scale_dip(DOCKED_WINDOW_HEIGHT, 192));
+        assert_eq!(r200[1], 2160 - scale_dip(DOCKED_WINDOW_HEIGHT, 192));
+    }
+
+    #[test]
+    fn bgra_icon_conversion_preserves_full_color_rgba_and_legacy_mask() {
+        // 2x1 32-bit BGRA pixels: red (B=10, G=40, R=240, A=255) and blue (B=230, G=120, R=20, A=180)
+        let bgra = vec![10, 40, 240, 255, 230, 120, 20, 180];
+        let rgba = bgra_dib_to_rgba(&bgra, None);
+        assert_eq!(rgba, vec![240, 40, 10, 255, 20, 120, 230, 180]);
+        // Assert pixels are genuinely colored (not washed out to white #FFFFFF)
+        assert_ne!(&rgba[0..3], &[255, 255, 255]);
+        assert_ne!(&rgba[4..7], &[255, 255, 255]);
+
+        // Legacy 0-alpha icon with DI_MASK: pixel 0 opaque (mask=0), pixel 1 transparent (mask=255)
+        let legacy_bgra = vec![30, 180, 60, 0, 0, 0, 0, 0];
+        let mask_bgra = vec![0, 0, 0, 0, 255, 255, 255, 255];
+        let legacy_rgba = bgra_dib_to_rgba(&legacy_bgra, Some(&mask_bgra));
+        assert_eq!(legacy_rgba, vec![60, 180, 30, 255, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn apps_folder_merges_shortcuts_and_finds_store_apps() {
+        let id = r"shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App";
+        let item = |name: &str, target: &str| DiscoveredApp {
+            name: name.into(),
+            target: target.into(),
+            category: "Apps".into(),
+        };
+        let list = merge_catalog(
+            vec![item(" WhatsApp ", r"C:\Start\WhatsApp.lnk")],
+            vec![item("WhatsApp", id)],
+        );
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].target, id);
+        let apps = [crate::taskbar::StartAppEntry {
+            name: list[0].name.clone(),
+            target: id.into(),
+            category: "Apps".into(),
+            icon_data_url: None,
+        }];
+        assert_eq!(
+            crate::taskbar::filter_start_apps(&apps, "WhatsApp", 10),
+            apps
+        );
+    }
+
+    #[test]
+    fn apps_folder_packaged_icon_smoke() {
+        // Headless Windows workers may have no provisioned Store apps.
+        if std::env::var_os("STARTUP_TEST_APPS_FOLDER").is_none() {
+            return;
+        }
+        let apps = apps_folder_items().expect("enumerate AppsFolder");
+        let packaged: Vec<_> = apps
+            .iter()
+            .filter(|app| {
+                app.target.starts_with("shell:")
+                    && app.target.contains('!')
+                    && crate::settings::taskbar_fields::is_safe_app_target(&app.target)
+            })
+            .collect();
+        assert!(
+            !packaged.is_empty(),
+            "no valid packaged IDs in {} items",
+            apps.len()
+        );
+        assert!(packaged.iter().any(|app| extract_icon_data_url(&app.target)
+            .is_some_and(|icon| icon.starts_with("data:image/png;base64,"))));
+    }
+
+    #[test]
+    fn work_area_reclaim_and_slim_trigger_math() {
+        let mon = [0, 0, 1920, 1080];
+        let orig_work = [0, 0, 1920, 1032];
+        let reclaimed = compute_reclaimed_work_area(mon, orig_work);
+        assert_eq!(reclaimed, [0, 0, 1920, 1080]);
+        // Preserves top/left docked margins while expanding bottom
+        assert_eq!(
+            compute_reclaimed_work_area([0, 0, 2560, 1440], [0, 32, 2560, 1392]),
+            [0, 32, 2560, 1440]
+        );
+
+        for dpi in [96, 144, 192] {
+            let bottom = 1080;
+            assert!(!island_slim_trigger_hit(
+                960,
+                bottom - scale_dip(50, dpi),
+                mon,
+                dpi
+            ));
+            assert!(!island_slim_trigger_hit(
+                960,
+                bottom - scale_dip(10, dpi) - 1,
+                mon,
+                dpi
+            ));
+            assert!(island_slim_trigger_hit(
+                960,
+                bottom - scale_dip(10, dpi),
+                mon,
+                dpi
+            ));
+            assert!(!island_slim_trigger_hit(
+                960 + scale_dip(80, dpi),
+                1079,
+                mon,
+                dpi
+            ));
+        }
+        let pill = [600., 1010., 1320., 1066., 22.];
+        assert!(surface_hit(960., 1030., pill));
+        assert!(!surface_hit(960., 1009., pill));
+        assert!(!surface_hit(600., 1010., pill));
+        assert!(!surface_hit(500., 1040., pill));
+        // Slim trigger strip centered at bottom of 1920x1080 @ 96 DPI
+        assert!(island_slim_trigger_hit(960, 1076, [0, 0, 1920, 1080], 96));
+        assert!(!island_slim_trigger_hit(960, 1040, [0, 0, 1920, 1080], 96));
+        assert!(!island_slim_trigger_hit(100, 1076, [0, 0, 1920, 1080], 96));
+    }
+
+    #[test]
+    fn win_key_state_machine_only_triggers_on_solo_tap() {
+        let mut sm = WinKeyStateMachine::default();
+        // Solo Win down + up -> triggers Start Menu
+        assert!(!sm.on_key_event(true, VK_LWIN as u32, false));
+        assert!(sm.on_key_event(false, VK_LWIN as u32, false));
+
+        // A second solo tap closes the drawer and must be suppressed too.
+        assert!(!sm.on_key_event(true, VK_LWIN as u32, false));
+        assert!(sm.on_key_event(false, VK_LWIN as u32, false));
+        assert!(!sm.win_down);
+        assert!(!sm.on_key_event(true, VK_LWIN as u32, false));
+        assert!(!sm.on_key_event(true, VK_RWIN as u32, false));
+        assert!(!sm.on_key_event(false, VK_RWIN as u32, false));
+        assert!(!sm.on_key_event(false, VK_LWIN as u32, false));
+
+        // Win + D combo -> does NOT trigger Start Menu
+        assert!(!sm.on_key_event(true, VK_LWIN as u32, false));
+        assert!(!sm.on_key_event(true, 'D' as u32, false));
+        assert!(!sm.on_key_event(false, 'D' as u32, false));
+        assert!(!sm.on_key_event(false, VK_LWIN as u32, false));
+
+        // Win + mouse click -> does NOT trigger Start Menu
+        assert!(!sm.on_key_event(true, VK_RWIN as u32, false));
+        assert!(!sm.on_key_event(false, VK_RWIN as u32, true));
     }
 
     #[test]

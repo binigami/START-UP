@@ -7,6 +7,7 @@
   --skin-drawer-bg: rgba(12, 15, 24, 0.78);
   --skin-drawer-border: rgba(255, 255, 255, 0.16);
   --skin-radius: 22px;
+  --tb-alpha: 0.55;
 }
 
 * {
@@ -51,7 +52,7 @@ body {
   border-radius: var(--skin-radius);
   background:
     radial-gradient(280px circle at var(--mx, 50%) var(--my, 0%), var(--skin-accent-soft), transparent 72%),
-    linear-gradient(170deg, var(--skin-drawer-bg), rgba(8, 10, 16, 0.88));
+    color-mix(in srgb, var(--skin-surface-bg) calc(22% + var(--tb-alpha, 0.55) * 68%), transparent);
   border: 1px solid var(--skin-drawer-border);
   box-shadow:
     0 24px 52px rgba(0, 0, 0, 0.56),
@@ -60,6 +61,35 @@ body {
   overflow: hidden;
   backdrop-filter: blur(28px) saturate(155%);
   animation: sd-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: background 180ms ease, border-color 180ms ease;
+}
+
+.start-drawer[data-finish="clear"] {
+  background:
+    radial-gradient(280px circle at var(--mx, 50%) var(--my, 0%), color-mix(in srgb, var(--skin-accent) 16%, transparent), transparent 72%),
+    color-mix(in srgb, var(--skin-surface-bg) calc(6% + var(--tb-alpha, 0.55) * 14%), transparent);
+  backdrop-filter: blur(8px) saturate(120%);
+}
+
+.start-drawer[data-finish="blur"] {
+  background:
+    radial-gradient(280px circle at var(--mx, 50%) var(--my, 0%), var(--skin-accent-soft), transparent 72%),
+    color-mix(in srgb, #141824 calc(14% + var(--tb-alpha, 0.55) * 56%), transparent);
+  backdrop-filter: blur(22px) saturate(130%);
+}
+
+.start-drawer[data-finish="acrylic"] {
+  background:
+    radial-gradient(280px circle at var(--mx, 50%) var(--my, 0%), var(--skin-accent-soft), transparent 72%),
+    color-mix(in srgb, var(--skin-surface-bg) calc(22% + var(--tb-alpha, 0.55) * 68%), transparent);
+  backdrop-filter: blur(28px) saturate(155%);
+}
+
+.start-drawer[data-finish="opaque"] {
+  background:
+    radial-gradient(280px circle at var(--mx, 50%) var(--my, 0%), var(--skin-accent-soft), transparent 72%),
+    var(--skin-surface-bg);
+  backdrop-filter: none;
 }
 
 .start-drawer::before {
@@ -273,6 +303,11 @@ body {
   object-fit: contain;
   border-radius: 7px;
   pointer-events: none;
+  transition: filter 160ms ease;
+}
+
+.start-drawer[data-icon-style="monochrome"] .sd-app-icon-img {
+  filter: grayscale(1) brightness(1.18) contrast(1.08) drop-shadow(0 0 4px var(--skin-accent-soft));
 }
 
 .sd-pin-badge {
@@ -432,7 +467,46 @@ body {
   flex-wrap: nowrap;
   gap: 7px;
   overflow-x: auto;
-  padding-bottom: 2px;
+  padding-bottom: 5px;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.sd-shelf-strip:hover {
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+
+.sd-shelf-strip::-webkit-scrollbar {
+  height: 4px;
+}
+
+.sd-shelf-strip::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sd-shelf-strip::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+}
+
+.sd-shelf-strip:hover::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.sd-pinned-grid::-webkit-scrollbar,
+.sd-apps-list::-webkit-scrollbar {
+  width: 4px;
+}
+
+.sd-pinned-grid::-webkit-scrollbar-track,
+.sd-apps-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sd-pinned-grid::-webkit-scrollbar-thumb,
+.sd-apps-list::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
 }
 
 .sd-shelf-chip {

@@ -66,6 +66,7 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     if saved.widgets_enabled {
         widgets::configure(app, &saved);
     }
+    taskbar::recover_from_unclean_exit(app);
     if saved.taskbar_enabled || saved.start_drawer_enabled {
         taskbar::configure(app, &saved);
     }
@@ -140,6 +141,8 @@ pub fn run() {
             taskbar::taskbar_state,
             taskbar::taskbar_set_alignment,
             taskbar::taskbar_revert_now,
+            taskbar::taskbar_tray_action,
+            taskbar::taskbar_set_slim,
             taskbar::taskbar_running_apps,
             taskbar::taskbar_system_status,
             taskbar::taskbar_focus_window,
@@ -187,9 +190,15 @@ pub fn run() {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
                 if studio::keep_alive(app, *code) {
                     api.prevent_exit();
+                } else {
+                    // Synchronous failsafe BEFORE Tauri begins tearing down windows.
+                    taskbar::begin_shutdown();
+                    taskbar::restore_native_taskbar_and_workarea_sync(app);
                 }
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                taskbar::begin_shutdown();
+                taskbar::restore_native_taskbar_and_workarea_sync(app);
                 #[cfg(windows)] platform::windows::watchers::stop(app);
                 clipboard::clear_session(app);
                 focus::stop(app);

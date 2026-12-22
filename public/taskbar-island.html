@@ -12,8 +12,12 @@
   id="ti-stage"
   class="ti-stage"
   data-skin="default"
+  data-mode="floating"
   data-shape="island"
   data-style="acrylic"
+  data-finish="acrylic"
+  data-icon-style="original"
+  data-slim="false"
   data-reduced-motion="false"
   data-wave-enabled="true"
   data-wave-active="false"
@@ -25,13 +29,24 @@
     <button id="ti-ctx-close" class="ti-ctx-btn danger" type="button" role="menuitem">Close Window</button>
   </div>
 
+  <div
+    id="ti-slim-strip"
+    class="ti-slim-strip"
+    data-testid="ti-slim-strip"
+    aria-hidden="true"
+  ></div>
+
   <nav
     id="taskbar-island"
     class="ti-island"
     aria-label="Start Up Floating Living-Glass Taskbar"
     data-skin="default"
+    data-mode="floating"
     data-shape="island"
     data-style="acrylic"
+    data-finish="acrylic"
+    data-icon-style="original"
+    data-slim="false"
     data-wave-active="false"
   >
     <svg id="ti-wave-svg" class="ti-wave-svg" aria-hidden="true" preserveAspectRatio="none">
@@ -99,7 +114,7 @@
       <span class="ti-divider" aria-hidden="true"></span>
 
       <div id="ti-status-cluster" class="ti-status-cluster" data-testid="ti-status-cluster">
-        <button id="ti-tray-btn" class="ti-status-btn" type="button" aria-label="Start Up Settings" data-tooltip="Start Up Settings">
+        <button id="ti-tray-btn" class="ti-status-btn" type="button" aria-label="System Tray &amp; Controls" aria-expanded="false" aria-controls="ti-flyout">
           <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="m4.5 9.5 3.5-3.5 3.5 3.5"></path>
           </svg>
@@ -148,6 +163,7 @@
     </div>
   </nav>
 </div>
+<section id="ti-flyout" class="ti-context-menu" hidden></section>
 <script src="surface/taskbar-island.js"></script>
 </body>
 </html>

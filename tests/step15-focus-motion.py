@@ -88,8 +88,14 @@ def test_quick_menu_and_focus_hud(page):
 
     # 2. Pointer-tracking spotlight sets --mx / --my on Quick Menu tile
     focus_slot = slots.nth(3)
+    # The expanded attribute is set before layout transitions finish.
+    focus_slot.hover(trial=True)
     box = focus_slot.bounding_box()
     page.mouse.move(box["x"] + box["width"] * 0.4, box["y"] + box["height"] * 0.5)
+    page.wait_for_function("""() => {
+        const el = document.querySelectorAll('#island .sb9-slot')[3];
+        return ['--mx', '--my'].every(k => el.style.getPropertyValue(k).endsWith('px'));
+    }""")
     mx = focus_slot.evaluate("el => el.style.getPropertyValue('--mx')")
     my = focus_slot.evaluate("el => el.style.getPropertyValue('--my')")
     assert mx.endswith("px") and my.endswith("px"), f"expected --mx/--my px, got {mx}/{my}"

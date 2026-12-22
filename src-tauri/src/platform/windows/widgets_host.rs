@@ -1,22 +1,93 @@
 //! Windows desktop-layer host for the single-WebView Living-Glass Widgets Engine.
 //! All Win32 desktop-layer, cursor hit-testing, and lightweight system-glance calls
 //! live strictly inside `platform/windows/`.
+use std::ptr;
 use std::sync::Mutex;
-use windows_sys::Win32::{
-    Foundation::{FILETIME, HWND, POINT, RECT},
-    Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY},
-    System::{
-        Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
-        SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
-        Threading::GetSystemTimes,
-    },
-    UI::WindowsAndMessaging::{
-        GetCursorPos, GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-        HWND_BOTTOM, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-        SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TRANSPARENT,
+use windows_sys::{
+    core::BOOL,
+    Win32::{
+        Foundation::{FILETIME, HWND, LPARAM, POINT, RECT},
+        Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY},
+        System::{
+            Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
+            SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
+            Threading::GetSystemTimes,
+        },
+        UI::WindowsAndMessaging::{
+            EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetCursorPos,
+            GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, SetWindowLongPtrW,
+            SetWindowPos, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_BOTTOM, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
+            WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        },
     },
 };
+
+fn wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+unsafe extern "system" fn find_defview_host_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let def_view_cls = wide_null("SHELLDLL_DefView");
+    let def_view = FindWindowExW(hwnd, ptr::null_mut(), def_view_cls.as_ptr(), ptr::null());
+    if !def_view.is_null() {
+        let out = lparam as *mut HWND;
+        if !out.is_null() {
+            *out = hwnd;
+        }
+        return 0;
+    }
+    1
+}
+
+/// Finds the desktop shell window (`Progman` on Windows 11 24H2+ Raised Desktop, or the `WorkerW`
+/// hosting `SHELLDLL_DefView` on classic Windows 10/11) so owning the widgets HWND to it makes
+/// the widgets immune to `Win+D` / Show Desktop minimization while staying behind normal apps.
+fn find_desktop_shell_owner() -> Option<HWND> {
+    unsafe {
+        let progman_cls = wide_null("Progman");
+        let progman = FindWindowW(progman_cls.as_ptr(), ptr::null());
+        if !progman.is_null() {
+            let def_view_cls = wide_null("SHELLDLL_DefView");
+            let def_view =
+                FindWindowExW(progman, ptr::null_mut(), def_view_cls.as_ptr(), ptr::null());
+            if !def_view.is_null() {
+                return Some(progman);
+            }
+        }
+        let mut worker_host: HWND = ptr::null_mut();
+        EnumWindows(
+            Some(find_defview_host_cb),
+            (&mut worker_host as *mut HWND) as LPARAM,
+        );
+        if !worker_host.is_null() {
+            return Some(worker_host);
+        }
+        if !progman.is_null() {
+            Some(progman)
+        } else {
+            None
+        }
+    }
+}
+
+/// Returns `true` when the desktop (`Progman` or `WorkerW`) currently has foreground focus
+/// (such as right after `Win+D` or clicking the bottom-right Show Desktop corner).
+pub fn is_desktop_foreground() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() {
+            return false;
+        }
+        let mut cls_buf = [0u16; 64];
+        let len = GetClassNameW(fg, cls_buf.as_mut_ptr(), cls_buf.len() as i32);
+        if len <= 0 {
+            return false;
+        }
+        let cls = String::from_utf16_lossy(&cls_buf[..len as usize]);
+        matches!(cls.as_str(), "Progman" | "WorkerW")
+    }
+}
 
 /// Screen-space bounding rectangle `[x, y, w, h]` in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,6 +191,12 @@ pub fn position_bottom_layer(
             (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) & !WS_EX_APPWINDOW;
         SetWindowLongPtrW(h, GWL_EXSTYLE, next_ex as isize);
 
+        // Own the widgets HWND to the desktop shell (Progman/WorkerW hosting SHELLDLL_DefView)
+        // so Win+D / Show Desktop reveals widgets alongside desktop icons instead of minimizing them.
+        if let Some(owner) = find_desktop_shell_owner() {
+            SetWindowLongPtrW(h, GWLP_HWNDPARENT, owner as isize);
+        }
+
         SetWindowPos(
             h,
             HWND_BOTTOM,
@@ -132,6 +209,40 @@ pub fn position_bottom_layer(
         ShowWindow(h, SW_SHOWNOACTIVATE);
     }
     Ok(())
+}
+
+/// Ensures the widgets HWND survives `Win+D` / Show Desktop minimization without ever jumping
+/// above normal open application windows.
+pub fn ensure_visible_on_desktop(hwnd: usize, work_area: [i32; 4]) {
+    if hwnd == 0 {
+        return;
+    }
+    let h = hwnd as HWND;
+    unsafe {
+        let minimized = IsIconic(h) != 0;
+        let hidden = IsWindowVisible(h) == 0;
+        if minimized || hidden {
+            if let Some(owner) = find_desktop_shell_owner() {
+                SetWindowLongPtrW(h, GWLP_HWNDPARENT, owner as isize);
+            }
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+            SetWindowPos(
+                h,
+                HWND_BOTTOM,
+                work_area[0],
+                work_area[1],
+                work_area[2].max(1),
+                work_area[3].max(1),
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            return;
+        }
+        if !is_desktop_foreground() {
+            keep_at_bottom(hwnd);
+        } else {
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+        }
+    }
 }
 
 /// Keeps the widgets HWND pinned at `HWND_BOTTOM` without activating or stealing focus.
@@ -188,13 +299,15 @@ pub fn set_click_through(hwnd: usize, click_through: bool) {
     }
 }
 
-/// Hides the widgets window cleanly during teardown.
+/// Hides the widgets window cleanly during teardown and clears its desktop owner link.
 pub fn hide_window(hwnd: usize) {
     if hwnd == 0 {
         return;
     }
     unsafe {
-        ShowWindow(hwnd as HWND, SW_HIDE);
+        let h = hwnd as HWND;
+        SetWindowLongPtrW(h, GWLP_HWNDPARENT, 0);
+        ShowWindow(h, SW_HIDE);
     }
 }
 

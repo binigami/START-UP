@@ -60,6 +60,10 @@ const MOCK_PACKS = [
 ];
 window.mockTaskbarState = {{
   enabled: true,
+  mode: 'floating',
+  auto_slim: true,
+  reclaim_work_area: true,
+  icon_style: 'original',
   shape: 'island',
   hide_native: true,
   native_hidden: true,
@@ -76,10 +80,14 @@ window.mockTaskbarState = {{
   any_maximized: false,
   alignment: 'center',
   start_drawer_enabled: true,
-  start_drawer_open: true,
+  start_menu_win_key: true,
+  start_menu_alt_space: true,
+  start_drawer_open: false,
   start_drawer_pinned: [
     {{ name: 'Visual Studio Code', target: 'C:\\\\ProgramData\\\\Start\\\\VSCode.lnk', icon_data_url: '{TINY_PNG}' }},
-    {{ name: 'Windows Terminal', target: 'C:\\\\ProgramData\\\\Start\\\\Terminal.lnk', icon_data_url: '{TINY_PNG}' }}
+    {{ name: 'Windows Terminal', target: 'C:\\\\ProgramData\\\\Start\\\\Terminal.lnk', icon_data_url: '{TINY_PNG}' }},
+    {{ name: 'File Explorer', target: 'C:\\\\Windows\\\\explorer.exe', icon_data_url: '{TINY_PNG}' }},
+    {{ name: 'Microsoft Edge', target: 'C:\\\\ProgramData\\\\Start\\\\Edge.lnk', icon_data_url: '{TINY_PNG}' }}
   ],
   reduce_motion: false,
   skin_id: 'default',
@@ -93,6 +101,7 @@ window.mockTaskbarState = {{
   pc_name: 'WIN11-STUDIO'
 }};
 const MOCK_RUNNING = [
+  ...[1,2,3,4].map(i => ({{ hwnd: 300+i, title: 'Shell '+i, exe_path: 'C:\\\\Windows\\\\PowerShell.exe', app_name: 'PowerShell' }})),
   {{ hwnd: 101, pid: 5001, title: 'taskbar.rs - Visual Studio Code', exe_path: 'C:\\\\ProgramData\\\\Start\\\\VSCode.lnk', app_name: 'Visual Studio Code', is_active: true, is_minimized: false, icon_data_url: '{TINY_PNG}' }},
   {{ hwnd: 202, pid: 5002, title: 'Spotify Premium', exe_path: 'C:\\\\ProgramData\\\\Start\\\\Spotify.lnk', app_name: 'Spotify', is_active: false, is_minimized: false, icon_data_url: '{TINY_PNG}' }}
 ];
@@ -106,16 +115,21 @@ const MOCK_STATUS = {{
   date_label: '22/12/2026'
 }};
 const MOCK_APPS = [
+  {{ name: 'WhatsApp', target: 'shell:AppsFolder\\\\WhatsApp_123!App', category: 'Apps' }},
   {{ name: 'Visual Studio Code', target: 'C:\\\\ProgramData\\\\Start\\\\VSCode.lnk', category: 'Development', icon_data_url: '{TINY_PNG}' }},
   {{ name: 'Windows Terminal', target: 'C:\\\\ProgramData\\\\Start\\\\Terminal.lnk', category: 'System', icon_data_url: '{TINY_PNG}' }},
   {{ name: 'Spotify', target: 'C:\\\\ProgramData\\\\Start\\\\Spotify.lnk', category: 'Media', icon_data_url: '{TINY_PNG}' }},
   {{ name: 'File Explorer', target: 'C:\\\\Windows\\\\explorer.exe', category: 'System', icon_data_url: '{TINY_PNG}' }}
 ];
 const MOCK_SHELF = [
-  {{ id: 'sh-1', name: 'Quarterly-Deck.pdf', missing: false }},
-  {{ id: 'sh-2', name: 'Hero-Banner.png', missing: false }}
+  {{ id: 'sh-1', name: 'Quarterly-Deck-Final-v2.pdf', missing: false }},
+  {{ id: 'sh-2', name: 'Hero-Banner-4K-Export.png', missing: false }},
+  {{ id: 'sh-3', name: 'Product-Roadmap-2027.docx', missing: false }},
+  {{ id: 'sh-4', name: 'Launch-Trailer-Master.mp4', missing: false }},
+  {{ id: 'sh-5', name: 'Design-System-Tokens.json', missing: false }},
+  {{ id: 'sh-6', name: 'Customer-Interview-Notes.md', missing: false }}
 ];
-window.buildStateForSkin = function buildStateForSkin(skinId, shape) {{
+window.buildStateForSkin = function buildStateForSkin(skinId, shape, extra) {{
   const pack = MOCK_PACKS.find(p => p.id === skinId) || MOCK_PACKS[0];
   window.mockTaskbarState.skin_id = pack.id;
   window.mockTaskbarState.skin_name = pack.name;
@@ -125,7 +139,13 @@ window.buildStateForSkin = function buildStateForSkin(skinId, shape) {{
   window.mockTaskbarState.drawer_bg = pack.taskbar.drawer_bg;
   window.mockTaskbarState.drawer_border = pack.taskbar.drawer_border;
   window.mockTaskbarState.effective_tint_hex = pack.taskbar.tint_hex;
-  if (shape) window.mockTaskbarState.shape = shape;
+  if (shape) {{
+    window.mockTaskbarState.shape = shape;
+    window.mockTaskbarState.mode = shape === 'docked' ? 'docked' : 'floating';
+  }}
+  if (extra && typeof extra === 'object') {{
+    Object.assign(window.mockTaskbarState, extra);
+  }}
   return structuredClone(window.mockTaskbarState);
 }};
 const handleTaskbarMock = async (cmd, args = {{}}, fallback) => {{
@@ -157,7 +177,7 @@ const handleTaskbarMock = async (cmd, args = {{}}, fallback) => {{
   if (cmd === 'taskbar_state') return structuredClone(window.mockTaskbarState);
   if (cmd === 'taskbar_running_apps') return structuredClone(MOCK_RUNNING);
   if (cmd === 'taskbar_system_status') return structuredClone(MOCK_STATUS);
-  if (cmd === 'taskbar_focus_window' || cmd === 'taskbar_close_window' || cmd === 'taskbar_open_explorer' || cmd === 'taskbar_open_notifications') {{
+  if (cmd === 'taskbar_tray_action' || cmd === 'taskbar_focus_window' || cmd === 'taskbar_close_window' || cmd === 'taskbar_open_explorer' || cmd === 'taskbar_open_notifications' || cmd === 'taskbar_set_slim') {{
     window.tbOps.push({{ cmd, ...args }});
     return null;
   }}
@@ -234,6 +254,22 @@ def test_taskbar_island_wave_icons_media_status_shapes_and_skins(page):
     expect(vscode_btn.locator("img.ti-app-icon-img")).to_have_count(1)
     expect(page.locator("[data-app-name='Spotify']")).to_have_attribute("data-running", "true")
 
+    group = page.locator("[data-app-name='PowerShell']")
+    expect(group).to_have_count(1)
+    expect(group).to_have_attribute("data-count", "4")
+    group.click()
+    expect(page.locator(".ti-window-row")).to_have_count(4)
+    page.get_by_role("button", name="Shell 3", exact=True).click()
+    assert page.evaluate("tbOps.some(o => o.cmd === 'taskbar_focus_window' && o.hwnd === 303)")
+    page.locator("#ti-tray-btn").click()
+    controls = page.locator("#ti-flyout")
+    for label in ("System Tray & Controls", "Open Windows Tray Overflow", "Open Start Up Settings",
+                  "Restore Native Windows Taskbar", "Quit Start Up"):
+        expect(controls).to_contain_text(label)
+    assert not page.evaluate("tbOps.some(o => o.cmd === 'start_drawer_open_settings' || o.cmd === 'taskbar_tray_action')")
+    controls.get_by_text("Quit Start Up").click()
+    assert page.evaluate("tbOps.some(o => o.cmd === 'taskbar_tray_action' && o.action === 'quit')")
+
     # Mini media control syncs from media:state and sends exact Rust MediaAction serde keys
     expect(page.locator("[data-testid='ti-media-pill']")).to_be_visible()
     expect(page.locator("#ti-media-toggle")).to_have_attribute("data-playing", "true")
@@ -266,19 +302,57 @@ def test_taskbar_island_wave_icons_media_status_shapes_and_skins(page):
     page.mouse.move(status_box["x"] + status_box["width"] / 2, status_box["y"] + status_box["height"] / 2)
     expect(page.locator("#ti-tooltip")).to_contain_text("Wi-Fi · Volume 95% · Battery 85% · Charging")
 
-    # Shape switching (island / compact / docked) + .startskin taskbar hot-swap
-    for skin_id, shape, expected_accent in [
-        ("apex-gt", "compact", "#ff3b4e"),
-        ("solar-ki", "docked", "#ffb326"),
-        ("chrono-core", "island", "#3df58a"),
+    # Mode/shape switching (floating / docked) + glass finishes (clear/blur/acrylic/opaque) + icon style + skins
+    for skin_id, shape, finish, opacity, icon_style, expected_accent in [
+        ("apex-gt", "island", "clear", 0.2, "original", "#ff3b4e"),
+        ("solar-ki", "docked", "blur", 0.6, "monochrome", "#ffb326"),
+        ("chrono-core", "island", "opaque", 1.0, "original", "#3df58a"),
     ]:
-        page.evaluate(f"qa.emit('taskbar:updated', window.buildStateForSkin('{skin_id}', '{shape}'))")
+        page.evaluate(
+            f"qa.emit('taskbar:updated', window.buildStateForSkin('{skin_id}', '{shape}', {{ style: '{finish}', effective_style: '{finish}', opacity: {opacity}, icon_style: '{icon_style}' }}))"
+        )
         expect(island).to_have_attribute("data-skin", skin_id)
         expect(island).to_have_attribute("data-shape", shape)
+        expect(island).to_have_attribute("data-finish", finish)
+        expect(island).to_have_attribute("data-icon-style", icon_style)
         accent = page.evaluate(
             "getComputedStyle(document.getElementById('taskbar-island')).getPropertyValue('--skin-accent').trim()"
         )
         assert accent == expected_accent, f"expected {skin_id} accent {expected_accent}, got {accent!r}"
+        alpha = page.evaluate(
+            "getComputedStyle(document.getElementById('taskbar-island')).getPropertyValue('--tb-alpha').trim()"
+        )
+        assert float(alpha) == opacity, f"expected --tb-alpha {opacity}, got {alpha!r}"
+
+        if shape == "docked":
+            assert island.evaluate("el => {const r=el.getBoundingClientRect(); return r.left===0 && r.right===innerWidth && r.bottom===innerHeight}")
+    for finish, endpoints in {"clear": (.04, .26), "blur": (.18, .74),
+                              "acrylic": (.08, .94), "opaque": (1, 1)}.items():
+        for opacity, expected in enumerate(endpoints):
+            alpha = page.evaluate("""async ([style,opacity]) => {
+                qa.emit('taskbar:updated', buildStateForSkin('default','island',
+                  {style, effective_style:'opaque', opacity, auto_slim:false}));
+                const path = document.querySelector('#ti-wave-path');
+                await Promise.all(path.getAnimations().map(a => a.finished));
+                const ctx = document.createElement('canvas').getContext('2d');
+                ctx.fillStyle = getComputedStyle(path).fill;
+                ctx.fillRect(0,0,1,1);
+                return ctx.getImageData(0,0,1,1).data[3]/255;
+            }""", [finish, opacity])
+            assert abs(alpha - expected) < .01, (finish, alpha, expected)
+    # Verify monochrome filter is applied on icons when icon_style='monochrome'
+    page.evaluate(
+        "qa.emit('taskbar:updated', window.buildStateForSkin('default', 'island', { style: 'acrylic', effective_style: 'acrylic', opacity: 0.65, icon_style: 'monochrome', auto_slim: true }))"
+    )
+    mono_filter = page.evaluate("getComputedStyle(document.querySelector('.ti-app-icon-img')).filter")
+    assert "grayscale" in mono_filter, f"expected grayscale filter in monochrome mode, got {mono_filter!r}"
+
+    # Auto-Slim collapse -> hover bottom strip expands cleanly back to full Island
+    page.evaluate("qa.emit('taskbar:slim', true)")
+    expect(island).to_have_attribute("data-slim", "true")
+    expect(page.locator("[data-testid='ti-slim-strip']")).to_be_visible()
+    page.locator("[data-testid='ti-slim-strip']").dispatch_event("pointerenter")
+    expect(island).to_have_attribute("data-slim", "false")
 
 
 def test_start_drawer_surface_search_skins_and_escape(page):
@@ -286,12 +360,20 @@ def test_start_drawer_surface_search_skins_and_escape(page):
     drawer = page.locator("#start-drawer")
     expect(drawer).to_be_visible()
 
-    # Rounded search pill, Pinned 6-column grid with real icon <img> slots, and Shelf strip
+    # Rounded search pill, seeded Pinned 6-column grid with real icon <img> slots, and Shelf strip
     search = page.locator("#sd-search-input")
     expect(search).to_have_attribute("placeholder", "Search apps, settings and files")
     expect(page.locator("[data-pinned-app='Visual Studio Code']")).to_be_visible()
+    expect(page.locator("[data-pinned-app='File Explorer']")).to_be_visible()
     expect(page.locator("[data-pinned-app='Visual Studio Code'] img.sd-app-icon-img")).to_have_count(1)
-    expect(page.locator("[data-testid='sd-shelf-strip']")).to_contain_text("Quarterly-Deck.pdf")
+    shelf_strip = page.locator("[data-testid='sd-shelf-strip']")
+    expect(shelf_strip).to_contain_text("Quarterly-Deck-Final-v2.pdf")
+
+    # Recent Shelf supports smooth horizontal mouse-wheel scrolling
+    before_scroll = page.evaluate("document.getElementById('sd-shelf-strip').scrollLeft")
+    shelf_strip.dispatch_event("wheel", {"deltaY": 160, "deltaX": 0})
+    after_scroll = page.evaluate("document.getElementById('sd-shelf-strip').scrollLeft")
+    assert after_scroll > before_scroll, f"expected wheel to scroll shelf horizontally: {before_scroll} -> {after_scroll}"
 
     # Toggle Pinned -> All apps list cleanly
     page.locator("[data-testid='sd-view-toggle']").click()
@@ -299,6 +381,9 @@ def test_start_drawer_surface_search_skins_and_escape(page):
     expect(page.locator("[data-app-row='File Explorer']")).to_be_visible()
 
     # Search input filters apps in real time
+    search.fill("WhatsApp")
+    page.locator("[data-app-row='WhatsApp'] .sd-app-launch").click()
+    assert page.evaluate(r"tbOps.some(o => o.cmd === 'start_drawer_launch' && o.target === 'shell:AppsFolder\\WhatsApp_123!App')")
     search.fill("spot")
     expect(page.locator("[data-app-row='Spotify']")).to_be_visible()
     expect(page.locator("[data-app-row='File Explorer']")).to_have_count(0)
@@ -358,10 +443,40 @@ def test_taskbar_studio_island_shapes_wave_hide_native_and_restore(page):
     island_switch.click()
     expect(island_switch).to_have_attribute("aria-checked", "true")
 
-    # Switch Island Shape: Island -> Compact -> Docked -> Island
-    for label, shape_id in [("Compact", "compact"), ("Docked", "docked"), ("Island", "island")]:
-        page.get_by_role("radiogroup", name="Island Shape").get_by_role("radio", name=label).click()
-        expect(preview).to_have_attribute("data-shape", shape_id)
+    # Switch Taskbar Style Mode: Docked Glass <-> Floating Island
+    page.get_by_role("radiogroup", name="Taskbar Style Mode").get_by_role("radio", name="Docked Glass").click()
+    expect(preview).to_have_attribute("data-mode", "docked")
+    expect(preview).to_have_attribute("data-shape", "docked")
+
+    page.get_by_role("radiogroup", name="Taskbar Style Mode").get_by_role("radio", name="Floating Island").click()
+    expect(preview).to_have_attribute("data-mode", "floating")
+    expect(preview).to_have_attribute("data-shape", "island")
+
+    # Floating Island sub-toggles: Auto-Slim Bottom Strip & Maximize Windows to Full Screen
+    slim_switch = page.get_by_role("switch", name="Auto-Slim Bottom Strip (Notch-style)")
+    expect(slim_switch).to_have_attribute("aria-checked", "true")
+    slim_switch.click()
+    expect(slim_switch).to_have_attribute("aria-checked", "false")
+
+    reclaim_switch = page.get_by_role("switch", name="Maximize Windows to Full Screen")
+    expect(reclaim_switch).to_have_attribute("aria-checked", "true")
+    reclaim_switch.click()
+    expect(reclaim_switch).to_have_attribute("aria-checked", "false")
+
+    # Switch App Icons: Original Colors -> Monochrome
+    page.get_by_role("radiogroup", name="App Icons").get_by_role("radio", name="Monochrome").click()
+    expect(preview).to_have_attribute("data-icon-style", "monochrome")
+
+    # Switch Glass Finish: Clear -> Blur -> Acrylic -> Opaque
+    for label, finish_id in [("Clear", "clear"), ("Blur", "blur"), ("Opaque", "opaque"), ("Acrylic", "acrylic")]:
+        page.get_by_role("radiogroup", name="Taskbar Finish").get_by_role("radio", name=label).click()
+        expect(preview).to_have_attribute("data-finish", finish_id)
+
+    # Start Menu Win Key & Alt+Space toggles appear when Start Menu is enabled
+    start_switch = page.get_by_role("switch", name="Living-Glass Start Menu")
+    start_switch.click()
+    expect(page.get_by_role("switch", name="Open with Windows Key (Win)")).to_have_attribute("aria-checked", "true")
+    expect(page.get_by_role("switch", name="Also enable Alt+Space")).to_have_attribute("aria-checked", "true")
 
     # Toggle Cursor Wave Hover & Hide Native Windows Taskbar
     wave_switch = page.get_by_role("switch", name="Cursor Wave Hover")
@@ -406,7 +521,7 @@ def main():
         finally:
             browser.close()
             server.shutdown()
-    print(f"Step 23B Taskbar & Start checks passed ({len(tests)}/{len(tests)}).")
+    print(f"Step 23C-3 Taskbar & Start checks passed ({len(tests)}/{len(tests)}).")
 
 
 if __name__ == "__main__":

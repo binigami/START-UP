@@ -3,6 +3,7 @@
 
   const stage = document.getElementById("ti-stage");
   const island = document.getElementById("taskbar-island");
+  const slimStrip = document.getElementById("ti-slim-strip");
   const waveSvg = document.getElementById("ti-wave-svg");
   const wavePath = document.getElementById("ti-wave-path");
   const waveRim = document.getElementById("ti-wave-rim");
@@ -20,6 +21,7 @@
   const mediaPlayIcon = document.getElementById("ti-media-play-icon");
   const mediaPauseIcon = document.getElementById("ti-media-pause-icon");
   const statusCluster = document.getElementById("ti-status-cluster");
+  const flyout = document.getElementById("ti-flyout");
   const trayBtn = document.getElementById("ti-tray-btn");
   const volumeBtn = document.getElementById("ti-volume-btn");
   const volWave = document.getElementById("ti-vol-wave");
@@ -63,9 +65,15 @@
 
   const state = {
     skinId: "default",
+    mode: "floating",
+    autoSlim: true,
+    slimmed: false,
+    pointerInside: false,
+    slimTimer: 0,
+    iconStyle: "original",
     shape: "island",
     style: "acrylic",
-    opacity: 0.78,
+    opacity: 0.55,
     waveEffect: true,
     reduceMotion: false,
     showMedia: true,
@@ -140,22 +148,37 @@
     return stem || String(name || "").trim().toLowerCase();
   }
 
+  function displayKey(name) {
+    const key = (name || "").toLowerCase().replace(/\s+/g, "");
+    return key === "windowsterminal" ? "terminal" : key === "windowspowershell" ? "powershell" : key;
+  }
+
   function mergeApps() {
+    const groups = new Map();
+    for (const row of state.running) {
+      const key = row.windows?.length ? row.hwnd : row.exe_path?.trim().toLowerCase() || row.hwnd;
+      const group = groups.get(key) || { ...row, windows: [] };
+      group.windows.push(...(row.windows?.length ? row.windows : [row]));
+      group.is_active ||= row.is_active;
+      group.is_minimized &&= row.is_minimized;
+      groups.set(key, group);
+    }
+    const running = Array.from(groups.values());
     const out = [];
     const matched = new Set();
 
     state.pinned.forEach(function (pin) {
       const pTarget = String(pin.target || "").toLowerCase();
       const pKey = appKey(pin.name, pin.target);
-      const pName = String(pin.name || "").trim().toLowerCase();
+      const pName = displayKey(pin.name);
       let foundIdx = -1;
 
-      for (let i = 0; i < state.running.length; i += 1) {
+      for (let i = 0; i < running.length; i += 1) {
         if (matched.has(i)) continue;
-        const r = state.running[i];
+        const r = running[i];
         const rExe = String(r.exe_path || "").toLowerCase();
         const rKey = appKey(r.app_name, r.exe_path);
-        const rName = String(r.app_name || "").trim().toLowerCase();
+        const rName = displayKey(r.app_name);
         if ((rExe && rExe === pTarget) || (pKey && pKey === rKey) || (pName && pName === rName)) {
           foundIdx = i;
           break;
@@ -164,7 +187,7 @@
 
       if (foundIdx >= 0) {
         matched.add(foundIdx);
-        const r = state.running[foundIdx];
+        const r = running[foundIdx];
         out.push({
           id: "pin:" + pTarget,
           name: pin.name,
@@ -174,7 +197,7 @@
           running: true,
           is_active: Boolean(r.is_active),
           is_minimized: Boolean(r.is_minimized),
-          hwnd: r.hwnd,
+          hwnd: r.hwnd, windows: r.windows,
           icon_data_url: r.icon_data_url || pin.icon_data_url || null,
         });
       } else {
@@ -193,7 +216,7 @@
       }
     });
 
-    state.running.forEach(function (r, idx) {
+    running.forEach(function (r, idx) {
       if (matched.has(idx)) return;
       out.push({
         id: "win:" + r.hwnd,
@@ -204,7 +227,7 @@
         running: true,
         is_active: Boolean(r.is_active),
         is_minimized: Boolean(r.is_minimized),
-        hwnd: r.hwnd,
+        hwnd: r.hwnd, windows: r.windows,
         icon_data_url: r.icon_data_url || null,
       });
     });
@@ -259,12 +282,85 @@
     }
   }
 
+  // Report the SVG body (excluding its wave headroom) and interactive menus
+  // relative to the HWND. The native watcher can wake a fully transparent window.
+  function reportSurfaces() {
+    const surfaces = [];
+    const scale = window.devicePixelRatio;
+    function add(el, top, radius) {
+      if (el.hidden) return;
+      const r = el.getBoundingClientRect();
+      const sy = r.height / (el.offsetHeight || 1);
+      surfaces.push([r.left, r.top + top * sy, r.right, r.bottom, radius * sy].map(n => n * scale));
+    }
+    if (!state.slimmed) {
+      const dock = state.shape === "docked";
+      add(island, dock ? 16 : 20, dock ? 0 : state.shape === "compact" ? 18 : 22);
+      add(ctxMenu, 0, 12);
+      add(flyout, 0, 12);
+    }
+    tauriInvoke("taskbar_set_slim", { slim: state.slimmed, surfaces })?.catch(console.warn);
+  }
+
+  function closeFlyout() {
+    flyout.hidden = true;
+    trayBtn.setAttribute("aria-expanded", "false");
+    reportSurfaces();
+    scheduleAutoSlim();
+  }
+
+  function openFlyout(anchor, heading) {
+    closeContextMenu();
+    clearSlimTimer();
+    hideTooltip();
+    clearNode(flyout);
+    trayBtn.setAttribute("aria-expanded", "false");
+    const title = document.createElement("strong");
+    title.textContent = heading;
+    flyout.append(title);
+    const rect = anchor.getBoundingClientRect();
+    const left = Math.max(8, Math.min(innerWidth - 276, rect.left + rect.width / 2 - 134));
+    flyout.style.left = left + "px";
+    flyout.hidden = false;
+    flyout.setAttribute("aria-label", heading);
+  }
+
+  function actionButton(label, cmd, args) {
+    const btn = document.createElement("button");
+    btn.className = "ti-ctx-btn";
+    btn.textContent = label;
+    btn.addEventListener("click", () => {
+      closeFlyout();
+      tauriInvoke(cmd, args)?.catch(err => showTooltip(String(err), trayBtn));
+    });
+    return btn;
+  }
+
+  function showWindows(item, btn) {
+    openFlyout(btn, item.name);
+    for (const win of item.windows) {
+      const row = document.createElement("div");
+      row.className = "ti-window-row";
+      const focus = actionButton(win.title, "taskbar_focus_window", { hwnd: win.hwnd, focusOnly: true });
+      focus.title = win.title;
+      const close = actionButton("\u00d7", "taskbar_close_window", { hwnd: win.hwnd });
+      close.setAttribute("aria-label", "Close " + win.title);
+      row.append(focus, close);
+      flyout.append(row);
+    }
+    reportSurfaces();
+  }
+
   function closeContextMenu() {
     ctxMenu.hidden = true;
     state.ctxTarget = null;
+    reportSurfaces();
+    scheduleAutoSlim();
   }
 
   function openContextMenu(item, x) {
+    closeFlyout();
+    clearSlimTimer();
     state.ctxTarget = item;
     ctxPin.textContent = item.pinned ? "Unpin from Taskbar" : "Pin to Taskbar";
     ctxPin.hidden = !item.target;
@@ -272,6 +368,7 @@
     const clamped = Math.max(12, Math.min(window.innerWidth - 168, x - 70));
     ctxMenu.style.left = clamped.toFixed(1) + "px";
     ctxMenu.hidden = false;
+    reportSurfaces();
   }
 
   function renderApps() {
@@ -302,6 +399,10 @@
         btn.appendChild(badge);
       }
 
+      if (item.windows?.length > 1) {
+        btn.dataset.count = String(item.windows.length);
+        btn.setAttribute("aria-label", item.name + ", " + item.windows.length + " windows");
+      }
       if (item.running) {
         const dot = document.createElement("span");
         dot.className = "ti-app-indicator";
@@ -316,12 +417,13 @@
 
       btn.addEventListener("click", function () {
         closeContextMenu();
-        if (item.running && item.hwnd) {
+        if (item.windows?.length > 1) {
+          showWindows(item, btn);
+        } else if (item.running && item.hwnd) {
           const call = tauriInvoke("taskbar_focus_window", { hwnd: item.hwnd });
           if (call && typeof call.catch === "function") call.catch(function () {});
         } else if (item.target) {
-          const call = tauriInvoke("start_drawer_launch", { target: item.target });
-          if (call && typeof call.catch === "function") call.catch(function () {});
+          tauriInvoke("start_drawer_launch", { target: item.target })?.catch(err => showTooltip(String(err), btn));
         }
       });
 
@@ -428,9 +530,8 @@
   }
 
   function drawWaveSvg() {
-    const rect = island.getBoundingClientRect();
-    const w = Math.max(240, rect.width || 620);
-    const h = Math.max(66, rect.height || 76);
+    const w = island.offsetWidth || 620;
+    const h = island.offsetHeight || 76;
     const topBase = state.shape === "docked" ? 16 : 20;
     const radius = state.shape === "docked" ? 0 : state.shape === "compact" ? 18 : 22;
 
@@ -466,45 +567,108 @@
     }
   }
 
+  function clearSlimTimer() {
+    if (state.slimTimer) {
+      window.clearTimeout(state.slimTimer);
+      state.slimTimer = 0;
+    }
+  }
+
+  function setSlimState(nextSlim, notifyHost) {
+    const allowed = state.mode === "floating" && state.autoSlim && !state.startOpen && ctxMenu.hidden && flyout.hidden;
+    const effective = Boolean(nextSlim && allowed);
+    if (state.slimmed === effective) {
+      return;
+    }
+    state.slimmed = effective;
+    const val = effective ? "true" : "false";
+    stage.setAttribute("data-slim", val);
+    island.setAttribute("data-slim", val);
+    if (effective) {
+      hideTooltip();
+      wave.active = false;
+      wave.targetAmp = 0;
+      scheduleWave();
+    }
+    if (notifyHost !== false || !effective) reportSurfaces();
+  }
+
+  function scheduleAutoSlim(delayMs) {
+    clearSlimTimer();
+    if (state.mode !== "floating" || !state.autoSlim || state.startOpen || !ctxMenu.hidden || !flyout.hidden || state.pointerInside) {
+      return;
+    }
+    const ms = typeof delayMs === "number" ? delayMs : 2000;
+    state.slimTimer = window.setTimeout(function () {
+      state.slimTimer = 0;
+      setSlimState(true, true);
+    }, ms);
+  }
+
   function applyState(st) {
     if (!st) return;
     state.skinId = st.skin_id || "default";
-    state.shape = st.shape || "island";
-    state.style = st.effective_style || st.style || "acrylic";
-    state.opacity = typeof st.opacity === "number" ? Math.max(0.25, Math.min(1, st.opacity)) : 0.78;
+    state.mode = st.mode === "docked" || st.shape === "docked" ? "docked" : "floating";
+    state.autoSlim = st.auto_slim !== false;
+    state.iconStyle = st.icon_style === "monochrome" ? "monochrome" : "original";
+    state.shape = state.mode === "docked" ? "docked" : (st.shape || "island");
+    // The maximized drawer preset must not override the selected island finish.
+    state.style = st.style || st.effective_style || "acrylic";
+    state.opacity = typeof st.opacity === "number" ? Math.max(0, Math.min(1, st.opacity)) : 0.55;
     state.waveEffect = st.wave_effect !== false;
     state.reduceMotion = Boolean(st.reduce_motion);
     state.showMedia = st.show_media !== false;
     state.startOpen = Boolean(st.start_drawer_open);
 
     stage.setAttribute("data-skin", state.skinId);
+    stage.setAttribute("data-mode", state.mode);
     stage.setAttribute("data-shape", state.shape);
     stage.setAttribute("data-style", state.style);
+    stage.setAttribute("data-finish", state.style);
+    stage.setAttribute("data-icon-style", state.iconStyle);
     stage.setAttribute("data-reduced-motion", state.reduceMotion ? "true" : "false");
     stage.setAttribute("data-wave-enabled", state.waveEffect ? "true" : "false");
 
     island.setAttribute("data-skin", state.skinId);
+    island.setAttribute("data-mode", state.mode);
     island.setAttribute("data-shape", state.shape);
     island.setAttribute("data-style", state.style);
+    island.setAttribute("data-finish", state.style);
+    island.setAttribute("data-icon-style", state.iconStyle);
     startBtn.setAttribute("aria-expanded", state.startOpen ? "true" : "false");
 
     const root = island.style;
+    const stageStyle = stage.style;
     const tokens = st.tokens || {};
     root.setProperty("--ti-opacity", String(state.opacity));
+    root.setProperty("--tb-alpha", String(state.opacity));
+    stageStyle.setProperty("--tb-alpha", String(state.opacity));
     if (st.rim_accent || tokens.accent) {
       root.setProperty("--skin-accent", st.rim_accent || tokens.accent);
+      stageStyle.setProperty("--skin-accent", st.rim_accent || tokens.accent);
     }
     if (tokens.accent_soft) {
       root.setProperty("--skin-accent-soft", tokens.accent_soft);
+      stageStyle.setProperty("--skin-accent-soft", tokens.accent_soft);
     }
     if (st.glow || tokens.glow) {
       root.setProperty("--skin-glow", st.glow || tokens.glow);
+      stageStyle.setProperty("--skin-glow", st.glow || tokens.glow);
     }
     if (st.effective_tint_hex || tokens.surface_bg) {
       root.setProperty("--skin-surface-bg", st.effective_tint_hex || tokens.surface_bg);
+      stageStyle.setProperty("--skin-surface-bg", st.effective_tint_hex || tokens.surface_bg);
     }
     if (st.drawer_border || tokens.surface_border) {
       root.setProperty("--skin-surface-border", st.drawer_border || tokens.surface_border);
+      stageStyle.setProperty("--skin-surface-border", st.drawer_border || tokens.surface_border);
+    }
+
+    if (state.mode !== "floating" || !state.autoSlim || state.startOpen) {
+      clearSlimTimer();
+      setSlimState(false, true);
+    } else if (!state.pointerInside && !state.slimmed) {
+      scheduleAutoSlim(2000);
     }
 
     if (Array.isArray(st.start_drawer_pinned)) {
@@ -513,9 +677,36 @@
     }
     renderMedia();
     drawWaveSvg();
+    reportSurfaces();
+  }
+
+  island.addEventListener("pointerenter", function () {
+    state.pointerInside = true;
+    clearSlimTimer();
+    if (state.slimmed) {
+      setSlimState(false, true);
+    }
+  });
+
+  if (slimStrip) {
+    slimStrip.addEventListener("pointerenter", function () {
+      state.pointerInside = true;
+      clearSlimTimer();
+      setSlimState(false, true);
+    });
+    slimStrip.addEventListener("click", function () {
+      state.pointerInside = true;
+      clearSlimTimer();
+      setSlimState(false, true);
+    });
   }
 
   island.addEventListener("pointermove", function (e) {
+    state.pointerInside = true;
+    clearSlimTimer();
+    if (state.slimmed) {
+      setSlimState(false, true);
+    }
     if (!state.waveEffect || state.reduceMotion) return;
     const rect = island.getBoundingClientRect();
     if (!rect.width) return;
@@ -527,14 +718,23 @@
   });
 
   island.addEventListener("pointerleave", function () {
+    state.pointerInside = false;
     wave.active = false;
     wave.targetAmp = 0;
     hideTooltip();
     scheduleWave();
+    scheduleAutoSlim(2000);
+  });
+
+  appsStrip.addEventListener("wheel", function (e) {
+    if (appsStrip.scrollWidth > appsStrip.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.preventDefault();
+      appsStrip.scrollLeft += e.deltaY;
+    }
   });
 
   startBtn.addEventListener("pointerenter", function () {
-    showTooltip("Start Menu (Alt+Space)", startBtn);
+    showTooltip("Start Menu (Win / Alt+Space)", startBtn);
   });
   startBtn.addEventListener("pointerleave", hideTooltip);
   startBtn.addEventListener("click", function () {
@@ -559,8 +759,18 @@
   mediaPill.addEventListener("pointerleave", hideTooltip);
 
   trayBtn.addEventListener("click", function () {
-    const call = tauriInvoke("start_drawer_open_settings");
-    if (call && typeof call.catch === "function") call.catch(function () {});
+    if (!flyout.hidden && trayBtn.getAttribute("aria-expanded") === "true") return closeFlyout();
+    openFlyout(trayBtn, "System Tray & Controls");
+    trayBtn.setAttribute("aria-expanded", "true");
+    for (const [action, label] of [
+      ["overflow", "Open Windows Tray Overflow"],
+      ["settings", "Open Start Up Settings"],
+      ["restore", "Restore Native Windows Taskbar"],
+      ["quit", "Quit Start Up"],
+    ]) {
+      flyout.append(actionButton(label, "taskbar_tray_action", { action }));
+    }
+    reportSurfaces();
   });
 
   volumeBtn.addEventListener("click", function () {
@@ -614,11 +824,30 @@
   });
 
   window.addEventListener("mousedown", function (e) {
+    if (!flyout.hidden && !flyout.contains(e.target) && !trayBtn.contains(e.target)) closeFlyout();
     if (!ctxMenu.hidden && !ctxMenu.contains(e.target)) {
       closeContextMenu();
     }
   });
-  window.addEventListener("resize", drawWaveSvg);
+  window.addEventListener("resize", () => { drawWaveSvg(); reportSurfaces(); });
+  island.addEventListener("transitionrun", e => {
+    if (e.target !== island || e.propertyName !== "transform" || state.slimmed) return;
+    const track = () => {
+      reportSurfaces();
+      if (!state.slimmed && island.getAnimations().some(a => a.transitionProperty === "transform")) {
+        requestAnimationFrame(track);
+      }
+    };
+    requestAnimationFrame(track);
+  });
+  island.addEventListener("transitionend", e => {
+    if (e.target === island && e.propertyName === "transform") reportSurfaces();
+  });
+  const observer = new ResizeObserver(reportSurfaces);
+  [island, ctxMenu, flyout].forEach(el => observer.observe(el));
+  window.addEventListener("keydown", e => {
+    if (e.key === "Escape") { closeFlyout(); closeContextMenu(); }
+  });
 
   async function bootstrap() {
     const stCall = tauriInvoke("taskbar_state");
@@ -673,6 +902,20 @@
 
   tauriListen("taskbar:updated", function (payload) {
     applyState(payload);
+  });
+
+  tauriListen("taskbar:slim", function (payload) {
+    const slim = typeof payload === "boolean" ? payload : Boolean(payload && payload.slim);
+    clearSlimTimer();
+    setSlimState(slim, false);
+    if (!slim && !state.pointerInside) {
+      scheduleAutoSlim(2000);
+    }
+  });
+
+  tauriListen("taskbar:dismiss", () => {
+    closeFlyout();
+    closeContextMenu();
   });
 
   tauriListen("taskbar:apps", function (payload) {

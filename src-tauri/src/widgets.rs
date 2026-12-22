@@ -351,8 +351,8 @@ fn poll_host_once(app: &AppHandle, tick: u32) -> bool {
                 )
             });
         crate::platform::windows::widgets_host::set_click_through(hwnd, !cursor_over_widget);
-        if tick.is_multiple_of(20) {
-            crate::platform::windows::widgets_host::keep_at_bottom(hwnd);
+        if tick.is_multiple_of(6) {
+            crate::platform::windows::widgets_host::ensure_visible_on_desktop(hwnd, work_area);
         }
     }
     #[cfg(not(windows))]

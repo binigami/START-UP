@@ -109,15 +109,21 @@
   function applySkinTokens(st) {
     if (!st) return;
     const skinId = st.skin_id || "default";
+    const finish = st.effective_style || st.style || "acrylic";
+    const iconStyle = st.icon_style === "monochrome" ? "monochrome" : "original";
+    const alpha = typeof st.opacity === "number" ? Math.max(0, Math.min(1, st.opacity)) : 0.55;
     state.skinId = skinId;
     state.skinName = st.skin_name || "Obsidian Studio";
     drawer.setAttribute("data-skin", skinId);
+    drawer.setAttribute("data-finish", finish);
+    drawer.setAttribute("data-icon-style", iconStyle);
     backdrop.setAttribute("data-skin", skinId);
     backdrop.setAttribute("data-reduced-motion", st.reduce_motion ? "true" : "false");
     skinBadge.textContent = state.skinName;
 
     const root = drawer.style;
     const tokens = st.tokens || {};
+    root.setProperty("--tb-alpha", String(alpha));
     if (st.rim_accent || tokens.accent) {
       root.setProperty("--skin-accent", st.rim_accent || tokens.accent);
     }
@@ -126,6 +132,9 @@
     }
     if (st.glow || tokens.glow) {
       root.setProperty("--skin-glow", st.glow || tokens.glow);
+    }
+    if (st.effective_tint_hex || tokens.surface_bg) {
+      root.setProperty("--skin-surface-bg", st.effective_tint_hex || tokens.surface_bg);
     }
     if (st.drawer_bg || tokens.surface_bg) {
       root.setProperty("--skin-drawer-bg", st.drawer_bg || tokens.surface_bg);
@@ -164,10 +173,10 @@
 
   function launchApp(target) {
     if (!target) return;
-    const call = tauriInvoke("start_drawer_launch", { target: target });
-    if (call && typeof call.catch === "function") {
-      call.catch(function () {});
-    }
+    tauriInvoke("start_drawer_launch", { target })?.catch(err => {
+      sectionTitle.textContent = String(err);
+      sectionTitle.setAttribute("role", "alert");
+    });
   }
 
   function togglePin(name, target) {
@@ -428,6 +437,8 @@
 
   viewToggle.addEventListener("click", function () {
     if (String(searchInput.value || "").trim()) {
+      state.searchSeq += 1;
+      window.clearTimeout(state.searchTimer);
       searchInput.value = "";
       state.view = "pinned";
       applyFilter();
@@ -439,6 +450,7 @@
   });
 
   searchInput.addEventListener("input", function () {
+    state.searchSeq += 1;
     applyFilter();
     const q = String(searchInput.value || "").trim();
     if (state.searchTimer) {
@@ -501,6 +513,15 @@
     }
   });
 
+  if (shelfStrip) {
+    shelfStrip.addEventListener("wheel", function (e) {
+      if (shelfStrip.scrollWidth > shelfStrip.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        shelfStrip.scrollLeft += e.deltaY;
+      }
+    });
+  }
+
   explorerBtn.addEventListener("click", function () {
     const call = tauriInvoke("taskbar_open_explorer");
     if (call && typeof call.catch === "function") call.catch(function () {});
@@ -536,6 +557,8 @@
     const isOpen = Boolean(payload && payload.start_drawer_open);
     if (isOpen && !state.wasOpen) {
       drawer.setAttribute("data-open", "true");
+      state.searchSeq += 1;
+      window.clearTimeout(state.searchTimer);
       searchInput.value = "";
       state.view = "pinned";
       applyFilter();

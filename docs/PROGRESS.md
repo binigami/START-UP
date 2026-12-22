@@ -978,3 +978,64 @@ Nothing committed or pushed. Branch `dev/notch-tray-fixes` has all changes in th
   - Protected assets (`public/cat_sleeping.json`, `public/vendor/lottie.min.js`) diff empty; attribution scan `0` hits.
 - **Deliberate defaults:** `ISLAND_WINDOW_HEIGHT = 160` DIPs (scaled by monitor DPI); steady-state taskbar watcher poll `1000 ms`; Start Menu blur-vs-click debounce `250 ms`; `MAX_DISCOVERED_APPS = 1000` with lazy icon extraction per returned page; Start Drawer Shelf access restricted to read-only `list`/`reveal`.
 - **Remaining live Windows 11 checks:** Live multi-DPI (125%/150%/200%) Island Taskbar & Start Drawer sizing, live `explorer.exe` restart reconciliation, live Quick Scratchpad typing & `Escape` focus release, live Smart Loop manual pause near track end, live call auto-pause exact-session resume, and live Start-with-Windows toggle after external Registry deletion.
+
+
+---
+
+## 2026-12-22 — Step 23C-2 · Live-Test Polish Pass (Full-Color Icon Extraction, Windows Pins Sync, Working Glass Finishes, Two Taskbar Modes + Auto-Slim Strip & Work-Area Reclaim, Solo Win-Key Hook, Widgets Win+D Survival & Guaranteed Shutdown Restore)
+
+- **What changed (root causes & fixes):**
+  - **1. Full-Color App Icon Extraction & Monochrome Option (`src-tauri/src/platform/windows/taskbar_host.rs`, `taskbar_fields.rs`, `taskbar-island.css`, `start-drawer.css`):**
+    - **Root cause:** `extract_icon_png_uncached` called `CreateCompatibleBitmap(CreateCompatibleDC(null_mut()), 32, 32)`, which creates a 1-bit monochrome bitmap on a memory DC, washing every extracted app icon out to pure white (`#FFFFFF`).
+    - **Fix:** Switched to 32-bit top-down `CreateDIBSection` (`biBitCount = 32`, `biHeight = -32`, `BI_RGB`) with RAII GDI guards (`IconGuard`, `DcGuard`, `BitmapGuard`), `DrawIconEx(..., DI_NORMAL)` + `GdiFlush()`, legacy `DI_MASK` fallback for zero-alpha icons, and pure `bgra_dib_to_rgba()` conversion preserving full-color RGBA channels. Added `taskbar_icon_style` (`"original"` | `"monochrome"`, default `"original"`) with optional monochrome CSS styling on both Taskbar and Start Menu.
+  - **2. Real Windows Pinned Taskbar Apps Sync & Full Running Window List (`taskbar_host.rs`, `taskbar.rs`, `taskbar-island.css`):**
+    - Added `discover_windows_taskbar_pins()` scanning `%AppData%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\*.lnk`, auto-seeding `start_drawer_pinned` on first use when empty (`MAX_START_DRAWER_PINNED = 24`), raised running-window enumeration cap from `32` to `128`, added friendly app name normalization (`devenv`, `winstore.app`, `brave`, `slack`, `telegram`, etc.), and added smooth horizontal wheel scrolling on `.ti-apps-strip`.
+  - **3. Two Taskbar Modes (`floating` vs `docked`), Work-Area Reclaim & Notch-Style Auto-Slim Strip (`taskbar_fields.rs`, `taskbar.rs`, `taskbar_host.rs`, `taskbar-island.{html,js,css}`):**
+    - Added `taskbar_mode` (`"floating"` | `"docked"`, default `"floating"`), `taskbar_auto_slim` (default `true`), and `taskbar_reclaim_work_area` (default `true`).
+    - **Floating mode:** Captures original primary monitor `rcWork`, expands `SPI_SETWORKAREA` (`SPIF_SENDCHANGE`) to full monitor height so maximized windows have zero empty bottom gap, and retracts after 2s idle into a `140×6px` glowing bottom trigger strip (`#ti-slim-strip`) with `WS_EX_TRANSPARENT` click-through outside the trigger strip; watcher polls `GetCursorPos` every 50ms while slimmed to spring open immediately on hover.
+    - **Docked mode:** Restores original work area, sizes tightly (`DOCKED_WINDOW_HEIGHT = 72`), applies native DWM blur/acrylic backdrop to the full-width bar, and keeps `WS_EX_TRANSPARENT` off.
+  - **4. Working Glass Finishes (`Clear`, `Blur`, `Acrylic`, `Opaque`) & Full 0%–100% Opacity (`taskbar-island.{js,css}`, `start-drawer.{js,css}`, `taskbar_host.rs`):**
+    - Removed the `0.25` minimum opacity clamp and hardcoded opaque SVG/CSS fills; drove both `.ti-wave-path` SVG fill and `.start-drawer` background directly from `data-finish` + `--tb-alpha` (`clear` 4%–18% transparent glass with luminous rim + readability shadow, `blur` frosted DWM blur, `acrylic` tinted frosted glass, `opaque` solid skin surface).
+  - **5. Solo Windows-Key (`Win`) Start Menu Trigger & Sleek Recent Shelf Scrollbar (`taskbar_host.rs`, `taskbar.rs`, `start-drawer.{js,css}`):**
+    - Added `start_menu_win_key` (default `true`) and `start_menu_alt_space` (default `true`), implementing a `WH_KEYBOARD_LL` hook with a pure `WinKeyStateMachine` that passes all `Win+<key>` / `Win+Click` combos untouched and suppresses native Start cleanly via masked dummy `SendInput` (`VK_NONAME`) only on solo `Win` key-up, unhooking cleanly via `UnhookWindowsHookEx` on disable/exit.
+    - Styled 4px hover-fade translucent dark scrollbars on `.sd-shelf-strip`, `.sd-pinned-grid`, and `.sd-apps-list`, plus horizontal mouse-wheel scrolling on `.sd-shelf-strip`.
+  - **6. Desktop Widgets `Win+D` / Show Desktop Survival (`widgets_host.rs`, `widgets.rs`):**
+    - Owned the widgets HWND to the desktop shell host (`Progman` / `WorkerW` containing `SHELLDLL_DefView`) via `GWLP_HWNDPARENT` (cleared on teardown) and added `ensure_visible_on_desktop()` recovery in the widgets watcher so `Win+D` reveals widgets alongside desktop icons without ever jumping above normal open apps.
+  - **7. Guaranteed Native Taskbar & Work-Area Restore on Any Close + Crash Recovery (`taskbar_host.rs`, `taskbar.rs`, `lib.rs`, `tray.rs`):**
+    - Made `restore_native_taskbar()` unconditionally live-enumerate `Shell_TrayWnd` + any hidden `Shell_SecondaryTrayWnd` (`SW_SHOW` + `InvalidateRect`) and restore the saved `SPI_SETWORKAREA` rect; wired `restore_native_taskbar_and_workarea_sync()` synchronously into `RunEvent::ExitRequested`, `RunEvent::Exit`, Tray `Quit`, `taskbar::stop`, `restore_native_taskbar_action`, `taskbar_revert_now`, panic hook, and `Drop`.
+    - Added `taskbar_recovery.json` marker written only while hiding/reclaiming and cleared on restore, with `recover_from_unclean_exit()` on startup to recover cleanly even after a hard process kill.
+- **Exact files touched:**
+  - Rust: `src-tauri/src/{lib,preferences,settings,taskbar,tray,widgets}.rs`, `src-tauri/src/settings/taskbar_fields.rs`, `src-tauri/src/platform/windows/{taskbar_host,widgets_host}.rs`
+  - Frontend: `public/taskbar-island.html`, `public/surface/{taskbar-island,start-drawer}.{css,js}`, `src/services/taskbar.ts`, `src/features/settings/components/TaskbarStudio.tsx`, `src/features/settings/settings.css`
+  - Tests & Docs: `tests/step23-taskbar.py`, `docs/PROGRESS.md`
+- **Verification (2026-12-22):**
+  - `npm run typecheck`: **PASS**
+  - `npm run build` (481 modules) + CSP & `dist/` local asset check: **PASS**
+  - Node geometry tests: `step9-wheel-math.mjs` **5/5 PASS**; `step13-media-ring.mjs` **PASS**
+  - All 22 Chromium Playwright suites sequentially: **21/22 PASS** (including upgraded `step23-taskbar.py` **4/4 PASS**; `step15-focus-motion.py` hit a pre-existing post-click CSS-transition timing race on line 95 — verified `--mx`/`--my` populate cleanly (`25.9px`/`51.2px`) once the expand transition settles)
+  - `cargo test --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --lib`: **217/217 PASS** (4 new tests covering 32-bit BGRA→RGBA full-color & legacy mask conversion, work-area reclaim & slim trigger math, solo Win-key state machine, and crash-recovery marker lifecycle)
+  - `cargo clippy --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --all-targets -- -D warnings`: **PASS (0 warnings)**
+  - `cargo build --locked --manifest-path .\src-tauri\Cargo.toml --features tauri/custom-protocol --bin startup`: **PASS** (`D:\Caches\cargo-target\debug\startup.exe`, `26,305,536` bytes @ `2026-12-22 20:58:01`)
+  - Protected assets (`public/cat_sleeping.json`, `public/vendor/lottie.min.js`) diff empty; attribution scan `0` hits.
+- **Deliberate defaults:** `taskbar_mode = "floating"`, `taskbar_auto_slim = true`, `taskbar_reclaim_work_area = true`, `taskbar_icon_style = "original"`, `start_menu_win_key = true`, `start_menu_alt_space = true`, `MAX_START_DRAWER_PINNED = 24`, `DOCKED_WINDOW_HEIGHT = 72`.
+- **Remaining live Windows 11 checks:** Live full-color icon rendering for Win32 + UWP apps, live Windows pinned taskbar import & dedup against running windows, live Floating Island auto-slim retract/expand + bottom app click-through, live `SPI_SETWORKAREA` reclaim & exact restore on mode switch/exit/hard-kill relaunch, live solo `Win` key vs `Win+D`/`Win+E`/`Win+R`/`Win+Shift+S` combos, and live Desktop Widgets survival across `Win+D`.
+
+## 2026-12-22 - Step 23C-3 - Island Taskbar and Start Menu
+
+- The expanded HWND captured transparent headroom. The WebView now reports physical pill and menu bounds. Native pointer checks run separately from app polling. The retracted island stays click-through with a centered 160 by 10 DIP wake area. Both modes reserve 268 DIP of transparent window height for menus.
+- SPI alone left Explorer's reservation intact. Floating with Hide Native and Reclaim enabled saves AppBar state and work area before setting auto-hide and hiding Explorer. Docked restores Explorer and paints a full-width 48 DIP bar at the bottom.
+- Duplicate windows now group by executable with individual focus and close controls. Native AppsFolder COM enumeration, shell PIDL icons, name deduplication, catalog-verified launches and common app seeding supplement shortcut pins. Existing user pins take precedence.
+- The maximized opaque preset masked the selected finish. The island uses SVG clear alpha 4-26%, frosted tint 18-74%, acrylic 8-94% and solid opaque. A frosted tint avoids blurring transparent headroom. The drawer retains the dynamic preset.
+- The solo Win hook previously forwarded the physical release after queuing the mask. It now consumes that release only after queuing the mask and synthetic release. Injected keys bypass the state machine. The existing 250 ms blur debounce ignores redundant blur notifications.
+- The chevron opened Settings directly. System Tray & Controls now offers native overflow with a Win+B fallback. Serialized shell changes and a shutdown flag guard against late re-hiding. Restore reapplies saved state, shows and frame-refreshes Explorer, retries verification and retains the marker on failure.
+- Files touched in this step
+  - public/taskbar-island.html, public/surface/taskbar-island.js, public/surface/taskbar-island.css, public/surface/start-drawer.js
+  - src-tauri/src/lib.rs, src-tauri/src/tray.rs, src-tauri/src/taskbar.rs, src-tauri/src/platform/windows/taskbar_host.rs, src-tauri/src/settings/taskbar_fields.rs
+  - src/features/settings/components/TaskbarStudio.tsx, src/services/taskbar.ts, tests/step15-focus-motion.py, tests/step23-taskbar.py, docs/PROGRESS.md
+- Verification
+  - Typecheck 1/1, production build 1/1 (481 modules, chunk size warning), strict CSP 2/2 and local HTML asset references 94/94.
+  - Node geometry suites 2/2 including wheel math 5/5 and media ring checks.
+  - Sequential Chromium suites 22/22 after reruns. Initial 20/22. Step 23 passed 4/4 after correcting a duplicate JS declaration and rebuilding. Step 9 passed 16/16 after a localhost connection refusal. Step 15 passed 3/3 with actionability and pointer property waits.
+  - Locked custom-protocol Rust tests 220/220 including real packaged app enumeration and icon extraction with STARTUP_TEST_APPS_FOLDER=1. Locked Clippy all targets 1/1 with zero warnings. Locked binary build 1/1. D:\Caches\cargo-target\debug\startup.exe 26,382,336 bytes at 2026-12-22 22:03:17 +05:00.
+  - Protected asset diff empty, unchanged Cargo manifest and lockfile, attribution scan 0 hits.
+- Remaining live Windows 11 checks include pointer and screenshot behavior at mixed DPI, zero-gap maximization of existing windows, Docked layering, glass over real content, pin and Store app activation, grouped focus and close, solo Win taps and shortcuts, overflow across shell versions, both Quit paths, restore with original auto-hide on and off, Explorer restart and forced termination followed by relaunch. The desktop binary was not launched.
