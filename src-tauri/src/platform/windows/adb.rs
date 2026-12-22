@@ -3,8 +3,8 @@
 
 use std::{
     fs,
-    io::Read,
-    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    io::{Read, Write},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -50,7 +50,9 @@ pub fn find_adb() -> Option<PathBuf> {
         }
     }
     candidates.push(PathBuf::from(r"C:\Android\platform-tools\adb.exe"));
-    candidates.into_iter().find(|p| validate_adb_path(p).is_ok())
+    candidates
+        .into_iter()
+        .find(|p| validate_adb_path(p).is_ok())
 }
 
 fn run_adb_silent(adb: &Path, args: &[&str]) -> Result<String, String> {
@@ -164,8 +166,42 @@ pub fn has_authorized_device(devices_output: &str) -> bool {
     !parse_physical_serials(devices_output).is_empty()
 }
 
-/// Checks for an attached physical USB Android device, sets up `adb -s <serial> forward tcp:<port> tcp:<port>`,
-/// and returns `(127.0.0.1:<port>, serial)` ready for TCP connection.
+// The CLI accepts only numeric source ports, which can listen on every
+// interface under adb -a. Use the local server protocol to specify localhost.
+fn forward_request(serial: &str, port: u16, remove: bool) -> Result<String, String> {
+    if serial.is_empty() || serial.len() > 256 || serial.contains([':', ';']) || port == 0 {
+        return Err("Invalid USB forward".into());
+    }
+    let rule = if remove {
+        format!("killforward:tcp:localhost:{port}")
+    } else {
+        format!("forward:norebind:tcp:localhost:{port};tcp:{port}")
+    };
+    let request = format!("host-serial:{serial}:{rule}");
+    Ok(format!("{:04x}{request}", request.len()))
+}
+fn local_forward(serial: &str, port: u16, remove: bool) -> Result<(), String> {
+    let request = forward_request(serial, port, remove)?;
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, 5037));
+    let exchange = || -> std::io::Result<()> {
+        let mut socket = TcpStream::connect_timeout(&addr, ADB_CMD_TIMEOUT)?;
+        socket.set_read_timeout(Some(ADB_CMD_TIMEOUT))?;
+        socket.set_write_timeout(Some(ADB_CMD_TIMEOUT))?;
+        socket.write_all(request.as_bytes())?;
+        // The server acknowledges the selected transport and then the rule.
+        for _ in 0..2 {
+            let mut status = [0; 4];
+            socket.read_exact(&mut status)?;
+            if &status != b"OKAY" {
+                return Err(std::io::Error::other("ADB rejected loopback forward"));
+            }
+        }
+        Ok(())
+    };
+    exchange().map_err(|e| e.to_string())
+}
+
+/// Select an authorized USB device and create an explicit loopback forward.
 pub fn probe_and_forward(
     adb_port: u16,
     preferred_serial: Option<&str>,
@@ -173,8 +209,7 @@ pub fn probe_and_forward(
     let adb = find_adb().ok_or_else(|| "ADB not installed".to_string())?;
     let devices = run_adb_silent(&adb, &["devices"])?;
     let serial = select_physical_serial(&devices, preferred_serial)?;
-    let spec = format!("tcp:{adb_port}");
-    run_adb_silent(&adb, &["-s", &serial, "forward", &spec, &spec])?;
+    local_forward(&serial, adb_port, false)?;
     Ok((
         SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, adb_port)),
         serial,
@@ -183,14 +218,17 @@ pub fn probe_and_forward(
 
 /// Best-effort cleanup of an owned `adb forward` rule on disconnect or shutdown.
 pub fn remove_forward(serial: &str, adb_port: u16) {
-    if serial.trim().is_empty() {
-        return;
-    }
-    let Some(adb) = find_adb() else {
-        return;
-    };
-    let spec = format!("tcp:{adb_port}");
-    let _ = run_adb_silent(&adb, &["-s", serial, "forward", "--remove", &spec]);
+    let _ = local_forward(serial, adb_port, true);
+}
+
+#[test]
+fn explicit_loopback_rule() {
+    let req = forward_request("abc123", 1234, false).unwrap();
+    assert_eq!(usize::from_str_radix(&req[..4], 16).unwrap(), req.len() - 4);
+    assert!(req.ends_with(":forward:norebind:tcp:localhost:1234;tcp:1234"));
+    assert!(forward_request("abc123", 1234, true)
+        .unwrap()
+        .ends_with(":killforward:tcp:localhost:1234"));
 }
 
 #[cfg(test)]

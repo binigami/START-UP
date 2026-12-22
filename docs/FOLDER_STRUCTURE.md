@@ -58,18 +58,20 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  └─ icons/                    shell-icons.svg   (shared SVG symbol sheet)
 ├─ src/
 │  ├─ features/settings/   the live React Settings app (components, hooks, css, types)
+│  │  └─ components/       TaskbarStudio.tsx, PhoneFeatures.tsx, WidgetsStudio.tsx, WallpaperStudio.tsx, SkinsStudio.tsx and shared controls
 │  └─ services/            thin TS wrappers over the Rust IPC bridge
 │     ├─ media.ts   loads /media/media-panel.css + /media/media-wheel.js
 │     ├─ shelf.ts  clipboard.ts  focus.ts  phone.ts  skins.ts  wallpaper.ts  widgets.ts  taskbar.ts  conversion.ts  tauri.ts  studio101.ts
 ├─ src-tauri/
 │  ├─ Cargo.toml
+│  ├─ capabilities/           default.json for shell surfaces, settings.json for the Settings WebView
 │  ├─ tauri.conf.json         window/CSP/security/build config (frontendDist = ../dist)
 │  └─ src/                   the Rust crate (see "src-tauri/src/" below)
 ├─ tests/                     Node (.mjs) geometry checks + Chromium/Playwright (.py) suites
 │  └─ fixtures/               sample media files the tests load
 ├─ docs/                      project documentation (single home for all docs)
 │  ├─ FOLDER_STRUCTURE.md     this file — layout + rationale + where-X-goes cheat sheet
-│  ├─ PHONE_BRIDGE_PROTOCOL.md zero-cloud Phone Bridge v2 (AES-256-GCM) wire protocol & 3-tier failover spec
+│  ├─ PHONE_BRIDGE_PROTOCOL.md v3 OTP enrollment, v2 AES-GCM sessions, byte vectors and 3-tier failover
 │  ├─ STARTSKIN_SPEC.md       declarative `.startskin` archive format, security limits & mix-and-match spec
 │  ├─ PROGRESS.md             dated changelog — append an entry after every step/fix
 │  ├─ RUN_STEPS.md            step-by-step build/patch instructions
@@ -152,33 +154,33 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 │     ├─ focus_fields.rs      focus timer defaults/deserializers
 │     ├─ media_fields.rs      media (surface finish) settings
 │     ├─ menu.rs              bar/wheel/menu enums + settings
-│     ├─ phone_fields.rs      phone bridge defaults/deserializers
+│     ├─ phone_fields.rs      phone defaults, paired clipboard hotkeys and deserializers
 │     ├─ shelf_fields.rs     shelf (watch downloads, auto-close) settings
 │     ├─ skin_fields.rs      per-surface mix-and-match skin_slots defaults/deserializer
 │     ├─ taskbar_fields.rs   Windows 11 taskbar glass & Start Drawer settings defaults, clamping & app target validation
 │     ├─ wallpaper_fields.rs live wallpaper defaults, bounds, and local media path validator
 │     └─ widget_fields.rs    desktop widgets defaults, placement clamping, 16 KiB scratchpad & pinned snippets
-├─ preferences.rs Tauri commands for settings + monitor helpers
+├─ preferences.rs settings commands, per-window privacy projection and monitor helpers
 ├─ focus.rs       event-driven Focus / Pomodoro timer state machine + commands
-├─ phone_bridge/  zero-cloud Phone Bridge (v2 AES-256-GCM + DPAPI + 3-tier failover)
-│  ├─ mod.rs            public facade, state struct, Tauri commands
-│  ├─ session.rs        worker loop, active encrypted I/O, liveness, failover
-│  ├─ session_crypto.rs v2 HKDF/HMAC mutual auth, encrypted OTP grant, AES-256-GCM framing
-│  ├─ gallery_store.rs  pending fetch tracking, no-clobber persistence, 256 MiB disk cleanup
-│  ├─ clipboard_vault.rs bounded 20-item / 32 MiB text + screenshot vault & op_id ACKs
-│  ├─ continuity.rs     chunked file beam (<=100 MiB), safe URL handoff, call auto-pause, ring guard
-│  ├─ pairing.rs        DPAPI-sealed token config, 6-digit OTP challenge, QR payload
+├─ phone_bridge/  zero-cloud Phone Bridge (v3 OTP, v2 AES-256-GCM, DPAPI and 3-tier failover)
+│  ├─ mod.rs            targeted snapshots, pairing lifecycle, link inbox and commands
+│  ├─ session.rs        five-second pre-auth deadline, encrypted I/O, gallery receipts and failover
+│  ├─ session_crypto.rs v3 ECDH-P256 OTP proofs and grant, v2 session authentication and AES-GCM
+│  ├─ gallery_store.rs  pending fetches, no-clobber saves and pin-aware 256 MiB reservations
+│  ├─ clipboard_vault.rs 20-item / 32 MiB vault, sensitive flags, shared images and ACKs
+│  ├─ continuity.rs     session-bound File Beam, source checks, ACK deadline, link and call handling
+│  ├─ pairing.rs        DPAPI migration, corrupt backups, OTP lockout and QR payload
 │  ├─ protocol.rs       wire message types, sanitizers, cleartext handshake framing
 │  ├─ qr.rs             100% offline ISO/IEC 18004 SVG QR generator
 │  └─ transport.rs      3-tier Wi-Fi/BT/USB failover & UDP v2 discovery beacon
 ├─ media.rs       live video / album-art source commands
-├─ media_hud/     native GSMTC media HUD (loop/shuffle/output, session switching)
+├─ media_hud/     native GSMTC media HUD and cross-surface IPC (mod.rs, controller.rs, labels.rs, types.rs)
 ├─ shells.rs      Bar + Dock desktop windows + placement + lifecycle
 ├─ skins/         declarative `.startskin` skin engine (manifest.rs, archive.rs, builtin.rs, mod.rs)
 ├─ wallpaper.rs   lazy Live Wallpaper engine, narrow asset scoping, auto-pause policy & commands
 ├─ widgets.rs     lazy single-WebView Desktop Widgets engine, hit-testing, scratchpad & commands
-├─ taskbar.rs     Floating Living-Glass Island Taskbar controller, native taskbar failsafe, running app/icon engine & lazy DWM-blurred Start Menu
-├─ shelf.rs       File Shelf store + merge-to-PDF + drag in/out
+├─ taskbar.rs     Floating/Docked Island, Auto-Slim hit testing, ordered pins, window groups, recovery and Start Drawer
+├─ shelf.rs       File Shelf, gallery admission, staging outcomes, merge-to-PDF and drag in/out
 ├─ clipboard.rs   Clipboard Vault (session-scoped — no disk persistence)
 ├─ studio.rs      power/perf "studio" runtime + Settings-window launch
 ├─ tray.rs        system-tray menu (Windows)
@@ -192,6 +194,9 @@ main.rs         the `startup` binary (windows_subsystem = windows)
    │               dialog.rs, engine_child.rs, engine_install.rs, health.rs,
    │               launcher.rs, media_sessions.rs, net.rs, pc_notifications.rs,
    │               phone_hotkeys.rs, storage.rs, taskbar_host.rs, transfer.rs, wallpaper_host.rs, watchers.rs, widgets_host.rs, window.rs)
+   │              taskbar_host.rs owns AppBar restore, Taskband PIDLs, AppsFolder, icons and deferred Win input.
+   │              crypto.rs owns CNG/DPAPI. transfer.rs handles clipboard preservation.
+   │              pc_notifications.rs owns UI Automation. adb.rs and net.rs isolate transport helpers.
    └─ power_tier.rs  engine_install.rs  dialog.rs  storage.rs  engine_child.rs
                           launcher.rs
 ```

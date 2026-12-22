@@ -114,7 +114,11 @@ def make_server():
         def log_message(self, *_args):
             pass
 
-    return ThreadingHTTPServer(("127.0.0.1", 0), partial(App, directory=str(DIST)))
+    # Multiple WebViews can request their assets in the same Chromium burst.
+    class AssetServer(ThreadingHTTPServer):
+        request_queue_size = 64
+
+    return AssetServer(("127.0.0.1", 0), partial(App, directory=str(DIST)))
 
 
 def dock_tab(page):

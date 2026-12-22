@@ -10,6 +10,7 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// Returns true only for windows permitted to trigger pairing, unpair, or Ring My Phone.
@@ -125,6 +126,9 @@ impl FileBeamProgress {
 
 #[derive(Debug, Clone)]
 pub struct QueuedBeamFile {
+    peer: String,
+    generation: u64,
+    modified: SystemTime,
     pub transfer_id: String,
     pub path: PathBuf,
     pub name: String,
@@ -135,6 +139,10 @@ pub struct QueuedBeamFile {
 
 #[derive(Debug)]
 pub struct ActiveBeam {
+    peer: String,
+    generation: u64,
+    modified: SystemTime,
+    deadline: Option<Instant>,
     pub transfer_id: String,
     pub name: String,
     pub mime: String,
@@ -177,19 +185,33 @@ impl FileBeamQueue {
         format!("beam-{}", self.seq)
     }
 
-    pub fn enqueue_paths(&mut self, paths: &[PathBuf]) -> Result<Vec<QueuedBeamFile>, String> {
+    pub fn enqueue_paths(
+        &mut self,
+        paths: &[PathBuf],
+        peer: &str,
+        generation: u64,
+    ) -> Result<Vec<QueuedBeamFile>, String> {
+        if peer.is_empty() {
+            return Err("Missing paired device identity".into());
+        }
         if paths.is_empty() {
             return Err("No files provided for Phone Beam.".into());
         }
         let mut validated = Vec::with_capacity(paths.len());
         for p in paths {
             let (name, mime, total_bytes, total_chunks) = validate_beam_file(p)?;
-            validated.push((p.clone(), name, mime, total_bytes, total_chunks));
+            let modified = fs::metadata(p)
+                .and_then(|m| m.modified())
+                .map_err(|e| e.to_string())?;
+            validated.push((p.clone(), name, mime, total_bytes, total_chunks, modified));
         }
         let mut queued = Vec::with_capacity(validated.len());
-        for (path, name, mime, total_bytes, total_chunks) in validated {
+        for (path, name, mime, total_bytes, total_chunks, modified) in validated {
             let transfer_id = self.next_transfer_id();
             let item = QueuedBeamFile {
+                peer: peer.into(),
+                generation,
+                modified,
                 transfer_id,
                 path,
                 name,
@@ -218,12 +240,35 @@ impl FileBeamQueue {
     }
 
     /// Pulls the next bounded wire step (either `FileBeamStart` or one `<= 256 KiB` chunk).
-    pub fn next_step(&mut self, phone_name: &str) -> Option<BeamWireStep> {
+    pub fn next_step(
+        &mut self,
+        phone_name: &str,
+        peer: &str,
+        generation: u64,
+    ) -> Option<BeamWireStep> {
         if self.active.is_none() {
             let next = self.queue.pop_front()?;
-            match File::open(&next.path) {
+            let opened = if (next.peer.as_str(), next.generation) != (peer, generation) {
+                Err(std::io::Error::other("Beam revoked"))
+            } else {
+                File::open(&next.path).and_then(|file| {
+                    let meta = file.metadata()?;
+                    if meta.len() != next.total_bytes
+                        || meta.modified()? != next.modified
+                        || !meta.is_file()
+                    {
+                        return Err(std::io::Error::other("Source changed"));
+                    }
+                    Ok(file)
+                })
+            };
+            match opened {
                 Ok(file) => {
                     self.active = Some(ActiveBeam {
+                        peer: next.peer,
+                        generation,
+                        modified: next.modified,
+                        deadline: None,
                         transfer_id: next.transfer_id,
                         name: next.name,
                         mime: next.mime,
@@ -248,7 +293,7 @@ impl FileBeamQueue {
                             state: "failed".into(),
                             phone_name: Some(phone_name.to_string()),
                             saved_path: None,
-                            reason: Some("Could not open file for reading".into()),
+                            reason: Some("Source changed, unavailable or transfer revoked".into()),
                         },
                     });
                 }
@@ -256,6 +301,20 @@ impl FileBeamQueue {
         }
 
         let act = self.active.as_mut()?;
+        let revoked = (act.peer.as_str(), act.generation) != (peer, generation);
+        if revoked || act.deadline.is_some_and(|d| Instant::now() >= d) {
+            let id = act.transfer_id.clone();
+            let reason = if revoked {
+                "Transfer revoked"
+            } else {
+                "Storage acknowledgement timed out. Outcome unknown"
+            };
+            let progress = self.handle_ack(&id, false, None, Some(reason.into()), phone_name)?;
+            return Some(BeamWireStep::Failed {
+                cancel_msg: None,
+                progress,
+            });
+        }
         if act.waiting_ack {
             return None;
         }
@@ -289,7 +348,20 @@ impl FileBeamQueue {
             return None;
         }
         let mut buf = vec![0u8; to_read];
-        match act.file.read_exact(&mut buf) {
+        let result = act.file.read_exact(&mut buf).and_then(|_| {
+            if to_read as u64 == remaining {
+                let meta = act.file.metadata()?;
+                if act.file.read(&mut [0; 1])? != 0
+                    || meta.len() != act.total_bytes
+                    || meta.modified()? != act.modified
+                {
+                    return Err(std::io::Error::other("Source changed"));
+                }
+                act.deadline = Some(Instant::now() + Duration::from_secs(30));
+            }
+            Ok(())
+        });
+        match result {
             Ok(()) => {
                 let idx = act.next_chunk_index;
                 act.next_chunk_index = act.next_chunk_index.saturating_add(1);
@@ -355,7 +427,7 @@ impl FileBeamQueue {
         let matches = self
             .active
             .as_ref()
-            .is_some_and(|a| a.transfer_id == transfer_id);
+            .is_some_and(|a| a.transfer_id == transfer_id && (!ok || a.waiting_ack));
         if !matches {
             return None;
         }
@@ -363,7 +435,11 @@ impl FileBeamQueue {
         Some(FileBeamProgress {
             transfer_id: done.transfer_id,
             name: done.name,
-            sent_bytes: if ok { done.total_bytes } else { done.sent_bytes },
+            sent_bytes: if ok {
+                done.total_bytes
+            } else {
+                done.sent_bytes
+            },
             total_bytes: done.total_bytes,
             pct: if ok {
                 100
@@ -507,10 +583,7 @@ pub fn validate_handoff_url(raw: &str) -> Result<String, &'static str> {
 
 /// Extracts a clean display domain from a validated `http(s)://` URL.
 pub fn extract_handoff_domain(url: &str) -> String {
-    let after_scheme = url
-        .find("://")
-        .map(|i| &url[i + 3..])
-        .unwrap_or(url);
+    let after_scheme = url.find("://").map(|i| &url[i + 3..]).unwrap_or(url);
     let host = after_scheme
         .split(['/', '?', '#'])
         .next()
@@ -542,7 +615,7 @@ pub enum CallMediaCommand {
 /// Deterministic state machine for Incoming Call Auto-Pause:
 /// - Pauses SMTC media on `"ringing"`/`"active"` ONLY if `autopause_enabled && !paused_by_call && media_is_playing`.
 /// - Stores the concrete paused `session_id` receipt via `record_paused_session(Some(id))`.
-/// - Resumes ONLY that exact still-paused `session_id` on `"ended"` (or clean disconnect) if `!media_is_playing`.
+/// - Resumes ONLY that exact still-paused `session_id` on `"ended"` if `!media_is_playing`.
 /// - Never starts music if media was already paused before the call or no pause receipt was recorded.
 #[derive(Debug, Default, Clone)]
 pub struct CallAutopauseTracker {
@@ -624,8 +697,10 @@ impl CallAutopauseTracker {
                 };
                 let info = ActiveCallInfo {
                     state: "ended".into(),
-                    caller_name: clean_name.or_else(|| prev.as_ref().and_then(|c| c.caller_name.clone())),
-                    number_hint: clean_hint.or_else(|| prev.as_ref().and_then(|c| c.number_hint.clone())),
+                    caller_name: clean_name
+                        .or_else(|| prev.as_ref().and_then(|c| c.caller_name.clone())),
+                    number_hint: clean_hint
+                        .or_else(|| prev.as_ref().and_then(|c| c.number_hint.clone())),
                     timestamp,
                     media_paused: false,
                 };
@@ -635,12 +710,11 @@ impl CallAutopauseTracker {
         }
     }
 
-    /// Cleans up an in-progress call if the phone disconnects cleanly.
-    pub fn on_disconnect(&mut self, timestamp: u64, media_is_playing: bool) -> Option<(CallMediaCommand, ActiveCallInfo)> {
-        if self.active_call.is_none() && !self.paused_by_call {
-            return None;
-        }
-        self.on_call_state("ended", None, None, timestamp, true, media_is_playing)
+    pub fn on_disconnect(&mut self, timestamp: u64) -> Option<ActiveCallInfo> {
+        let info = self.active_call.as_mut()?;
+        info.state = "disconnected_during_call".into();
+        info.timestamp = timestamp;
+        Some(info.clone())
     }
 }
 
@@ -653,7 +727,10 @@ mod tests {
     fn file_beam_chunk_math_and_size_caps() {
         assert!(compute_beam_chunks(0).is_err());
         assert_eq!(compute_beam_chunks(1).unwrap(), 1);
-        assert_eq!(compute_beam_chunks(FILE_BEAM_CHUNK_BYTES as u64).unwrap(), 1);
+        assert_eq!(
+            compute_beam_chunks(FILE_BEAM_CHUNK_BYTES as u64).unwrap(),
+            1
+        );
         assert_eq!(
             compute_beam_chunks(FILE_BEAM_CHUNK_BYTES as u64 + 1).unwrap(),
             2
@@ -679,16 +756,16 @@ mod tests {
         fs::write(&f2, b"hello phone").unwrap();
 
         let mut q = FileBeamQueue::default();
-        let queued = q.enqueue_paths(&[f1, f2]).unwrap();
+        let queued = q.enqueue_paths(&[f1, f2], "peer", 1).unwrap();
         assert_eq!(queued.len(), 2);
         assert_eq!(queued[0].total_chunks, 2);
         assert_eq!(queued[1].total_chunks, 1);
 
         // Step 1: FileBeamStart for f1
-        let s1 = q.next_step("Pixel 6a").unwrap();
+        let s1 = q.next_step("Pixel 6a", "peer", 1).unwrap();
         assert!(matches!(s1, BeamWireStep::Start { .. }));
         // Step 2: Chunk 0 (256 KiB)
-        let s2 = q.next_step("Pixel 6a").unwrap();
+        let s2 = q.next_step("Pixel 6a", "peer", 1).unwrap();
         match s2 {
             BeamWireStep::Chunk {
                 header,
@@ -704,7 +781,7 @@ mod tests {
             _ => panic!("expected chunk 0"),
         }
         // Step 3: Chunk 1 (1024 B)
-        let s3 = q.next_step("Pixel 6a").unwrap();
+        let s3 = q.next_step("Pixel 6a", "peer", 1).unwrap();
         match s3 {
             BeamWireStep::Chunk {
                 header,
@@ -719,7 +796,7 @@ mod tests {
         }
         // Now waiting for ack from phone before starting f2
         assert!(!q.has_ready_work());
-        assert!(q.next_step("Pixel 6a").is_none());
+        assert!(q.next_step("Pixel 6a", "peer", 1).is_none());
 
         let tid1 = q.active_transfer_id().unwrap().to_string();
         let ack = q
@@ -736,7 +813,7 @@ mod tests {
 
         // Now f2 is ready; start and cancel it
         assert!(q.has_ready_work());
-        let s4 = q.next_step("Pixel 6a").unwrap();
+        let s4 = q.next_step("Pixel 6a", "peer", 1).unwrap();
         assert!(matches!(s4, BeamWireStep::Start { .. }));
         let tid2 = q.active_transfer_id().unwrap().to_string();
         let (cancelled_id, cancel_prog) = q
@@ -747,6 +824,39 @@ mod tests {
         assert!(!q.has_ready_work());
     }
 
+    #[test]
+    fn revoked_changed_and_unacknowledged_beams() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        let mut q = FileBeamQueue::default();
+        for (peer, generation) in [("other", 1), ("p", 2), ("p", 1)] {
+            fs::write(&path, b"abc").unwrap();
+            q.enqueue_paths(std::slice::from_ref(&path), "p", 1)
+                .unwrap();
+            if peer == "p" && generation == 1 {
+                fs::write(&path, b"abcd").unwrap();
+            }
+            assert!(matches!(
+                q.next_step("phone", peer, generation),
+                Some(BeamWireStep::Failed { .. })
+            ));
+        }
+        for grow in [true, false] {
+            q.enqueue_paths(std::slice::from_ref(&path), "p", 1)
+                .unwrap();
+            q.next_step("phone", "p", 1).unwrap();
+            if grow {
+                fs::write(&path, b"abcde").unwrap();
+            } else {
+                q.next_step("phone", "p", 1).unwrap();
+                q.active.as_mut().unwrap().deadline = Some(Instant::now());
+            }
+            assert!(matches!(
+                q.next_step("phone", "p", 1),
+                Some(BeamWireStep::Failed { .. })
+            ));
+        }
+    }
     #[test]
     fn handoff_url_sanitization_blocks_dangerous_schemes() {
         assert!(validate_handoff_url("https://youtu.be/dQw4w9WgXcQ?t=252").is_ok());
@@ -784,7 +894,14 @@ mod tests {
 
         // 1. Media playing + autopause enabled -> pauses on ringing & records session receipt
         let (cmd, info) = tracker
-            .on_call_state("ringing", Some("Alex".into()), Some("+1 555-0199".into()), 100, true, true)
+            .on_call_state(
+                "ringing",
+                Some("Alex".into()),
+                Some("+1 555-0199".into()),
+                100,
+                true,
+                true,
+            )
             .unwrap();
         assert_eq!(cmd, CallMediaCommand::Pause);
         tracker.record_paused_session(Some(42));
@@ -828,7 +945,12 @@ mod tests {
             .unwrap();
         assert_eq!(cmd, CallMediaCommand::Pause);
         tracker.record_paused_session(Some(77));
-        let (cmd, info) = tracker.on_disconnect(320, false).unwrap();
+        let lost = tracker.on_disconnect(320).unwrap();
+        assert_eq!(lost.state, "disconnected_during_call");
+        assert_eq!(tracker.paused_session_id, Some(77));
+        let (cmd, info) = tracker
+            .on_call_state("ended", None, None, 321, true, false)
+            .unwrap();
         assert_eq!(cmd, CallMediaCommand::Resume(77));
         assert_eq!(info.state, "ended");
         assert!(!tracker.paused_by_call);

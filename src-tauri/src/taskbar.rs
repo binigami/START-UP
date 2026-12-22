@@ -207,6 +207,8 @@ pub struct TaskbarRunningApp {
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MergedTaskbarItem {
+    pub windows: Vec<WindowEntry>,
+    pub window_count: usize,
     pub id: String,
     pub name: String,
     pub title: String,
@@ -241,20 +243,27 @@ fn app_identity_key(name: &str, path: &str) -> String {
     name.trim().to_ascii_lowercase()
 }
 
+type ShortcutTargets = std::collections::HashMap<String, String>;
+
 /// Pure helper that merges pinned apps with live running windows without duplicates,
 /// preserving pinned order first and appending unpinned running windows afterward.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn merge_pinned_and_running(
     pinned: &[PinnedAppWithIcon],
     running: &[TaskbarRunningApp],
+    shortcuts: &ShortcutTargets,
 ) -> Vec<MergedTaskbarItem> {
     let mut out = Vec::with_capacity(pinned.len() + running.len());
     let mut matched_running: HashSet<usize> = HashSet::new();
 
     for pin in pinned {
-        let pin_target_l = pin.target.trim().to_ascii_lowercase();
+        let pin_target_l = shortcuts
+            .get(&pin.target)
+            .unwrap_or(&pin.target)
+            .trim()
+            .to_ascii_lowercase();
         let pin_key = app_identity_key(&pin.name, &pin.target);
-        let pin_name_l = pin.name.trim().to_ascii_lowercase();
+        let pin_name_l = normalized_app_name(&pin.name);
 
         let match_idx = running.iter().enumerate().find_map(|(idx, r)| {
             if matched_running.contains(&idx) {
@@ -262,7 +271,7 @@ pub fn merge_pinned_and_running(
             }
             let r_exe_l = r.exe_path.trim().to_ascii_lowercase();
             let r_key = app_identity_key(&r.app_name, &r.exe_path);
-            let r_name_l = r.app_name.trim().to_ascii_lowercase();
+            let r_name_l = normalized_app_name(&r.app_name);
             if (!r_exe_l.is_empty() && r_exe_l == pin_target_l)
                 || (!pin_key.is_empty() && pin_key == r_key)
                 || (!pin_name_l.is_empty() && pin_name_l == r_name_l)
@@ -283,6 +292,8 @@ pub fn merge_pinned_and_running(
                 target: pin.target.clone(),
                 pinned: true,
                 running: true,
+                windows: r.windows.clone(),
+                window_count: r.windows.len().max(1),
                 is_active: r.is_active,
                 is_minimized: r.is_minimized,
                 hwnd: Some(r.hwnd),
@@ -299,6 +310,8 @@ pub fn merge_pinned_and_running(
                 target: pin.target.clone(),
                 pinned: true,
                 running: false,
+                windows: vec![],
+                window_count: 0,
                 is_active: false,
                 is_minimized: false,
                 hwnd: None,
@@ -318,6 +331,8 @@ pub fn merge_pinned_and_running(
             target: r.exe_path.clone(),
             pinned: false,
             running: true,
+            windows: r.windows.clone(),
+            window_count: r.windows.len().max(1),
             is_active: r.is_active,
             is_minimized: r.is_minimized,
             hwnd: Some(r.hwnd),
@@ -429,6 +444,7 @@ struct Inner {
     hotkey_win_key: bool,
     hotkey_alt_space: bool,
     hotkey_error: Option<String>,
+    native_pins: Option<(Instant, Vec<PinnedApp>, ShortcutTargets)>,
     cached_apps: Option<(Instant, Vec<StartAppEntry>)>,
     pins_seeded: bool,
 }
@@ -1009,6 +1025,71 @@ fn group_windows(rows: impl Iterator<Item = TaskbarRunningApp>) -> Vec<TaskbarRu
     groups
 }
 
+fn normalized_app_name(name: &str) -> String {
+    let key = name.split_whitespace().collect::<String>().to_lowercase();
+    match key.as_str() {
+        "windowsterminal" => "terminal".into(),
+        "windowspowershell" => "powershell".into(),
+        "vscode" => "visualstudiocode".into(),
+        "explorer" => "fileexplorer".into(),
+        other if other.starts_with("visualstudio20") => "visualstudio".into(),
+        _ => key,
+    }
+}
+
+fn island_items(app: &AppHandle, s: &Settings) -> Vec<MergedTaskbarItem> {
+    let mgr = app.state::<TaskbarManager>();
+    let cached = mgr
+        .inner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .native_pins
+        .clone();
+    let (mut pins, shortcuts) = match cached {
+        Some((at, list, links)) if at.elapsed().as_secs() < APP_CACHE_TTL_SECS => (list, links),
+        _ => {
+            #[cfg(windows)]
+            let native = host::discover_windows_taskbar_pins()
+                .into_iter()
+                .filter(|p| is_safe_app_target(&p.target))
+                .map(|p| PinnedApp {
+                    name: p.name,
+                    target: p.target,
+                })
+                .collect::<Vec<_>>();
+            #[cfg(not(windows))]
+            let native = Vec::new();
+            #[cfg(windows)]
+            let links: ShortcutTargets = native
+                .iter()
+                .chain(&s.start_drawer_pinned)
+                .filter_map(|p| {
+                    host::shortcut_executable(&p.target).map(|exe| (p.target.clone(), exe))
+                })
+                .collect();
+            #[cfg(not(windows))]
+            let links = ShortcutTargets::new();
+            mgr.inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .native_pins = Some((Instant::now(), native.clone(), links.clone()));
+            (native, links)
+        }
+    };
+    pins.extend(s.start_drawer_pinned.iter().cloned());
+    let mut names = HashSet::new();
+    let mut targets = HashSet::new();
+    pins.retain(|p| {
+        names.insert(normalized_app_name(&p.name))
+            && targets.insert(shortcuts.get(&p.target).unwrap_or(&p.target).to_lowercase())
+    });
+    merge_pinned_and_running(
+        &enrich_pinned_with_icons(app, &pins),
+        &read_running_apps_platform(),
+        &shortcuts,
+    )
+}
+
 fn read_running_apps_platform() -> Vec<TaskbarRunningApp> {
     #[cfg(windows)]
     {
@@ -1135,7 +1216,7 @@ fn ensure_taskbar_watcher(app: &AppHandle) {
             #[cfg(windows)]
             let _com_guard = crate::platform::windows::taskbar_host::ComThreadGuard::new();
 
-            let mut last_apps: Option<Vec<TaskbarRunningApp>> = None;
+            let mut last_apps: Option<Vec<MergedTaskbarItem>> = None;
             let mut last_status: Option<SystemStatus> = None;
             while !stop_flag.load(Ordering::Acquire) {
                 if let Some(store) = app_handle.try_state::<Store>() {
@@ -1152,7 +1233,7 @@ fn ensure_taskbar_watcher(app: &AppHandle) {
                             });
 
                         if island_ready {
-                            let apps = read_running_apps_platform();
+                            let apps = island_items(&app_handle,&s);
                             if last_apps.as_ref() != Some(&apps) {
                                 let _ = app_handle.emit_to("taskbar-island", "taskbar:apps", &apps);
                                 last_apps = Some(apps);
@@ -1385,6 +1466,7 @@ pub fn configure(app: &AppHandle, s: &Settings) {
     if !s.taskbar_enabled && !s.start_drawer_enabled {
         {
             let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.native_pins = None;
             g.cached_apps = None;
         }
         #[cfg(windows)]
@@ -1724,9 +1806,12 @@ pub fn taskbar_state(app: AppHandle, window: WebviewWindow) -> Result<TaskbarSta
 }
 
 #[tauri::command]
-pub fn taskbar_running_apps(window: WebviewWindow) -> Result<Vec<TaskbarRunningApp>, String> {
+pub fn taskbar_running_apps(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<Vec<MergedTaskbarItem>, String> {
     drawer_island_or_settings(&window)?;
-    Ok(read_running_apps_platform())
+    Ok(island_items(&app, &crate::shelf::config(&app)))
 }
 
 #[tauri::command]
@@ -2251,8 +2336,17 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].windows.len(), 4);
         assert_eq!(groups[0].hwnd, 4);
-        let merged = merge_pinned_and_running(&pinned, &running);
+        let merged = merge_pinned_and_running(&pinned, &running, &ShortcutTargets::new());
         assert_eq!(merged.len(), 3);
+        let renamed = PinnedAppWithIcon {
+            name: "Editor".into(),
+            target: r"C:\Tools\Editor.lnk".into(),
+            icon_data_url: None,
+        };
+        let links = ShortcutTargets::from([(renamed.target.clone(), running[0].exe_path.clone())]);
+        let by_path = merge_pinned_and_running(&[renamed], &running, &links);
+        assert_eq!(by_path.len(), 2);
+        assert!(by_path[0].pinned && by_path[0].running);
 
         // First: pinned + running VS Code merged without duplication
         assert_eq!(merged[0].name, "Visual Studio Code");
@@ -2269,6 +2363,8 @@ mod tests {
         assert_eq!(merged[1].name, "Spotify");
         assert!(merged[1].pinned);
         assert!(!merged[1].running);
+        assert_eq!(merged[1].window_count, 0);
+        assert_eq!(merged[0].window_count, 1);
         assert_eq!(merged[1].hwnd, None);
 
         // Third: unpinned running PowerShell appended

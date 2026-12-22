@@ -24,7 +24,8 @@ pub(crate) fn fill_os_random(buf: &mut [u8]) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         use std::io::Read;
-        let mut f = fs::File::open("/dev/urandom").map_err(|e| format!("CSPRNG open failed: {e}"))?;
+        let mut f =
+            fs::File::open("/dev/urandom").map_err(|e| format!("CSPRNG open failed: {e}"))?;
         f.read_exact(buf)
             .map_err(|e| format!("CSPRNG read failed: {e}"))
     }
@@ -85,30 +86,19 @@ impl OtpChallenge {
         now_secs > self.expires_at
     }
 
-    /// Constant-time validation against a user/phone-supplied 6-digit OTP (ignores spaces/hyphens).
-    pub fn verify(&self, candidate: &str, now_secs: u64) -> bool {
-        if self.is_expired(now_secs) || self.failed_attempts >= MAX_OTP_ATTEMPTS {
-            return false;
-        }
-        let cleaned: String = candidate
-            .chars()
-            .filter(|c| c.is_ascii_digit())
-            .collect();
-        if cleaned.len() != 6 {
-            return false;
-        }
-        super::protocol::constant_time_eq(self.code.as_bytes(), cleaned.as_bytes())
-    }
-
-    /// Stateful verification enforcing a strict max of `MAX_OTP_ATTEMPTS` (5) failed tries.
-    pub fn verify_attempt(&mut self, candidate: &str, now_secs: u64) -> OtpAttemptOutcome {
+    /// Count failed transcript proofs against the live challenge.
+    pub fn verify_attempt(
+        &mut self,
+        verify: &dyn Fn(&str) -> bool,
+        now_secs: u64,
+    ) -> OtpAttemptOutcome {
         if self.is_expired(now_secs) {
             return OtpAttemptOutcome::Expired;
         }
         if self.failed_attempts >= MAX_OTP_ATTEMPTS {
             return OtpAttemptOutcome::LockedOut;
         }
-        if self.verify(candidate, now_secs) {
+        if verify(&self.code) {
             return OtpAttemptOutcome::Accepted;
         }
         self.failed_attempts = self.failed_attempts.saturating_add(1);
@@ -124,6 +114,8 @@ impl OtpChallenge {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairedDevice {
+    #[serde(default)]
+    pub peer_device_id: String,
     pub phone_name: String,
     #[serde(default)]
     pub phone_bt_mac: Option<String>,
@@ -165,8 +157,9 @@ impl PairingConfig {
     fn to_disk(&self) -> Result<PairingConfigDisk, String> {
         #[cfg(windows)]
         {
-            let sealed =
-                crate::platform::windows::crypto::dpapi_protect_current_user(self.token.as_bytes())?;
+            let sealed = crate::platform::windows::crypto::dpapi_protect_current_user(
+                self.token.as_bytes(),
+            )?;
             Ok(PairingConfigDisk {
                 device_id: self.device_id.clone(),
                 token_dpapi: Some(URL_SAFE_NO_PAD.encode(sealed)),
@@ -195,7 +188,11 @@ impl PairingConfig {
             #[cfg(windows)]
             {
                 let blob = URL_SAFE_NO_PAD.decode(dpapi_b64.trim()).ok()?;
-                let raw = crate::platform::windows::crypto::dpapi_unprotect_current_user(&blob).ok()?;
+                let (raw, legacy) =
+                    crate::platform::windows::crypto::open_bridge_token(&blob).ok()?;
+                if legacy {
+                    migrated = true;
+                }
                 String::from_utf8(raw).ok()?
             }
             #[cfg(not(windows))]
@@ -283,14 +280,29 @@ impl PairingConfig {
             if let Ok(disk) = serde_json::from_slice::<PairingConfigDisk>(&bytes) {
                 if let Some((cfg, migrated)) = Self::from_disk(disk) {
                     if migrated {
-                        let _ = cfg.save_to(&path);
+                        if let Err(err) = cfg.save_to(&path) {
+                            eprintln!("Could not migrate pairing storage: {err}");
+                        }
                     }
                     return (cfg, path);
                 }
             }
         }
         let fresh = Self::fresh();
-        let _ = fresh.save_to(&path);
+        if path.exists() {
+            let mut backup = path.with_extension("json.corrupt");
+            if backup.exists() {
+                backup = path.with_extension(format!("json.{}.corrupt", fresh.device_id));
+            }
+            if let Err(err) = fs::rename(&path, &backup) {
+                eprintln!("Cannot preserve corrupt pairing file: {err}");
+                return (fresh, config_dir.join("phone_bridge.recovered.json"));
+            }
+            eprintln!("Unreadable pairing file preserved as .corrupt");
+        }
+        if let Err(err) = fresh.save_to(&path) {
+            eprintln!("Cannot persist pairing identity: {err}");
+        }
         (fresh, path)
     }
 
@@ -299,7 +311,12 @@ impl PairingConfig {
         crate::shelf::save(path, &disk)
     }
 
-    pub fn qr_payload(&self, pc_name: String, ips: Vec<String>, bt_mac: Option<String>) -> QrPayload {
+    pub fn qr_payload(
+        &self,
+        pc_name: String,
+        ips: Vec<String>,
+        bt_mac: Option<String>,
+    ) -> QrPayload {
         QrPayload {
             v: super::protocol::PROTOCOL_VERSION,
             pc_name,

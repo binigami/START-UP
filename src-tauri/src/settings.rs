@@ -115,6 +115,8 @@ pub struct Settings {
     pub focus_chime_enabled: bool,
     #[serde(deserialize_with = "phone_fields::phone_bridge_enabled")]
     pub phone_bridge_enabled: bool,
+    #[serde(deserialize_with = "phone_fields::phone_clipboard_hotkeys_enabled")]
+    pub phone_clipboard_hotkeys_enabled:bool,
     #[serde(deserialize_with = "phone_fields::phone_auto_clipboard")]
     pub phone_auto_clipboard: bool,
     #[serde(deserialize_with = "phone_fields::phone_notifications_enabled")]
@@ -428,6 +430,7 @@ impl Default for Settings {
             focus_enabled: true,
             focus_chime_enabled: true,
             phone_bridge_enabled: true,
+            phone_clipboard_hotkeys_enabled:true,
             phone_auto_clipboard: false,
             phone_notifications_enabled: true,
             pc_notifications_enabled: true,
@@ -914,6 +917,7 @@ mod tests {
           "focus_enabled": true,
           "focus_chime_enabled": true,
           "phone_bridge_enabled": true,
+          "phone_clipboard_hotkeys_enabled":true,
           "phone_auto_clipboard": false,
           "phone_notifications_enabled": true,
           "pc_notifications_enabled": true,

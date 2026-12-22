@@ -45,6 +45,43 @@ struct DataBlob {
 
 #[link(name = "bcrypt")]
 extern "system" {
+    fn BCryptGenerateKeyPair(alg: *mut c_void, key: *mut *mut c_void, bits: u32, flags: u32)
+        -> i32;
+    fn BCryptFinalizeKeyPair(key: *mut c_void, flags: u32) -> i32;
+    fn BCryptExportKey(
+        key: *mut c_void,
+        export: *mut c_void,
+        kind: *const u16,
+        out: *mut u8,
+        len: u32,
+        used: *mut u32,
+        flags: u32,
+    ) -> i32;
+    fn BCryptImportKeyPair(
+        alg: *mut c_void,
+        import: *mut c_void,
+        kind: *const u16,
+        key: *mut *mut c_void,
+        input: *const u8,
+        len: u32,
+        flags: u32,
+    ) -> i32;
+    fn BCryptSecretAgreement(
+        key: *mut c_void,
+        peer: *mut c_void,
+        secret: *mut *mut c_void,
+        flags: u32,
+    ) -> i32;
+    fn BCryptDeriveKey(
+        secret: *mut c_void,
+        kdf: *const u16,
+        params: *mut c_void,
+        out: *mut u8,
+        len: u32,
+        used: *mut u32,
+        flags: u32,
+    ) -> i32;
+    fn BCryptDestroySecret(secret: *mut c_void) -> i32;
     fn BCryptGenRandom(
         h_algorithm: *mut c_void,
         pb_buffer: *mut u8,
@@ -195,6 +232,115 @@ impl Drop for KeyGuard {
     }
 }
 
+struct Agreement(*mut c_void);
+impl Drop for Agreement {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                BCryptDestroySecret(self.0);
+            }
+        }
+    }
+}
+
+pub struct EphemeralP256 {
+    key: KeyGuard,
+    provider: AlgGuard,
+    pub public: [u8; 65],
+}
+
+fn check_cng(status: i32) -> Result<(), String> {
+    if status < 0 {
+        Err(format!("P-256 operation failed ({status:#x})"))
+    } else {
+        Ok(())
+    }
+}
+impl EphemeralP256 {
+    pub fn generate() -> Result<Self, String> {
+        let mut provider = AlgGuard(null_mut());
+        let mut key = KeyGuard(null_mut());
+        let mut blob = [0u8; 72];
+        let mut used = 0;
+        unsafe {
+            check_cng(BCryptOpenAlgorithmProvider(
+                &mut provider.0,
+                wide_null("ECDH_P256").as_ptr(),
+                null(),
+                0,
+            ))?;
+            check_cng(BCryptGenerateKeyPair(provider.0, &mut key.0, 256, 0))?;
+            check_cng(BCryptFinalizeKeyPair(key.0, 0))?;
+            check_cng(BCryptExportKey(
+                key.0,
+                null_mut(),
+                wide_null("ECCPUBLICBLOB").as_ptr(),
+                blob.as_mut_ptr(),
+                72,
+                &mut used,
+                0,
+            ))?;
+        }
+        if used != 72 || &blob[..8] != b"ECK1\x20\0\0\0" {
+            return Err("Unexpected P-256 public blob".into());
+        }
+        let mut public = [4; 65];
+        public[1..].copy_from_slice(&blob[8..]);
+        Ok(Self {
+            key,
+            provider,
+            public,
+        })
+    }
+
+    pub fn agree(&self, peer: &[u8; 65]) -> Result<[u8; 32], String> {
+        if peer[0] != 4 {
+            return Err("Expected uncompressed SEC1".into());
+        }
+        let mut blob = [0; 72];
+        blob[..8].copy_from_slice(b"ECK1\x20\0\0\0");
+        blob[8..].copy_from_slice(&peer[1..]);
+        let mut key = KeyGuard(null_mut());
+        let mut secret = Agreement(null_mut());
+        let mut output = [0u8; 32];
+        let mut used = 0;
+        unsafe {
+            check_cng(BCryptImportKeyPair(
+                self.provider.0,
+                null_mut(),
+                wide_null("ECCPUBLICBLOB").as_ptr(),
+                &mut key.0,
+                blob.as_ptr(),
+                72,
+                0,
+            ))?;
+            check_cng(BCryptSecretAgreement(self.key.0, key.0, &mut secret.0, 0))?;
+            check_cng(BCryptDeriveKey(
+                secret.0,
+                wide_null("TRUNCATE").as_ptr(),
+                null_mut(),
+                output.as_mut_ptr(),
+                32,
+                &mut used,
+                0,
+            ))?;
+        }
+        if used != 32 {
+            return Err("Unexpected raw ECDH length".into());
+        }
+        output.reverse();
+        Ok(output)
+    }
+}
+
+fn bridge_entropy() -> DataBlob {
+    let data = b"startup-phone-bridge-dpapi-v2";
+    DataBlob {
+        cb_data: data.len() as u32,
+        pb_data: data.as_ptr().cast_mut(),
+    }
+}
+
 fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -216,7 +362,9 @@ pub fn fill_random(buf: &mut [u8]) -> Result<(), String> {
     if status == 0 {
         Ok(())
     } else {
-        Err(format!("BCryptGenRandom failed with NTSTATUS 0x{status:08X}"))
+        Err(format!(
+            "BCryptGenRandom failed with NTSTATUS 0x{status:08X}"
+        ))
     }
 }
 
@@ -255,7 +403,9 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> Result<[u8; 32], String> {
         )
     };
     if status != 0 {
-        return Err(format!("BCryptCreateHash(HMAC-SHA256) failed: 0x{status:08X}"));
+        return Err(format!(
+            "BCryptCreateHash(HMAC-SHA256) failed: 0x{status:08X}"
+        ));
     }
     let hash = HashGuard(hash_raw);
 
@@ -277,7 +427,11 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> Result<[u8; 32], String> {
 /// RFC 5869 HKDF-Extract using HMAC-SHA256.
 pub fn hkdf_sha256_extract(salt: &[u8], ikm: &[u8]) -> Result<[u8; 32], String> {
     let zero_salt = [0u8; 32];
-    let effective_salt = if salt.is_empty() { &zero_salt[..] } else { salt };
+    let effective_salt = if salt.is_empty() {
+        &zero_salt[..]
+    } else {
+        salt
+    };
     hmac_sha256(effective_salt, ikm)
 }
 
@@ -307,7 +461,12 @@ pub fn hkdf_sha256_expand(prk: &[u8; 32], info: &[u8], out_len: usize) -> Result
 }
 
 /// Convenience RFC 5869 HKDF-SHA256 (Extract + Expand).
-pub fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8], out_len: usize) -> Result<Vec<u8>, String> {
+pub fn hkdf_sha256(
+    salt: &[u8],
+    ikm: &[u8],
+    info: &[u8],
+    out_len: usize,
+) -> Result<Vec<u8>, String> {
     let prk = hkdf_sha256_extract(salt, ikm)?;
     hkdf_sha256_expand(&prk, info, out_len)
 }
@@ -317,7 +476,9 @@ fn open_aes_gcm_key(key: &[u8; AES_256_KEY_LEN]) -> Result<(AlgGuard, KeyGuard),
     let mut alg_raw: *mut c_void = null_mut();
     let status = unsafe { BCryptOpenAlgorithmProvider(&mut alg_raw, alg_name.as_ptr(), null(), 0) };
     if status != 0 {
-        return Err(format!("BCryptOpenAlgorithmProvider(AES) failed: 0x{status:08X}"));
+        return Err(format!(
+            "BCryptOpenAlgorithmProvider(AES) failed: 0x{status:08X}"
+        ));
     }
     let alg = AlgGuard(alg_raw);
 
@@ -350,7 +511,9 @@ fn open_aes_gcm_key(key: &[u8; AES_256_KEY_LEN]) -> Result<(AlgGuard, KeyGuard),
         )
     };
     if status != 0 {
-        return Err(format!("BCryptGenerateSymmetricKey(AES-256) failed: 0x{status:08X}"));
+        return Err(format!(
+            "BCryptGenerateSymmetricKey(AES-256) failed: 0x{status:08X}"
+        ));
     }
     Ok((alg, KeyGuard(key_raw)))
 }
@@ -494,6 +657,10 @@ pub fn aes_256_gcm_decrypt(
 /// Protects `plaintext` with Windows DPAPI scoped strictly to the current Windows user
 /// (`CRYPTPROTECT_LOCAL_MACHINE` is OFF).
 pub fn dpapi_protect_current_user(plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    protect_with_entropy(plaintext, &bridge_entropy())
+}
+
+fn protect_with_entropy(plaintext: &[u8], entropy: *const DataBlob) -> Result<Vec<u8>, String> {
     let len = u32::try_from(plaintext.len()).map_err(|_| "DPAPI input too large".to_string())?;
     let input = DataBlob {
         cb_data: len,
@@ -511,7 +678,7 @@ pub fn dpapi_protect_current_user(plaintext: &[u8]) -> Result<Vec<u8>, String> {
         CryptProtectData(
             &input,
             null(),
-            null(),
+            entropy,
             null_mut(),
             null_mut(),
             CRYPTPROTECT_UI_FORBIDDEN,
@@ -539,6 +706,16 @@ pub fn dpapi_protect_current_user(plaintext: &[u8]) -> Result<Vec<u8>, String> {
 
 /// Unprotects a Windows DPAPI blob created by `dpapi_protect_current_user`.
 pub fn dpapi_unprotect_current_user(ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+    unprotect_with_entropy(ciphertext, &bridge_entropy())
+}
+
+pub fn open_bridge_token(ciphertext: &[u8]) -> Result<(Vec<u8>, bool), String> {
+    dpapi_unprotect_current_user(ciphertext)
+        .map(|v| (v, false))
+        .or_else(|_| unprotect_with_entropy(ciphertext, null()).map(|v| (v, true)))
+}
+
+fn unprotect_with_entropy(ciphertext: &[u8], entropy: *const DataBlob) -> Result<Vec<u8>, String> {
     if ciphertext.is_empty() {
         return Err("Empty DPAPI blob".into());
     }
@@ -555,7 +732,7 @@ pub fn dpapi_unprotect_current_user(ciphertext: &[u8]) -> Result<Vec<u8>, String
         CryptUnprotectData(
             &input,
             null_mut(),
-            null(),
+            entropy,
             null_mut(),
             null_mut(),
             CRYPTPROTECT_UI_FORBIDDEN,
@@ -631,11 +808,10 @@ mod tests {
     #[test]
     fn aes_256_gcm_roundtrip_and_tamper_rejection() {
         // NIST SP 800-38D Test Case 16 (256-bit key, 96-bit IV, 128-bit tag, AAD + PT)
-        let key: [u8; 32] = hex_to_bytes(
-            "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308",
-        )
-        .try_into()
-        .unwrap();
+        let key: [u8; 32] =
+            hex_to_bytes("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308")
+                .try_into()
+                .unwrap();
         let nonce: [u8; 12] = hex_to_bytes("cafebabefacedbaddecaf888").try_into().unwrap();
         let aad = hex_to_bytes("feedfacedeadbeeffeedfacedeadbeefabaddad2");
         let pt = hex_to_bytes(
@@ -669,6 +845,43 @@ mod tests {
         let mut bad_aad = aad.clone();
         bad_aad[0] ^= 0xFF;
         assert!(aes_256_gcm_decrypt(&key, &nonce, &bad_aad, &ct, &tag).is_err());
+    }
+
+    #[test]
+    fn ephemeral_p256_and_legacy_entropy() {
+        use super::*;
+        let a = EphemeralP256::generate().unwrap();
+        let b = EphemeralP256::generate().unwrap();
+        assert_eq!(a.agree(&b.public).unwrap(), b.agree(&a.public).unwrap());
+        assert!(a.agree(&[0; 65]).is_err());
+        let old = protect_with_entropy(b"legacy", null()).unwrap();
+        assert_eq!(open_bridge_token(&old).unwrap(), (b"legacy".to_vec(), true));
+        let new = dpapi_protect_current_user(b"legacy").unwrap();
+        assert!(unprotect_with_entropy(&new, null()).is_err());
+        assert!(!open_bridge_token(&new).unwrap().1);
+    }
+    #[test]
+    fn bridge_migrates_legacy_dpapi_once() {
+        use super::*;
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("phone_bridge.json");
+        let token = URL_SAFE_NO_PAD.encode([7u8; 32]);
+        let legacy = protect_with_entropy(token.as_bytes(), null()).unwrap();
+        let disk = serde_json::json!({"device_id":"test","port":47821,"adb_port":47822,"token_dpapi":URL_SAFE_NO_PAD.encode(legacy)});
+        std::fs::write(&path, disk.to_string()).unwrap();
+        crate::phone_bridge::PhoneBridge::load(dir.path());
+        let saved = std::fs::read(&path).unwrap();
+        let disk: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        let blob = URL_SAFE_NO_PAD
+            .decode(disk["token_dpapi"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(
+            open_bridge_token(&blob).unwrap(),
+            (token.into_bytes(), false)
+        );
+        crate::phone_bridge::PhoneBridge::load(dir.path());
+        assert_eq!(std::fs::read(path).unwrap(), saved);
     }
 
     #[test]

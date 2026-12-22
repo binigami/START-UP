@@ -154,6 +154,11 @@
   }
 
   function mergeApps() {
+    if (state.running.some(row => typeof row.pinned === "boolean")) {
+      state.merged = state.running;
+      renderApps();
+      return;
+    }
     const groups = new Map();
     for (const row of state.running) {
       const key = row.windows?.length ? row.hwnd : row.exe_path?.trim().toLowerCase() || row.hwnd;
@@ -887,17 +892,10 @@
     if (mediaRefresh && typeof mediaRefresh.catch === "function") {
       mediaRefresh.catch(function () {});
     }
-    const phoneSnap = tauriInvoke("phone_bridge_state");
-    if (phoneSnap && typeof phoneSnap.then === "function") {
-      phoneSnap
-        .then(function (snap) {
-          if (snap && Array.isArray(snap.notifications)) {
-            state.unreadCount = snap.notifications.length;
-            renderNotifBadge();
-          }
-        })
-        .catch(function () {});
-    }
+    tauriInvoke("taskbar_phone_count")?.then(n => {
+      state.unreadCount = n;
+      renderNotifBadge();
+    }).catch(console.warn);
   }
 
   tauriListen("taskbar:updated", function (payload) {
@@ -970,19 +968,11 @@
 
   tauriListen("media:state", applyMediaState);
 
-  tauriListen("phone:updated", function (payload) {
-    if (payload && Array.isArray(payload.notifications)) {
-      state.unreadCount = payload.notifications.length;
-      renderNotifBadge();
-    }
-  });
-
-  tauriListen("phone:notification", function () {
-    state.unreadCount += 1;
+  tauriListen("phone:count", n => {
+    state.unreadCount = n;
     renderNotifBadge();
   });
-
-  tauriListen("notch:notification", function () {
+  tauriListen("taskbar:pc-notification", () => {
     state.unreadCount += 1;
     renderNotifBadge();
   });

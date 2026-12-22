@@ -394,7 +394,7 @@ pub fn configure(app: &AppHandle, s: &Settings) {
     if !should_run(s) {
         teardown(app);
         let state = build_state(app, s);
-        let _ = app.emit("widgets:updated", &state);
+        for label in ["widgets","settings"] {let _ = app.emit_to(label,"widgets:updated", &state);}
         return;
     }
 
@@ -488,7 +488,7 @@ pub fn configure(app: &AppHandle, s: &Settings) {
                         let _ = cur_rect;
                         mgr.inner.lock().unwrap_or_else(|e| e.into_inner()).spawning = false;
                         let st = build_state(&app_clone, &current_settings);
-                        let _ = app_clone.emit("widgets:updated", &st);
+                        for label in ["widgets","settings"] {let _ = app_clone.emit_to(label,"widgets:updated", &st);}
                     }
                     Err(e) => {
                         eprintln!("[widgets] create window failed: {e}");
@@ -522,7 +522,7 @@ pub fn configure(app: &AppHandle, s: &Settings) {
             }
         }
         let state = build_state(app, s);
-        let _ = app.emit("widgets:updated", &state);
+        for label in ["widgets","settings"] {let _ = app.emit_to(label,"widgets:updated", &state);}
     }
 }
 
@@ -694,7 +694,7 @@ pub fn widgets_set_edit_mode(
         .map_err(|_| "Settings unavailable.")?
         .clone();
     let state = build_state(&app, &s);
-    let _ = app.emit("widgets:updated", &state);
+    for label in ["widgets","settings"] {let _ = app.emit_to(label,"widgets:updated", &state);}
     Ok(edit_mode)
 }
 

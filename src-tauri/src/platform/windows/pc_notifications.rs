@@ -6,7 +6,7 @@
 use serde::Serialize;
 use std::{
     collections::VecDeque,
-    ffi::{c_void, OsString},
+    ffi::OsString,
     os::windows::ffi::OsStringExt,
     ptr::{null, null_mut},
     sync::{
@@ -16,14 +16,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter};
-use windows::core::BSTR;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HWND},
     System::{
-        Com::{
-            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-            COINIT_APARTMENTTHREADED,
-        },
+        Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
         Threading::{
             GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
             PROCESS_QUERY_LIMITED_INFORMATION,
@@ -32,17 +28,15 @@ use windows_sys::Win32::{
     UI::{
         Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
         WindowsAndMessaging::{
-            DispatchMessageW, GetClassNameW, GetMessageW, GetWindowTextW,
-            GetWindowThreadProcessId, PeekMessageW, EVENT_OBJECT_SHOW, MSG, OBJID_WINDOW,
-            PM_NOREMOVE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+            DispatchMessageW, GetClassNameW, GetMessageW, GetWindowTextW, GetWindowThreadProcessId,
+            PeekMessageW, EVENT_OBJECT_SHOW, MSG, OBJID_WINDOW, PM_NOREMOVE, WINEVENT_OUTOFCONTEXT,
+            WINEVENT_SKIPOWNPROCESS,
         },
     },
 };
 
 const DEDUP_WINDOW: Duration = Duration::from_secs(6);
 const MAX_DEDUP_ENTRIES: usize = 48;
-const UIA_TEXT_CONTROL_TYPE_ID: i32 = 50020;
-const TREESCOPE_SUBTREE: i32 = 7;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UnifiedNotification {
@@ -236,123 +230,45 @@ fn is_shell_experience_host(hwnd: HWND) -> bool {
     }
 }
 
-// Minimal raw COM vtable calls for UIAutomation (zero external crates).
-#[repr(C)]
-struct ComObject {
-    vtable: *const *const c_void,
-}
-
-unsafe fn com_release(obj: *mut ComObject) {
-    if !obj.is_null() {
-        let release: unsafe extern "system" fn(*mut ComObject) -> u32 =
-            std::mem::transmute(*(*obj).vtable.add(2));
-        release(obj);
-    }
-}
-
+// Generated COM bindings validate HRESULTs and null outputs and release each
+// interface (and BSTR) on all early returns. cast performs QueryInterface.
 fn extract_toast_texts_uia(hwnd: HWND) -> Vec<String> {
-    // CLSID_CUIAutomation = {FF48DBA4-60EF-4201-AA87-54103EEF594E}
-    const CLSID_CUIAUTOMATION: windows_sys::core::GUID = windows_sys::core::GUID {
-        data1: 0xFF48DBA4,
-        data2: 0x60EF,
-        data3: 0x4201,
-        data4: [0xAA, 0x87, 0x54, 0x10, 0x3E, 0xEF, 0x59, 0x4E],
+    use windows::core::{IUnknown, Interface};
+    use windows::Win32::{
+        System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
+        UI::Accessibility::{
+            CUIAutomation, IUIAutomation, TreeScope_Subtree, UIA_TextControlTypeId,
+        },
     };
-    // IID_IUIAutomation = {30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}
-    const IID_IUIAUTOMATION: windows_sys::core::GUID = windows_sys::core::GUID {
-        data1: 0x30CBE57D,
-        data2: 0xD9D0,
-        data3: 0x452A,
-        data4: [0xAB, 0x13, 0x7A, 0xC5, 0xAC, 0x48, 0x25, 0xEE],
-    };
-
-    let mut out = Vec::new();
-    unsafe {
-        let mut uia: *mut ComObject = null_mut();
-        let hr = CoCreateInstance(
-            &CLSID_CUIAUTOMATION,
-            null_mut(),
-            CLSCTX_INPROC_SERVER,
-            &IID_IUIAUTOMATION,
-            (&mut uia as *mut *mut ComObject).cast(),
-        );
-        if hr < 0 || uia.is_null() {
-            return out;
-        }
-
-        // IUIAutomation::ElementFromHandle (vtable index 6)
-        let elem_from_hwnd: unsafe extern "system" fn(
-            *mut ComObject,
-            HWND,
-            *mut *mut ComObject,
-        ) -> i32 = std::mem::transmute(*(*uia).vtable.add(6));
-        let mut root: *mut ComObject = null_mut();
-        if elem_from_hwnd(uia, hwnd, &mut root) >= 0 && !root.is_null() {
-            // IUIAutomation::CreateTrueCondition (vtable index 21)
-            let create_true: unsafe extern "system" fn(
-                *mut ComObject,
-                *mut *mut ComObject,
-            ) -> i32 = std::mem::transmute(*(*uia).vtable.add(21));
-            let mut cond: *mut ComObject = null_mut();
-            if create_true(uia, &mut cond) >= 0 && !cond.is_null() {
-                // IUIAutomationElement::FindAll (vtable index 6)
-                let find_all: unsafe extern "system" fn(
-                    *mut ComObject,
-                    i32,
-                    *mut ComObject,
-                    *mut *mut ComObject,
-                ) -> i32 = std::mem::transmute(*(*root).vtable.add(6));
-                let mut arr: *mut ComObject = null_mut();
-                if find_all(root, TREESCOPE_SUBTREE, cond, &mut arr) >= 0 && !arr.is_null() {
-                    // IUIAutomationElementArray::get_Length (vtable index 3)
-                    let get_len: unsafe extern "system" fn(*mut ComObject, *mut i32) -> i32 =
-                        std::mem::transmute(*(*arr).vtable.add(3));
-                    // IUIAutomationElementArray::GetElement (vtable index 4)
-                    let get_elem: unsafe extern "system" fn(
-                        *mut ComObject,
-                        i32,
-                        *mut *mut ComObject,
-                    ) -> i32 = std::mem::transmute(*(*arr).vtable.add(4));
-                    let mut len: i32 = 0;
-                    if get_len(arr, &mut len) >= 0 {
-                        let limit = len.clamp(0, 32);
-                        for i in 0..limit {
-                            let mut item: *mut ComObject = null_mut();
-                            if get_elem(arr, i, &mut item) >= 0 && !item.is_null() {
-                                // get_CurrentControlType (vtable index 21)
-                                let get_ct: unsafe extern "system" fn(
-                                    *mut ComObject,
-                                    *mut i32,
-                                ) -> i32 = std::mem::transmute(*(*item).vtable.add(21));
-                                let mut ct: i32 = 0;
-                                if get_ct(item, &mut ct) >= 0 && ct == UIA_TEXT_CONTROL_TYPE_ID {
-                                    // get_CurrentName (vtable index 23)
-                                    let get_name: unsafe extern "system" fn(
-                                        *mut ComObject,
-                                        *mut *const u16,
-                                    ) -> i32 = std::mem::transmute(*(*item).vtable.add(23));
-                                    let mut raw_bstr: *const u16 = null();
-                                    if get_name(item, &mut raw_bstr) >= 0 && !raw_bstr.is_null() {
-                                        let bstr = BSTR::from_raw(raw_bstr);
-                                        let s = bstr.to_string();
-                                        if !s.trim().is_empty() {
-                                            out.push(s);
-                                        }
-                                    }
-                                }
-                                com_release(item);
-                            }
-                        }
-                    }
-                    com_release(arr);
-                }
-                com_release(cond);
-            }
-            com_release(root);
-        }
-        com_release(uia);
+    if hwnd.is_null() {
+        return Vec::new();
     }
-    out
+    let read = || -> windows::core::Result<Vec<String>> {
+        unsafe {
+            let unknown: IUnknown = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            let uia: IUIAutomation = unknown.cast()?;
+            let root = uia.ElementFromHandle(windows::Win32::Foundation::HWND(hwnd))?;
+            let condition = uia.CreateTrueCondition()?;
+            let array = root.FindAll(TreeScope_Subtree, &condition)?;
+            let mut lines = Vec::new();
+            for i in 0..array.Length()?.clamp(0, 128) {
+                let Ok(item) = array.GetElement(i) else {
+                    continue;
+                };
+                if item.CurrentControlType().ok() != Some(UIA_TextControlTypeId) {
+                    continue;
+                }
+                if let Ok(name) = item.CurrentName() {
+                    let value = name.to_string();
+                    if !value.trim().is_empty() {
+                        lines.push(value);
+                    }
+                }
+            }
+            Ok(lines)
+        }
+    };
+    read().unwrap_or_default()
 }
 
 unsafe extern "system" fn win_event_proc(
@@ -434,7 +350,8 @@ unsafe extern "system" fn win_event_proc(
                 text: notif_text.chars().take(400).collect(),
                 timestamp: unix_now(),
             };
-            let _ = app.emit("notch:notification", &payload);
+            let _ = app.emit_to("notch", "notch:notification", &payload);
+            let _ = app.emit_to("taskbar-island", "taskbar:pc-notification", ());
         });
 }
 
@@ -461,7 +378,9 @@ pub fn listen(app: AppHandle, ready: std::sync::mpsc::Sender<Result<u32, String>
             if let Ok(mut slot) = app_slot().lock() {
                 *slot = None;
             }
-            let _ = ready.send(Err("Could not register Windows notification event hook.".into()));
+            let _ = ready.send(Err(
+                "Could not register Windows notification event hook.".into()
+            ));
             return;
         }
         let _ = ready.send(Ok(tid));

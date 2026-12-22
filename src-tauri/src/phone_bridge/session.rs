@@ -2,19 +2,15 @@
 //! and side-effect dispatching.
 
 use super::{
-    continuity::{
-        extract_handoff_domain, BeamWireStep, CallMediaCommand, FileBeamProgress,
-    },
+    continuity::{extract_handoff_domain, BeamWireStep, CallMediaCommand, FileBeamProgress},
     emit_state,
-    gallery_store::{
-        enforce_disk_budget, validate_image_magic, write_gallery_noclobber, MAX_GALLERY_DISK_BYTES,
-    },
+    gallery_store::{validate_image_magic, write_gallery_noclobber},
     host_bt_mac,
     pairing::{OtpAttemptOutcome, PairedDevice, OTP_LOCKOUT_COOLDOWN_SECS, STARTUP_SPP_UUID},
     probe_transport_readiness,
     protocol::{
-        BridgeMessage, FramePoll, OtpGrant, PhoneClipboardItem, PhoneNotification, TransportKind,
-        WireFrame, DEFAULT_GALLERY_LIMIT,
+        BridgeMessage, FramePoll, PhoneClipboardItem, PhoneNotification, TransportKind, WireFrame,
+        DEFAULT_GALLERY_LIMIT,
     },
     session_crypto::{
         handshake_incoming_v2, EncryptedFrameReader, IncomingHandshakeV2, SessionCipher,
@@ -54,7 +50,7 @@ pub(crate) enum IncomingEffect {
         width: u32,
         height: u32,
         thumb_data_url: String,
-        bytes: Vec<u8>,
+        bytes: Arc<Vec<u8>>,
         timestamp: u64,
         auto_copy: bool,
         phone_name: String,
@@ -104,26 +100,30 @@ pub(crate) enum SessionExit {
     LinkLost,
 }
 
-fn validate_otp_from_state(inner: &Arc<Mutex<InnerState>>, candidate: &str) -> Option<OtpGrant> {
+fn validate_otp_from_state(
+    inner: &Arc<Mutex<InnerState>>,
+    gen_id: u64,
+    verify: &dyn Fn(&str) -> bool,
+) -> Option<String> {
     let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
     let now = unix_now();
     if now < guard.otp_cooldown_until {
         return None;
     }
-    let outcome = guard.active_otp.as_mut()?.verify_attempt(candidate, now);
+    if guard.config.paired.is_some() || guard.worker_generation != gen_id {
+        return None;
+    }
+    let challenge = guard.active_otp.as_mut()?;
+    let outcome = challenge.verify_attempt(verify, now);
     match outcome {
         OtpAttemptOutcome::Accepted => {
             guard.active_otp = None;
             guard.otp_cooldown_until = 0;
-            Some(OtpGrant {
-                token: guard.config.token.clone(),
-                pc_name: guard.pc_name.clone(),
-                device_id: guard.config.device_id.clone(),
-                bt_mac: host_bt_mac(),
-                bt_uuid: STARTUP_SPP_UUID.to_string(),
-                port: guard.config.port,
-                adb_port: guard.config.adb_port,
-            })
+            let mut next = guard.config.clone();
+            next.rotate_token();
+            next.save_to(&guard.config_path).ok()?;
+            guard.config = next;
+            Some(guard.config.token.clone())
         }
         OtpAttemptOutcome::LockedOut => {
             guard.active_otp = None;
@@ -135,6 +135,37 @@ fn validate_otp_from_state(inner: &Arc<Mutex<InnerState>>, candidate: &str) -> O
             None
         }
         OtpAttemptOutcome::Invalid { .. } => None,
+    }
+}
+
+struct PreAuth<'a> {
+    stream: &'a mut dyn BridgeStream,
+    deadline: Instant,
+}
+impl PreAuth<'_> {
+    fn limit(&self) -> std::io::Result<()> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left < Duration::from_millis(1) {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_io_timeouts(left, left);
+        Ok(())
+    }
+}
+impl std::io::Read for PreAuth<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.limit()?;
+        self.stream.read(buf)
+    }
+}
+impl std::io::Write for PreAuth<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.limit()?;
+        self.stream.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.limit()?;
+        self.stream.flush()
     }
 }
 
@@ -152,33 +183,47 @@ fn accept_incoming_session(
     pc_name: &str,
     mut stream: Box<dyn BridgeStream>,
 ) -> Option<SessionExit> {
-    stream.set_io_timeouts(Duration::from_secs(4), Duration::from_secs(4));
-    let handshake = handshake_incoming_v2(
-        &mut stream,
-        expected_token,
-        pc_device_id,
-        pc_name,
-        |otp| validate_otp_from_state(inner, otp),
-    );
+    let mut limited = PreAuth {
+        stream: &mut *stream,
+        deadline: Instant::now() + Duration::from_secs(5),
+    };
+    let handshake =
+        handshake_incoming_v2(&mut limited, expected_token, pc_device_id, pc_name, |otp| {
+            validate_otp_from_state(inner, gen_id, otp)
+        });
     let Ok(result) = handshake else {
         return None;
     };
-    let (phone_name, reported_mac, cipher) = match result {
+    let used_existing_token = matches!(&result, IncomingHandshakeV2::Authenticated { .. });
+    let (peer_id, phone_name, reported_mac, cipher) = match result {
         IncomingHandshakeV2::Authenticated {
+            peer_id,
             phone_name,
             bt_mac,
             cipher,
         }
         | IncomingHandshakeV2::OtpPaired {
+            peer_id,
             phone_name,
             bt_mac,
             cipher,
-        } => (phone_name, bt_mac, cipher),
+        } => (peer_id, phone_name, bt_mac, cipher),
     };
     let merged_bt_mac = reported_mac.or(peer_bt_mac);
     let session_gen = {
         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.worker_generation != gen_id || shutdown.load(Ordering::Acquire) {
+            return None;
+        }
+        if (used_existing_token && guard.config.token != expected_token)
+            || peer_id.trim().is_empty()
+            || peer_id.len() > 256
+            || guard
+                .config
+                .paired
+                .as_ref()
+                .is_some_and(|p| !p.peer_device_id.is_empty() && p.peer_device_id != peer_id)
+        {
             return None;
         }
         let prev_mac = guard
@@ -193,16 +238,19 @@ fn accept_incoming_session(
             .as_ref()
             .and_then(|p| p.usb_serial.clone());
         let paired = PairedDevice {
+            peer_device_id: peer_id,
             phone_name: phone_name.clone(),
             phone_bt_mac: merged_bt_mac.or(prev_mac),
             last_ip: peer_ip.or(prev_ip),
             usb_serial: prev_serial,
             paired_at: unix_now(),
         };
-        guard.config.paired = Some(paired);
+        let mut next = guard.config.clone();
+        next.paired = Some(paired);
+        next.save_to(&guard.config_path).ok()?;
+        guard.config = next;
         guard.pairing_leases.clear();
         guard.active_otp = None;
-        let _ = guard.config.save_to(&guard.config_path);
         guard.session_generation = guard.session_generation.wrapping_add(1);
         let sgen = guard.session_generation;
         guard.connection = ConnectionState::Connected {
@@ -230,6 +278,20 @@ fn accept_incoming_session(
     ))
 }
 
+fn discovery_route_allowed(peer: std::net::SocketAddr) -> bool {
+    // Use the system route to the probe sender. UDP connect sends no datagram.
+    let Ok(route) = UdpSocket::bind(("0.0.0.0", 0)) else {
+        return false;
+    };
+    if route.connect(peer).is_err() {
+        return false;
+    }
+    let Ok(local) = route.local_addr() else {
+        return false;
+    };
+    super::host_ips().contains(&local.ip().to_string())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_bridge_worker(
     app: AppHandle,
@@ -240,7 +302,6 @@ pub(crate) fn run_bridge_worker(
     port: u16,
     pc_name: String,
     device_id: String,
-    expected_token: String,
 ) {
     let tcp_listener = TcpListener::bind(("0.0.0.0", port)).ok();
     if let Some(ref l) = tcp_listener {
@@ -283,7 +344,7 @@ pub(crate) fn run_bridge_worker(
         if let Some(ref u) = udp_sock {
             let mut buf = [0u8; 128];
             if let Ok((n, peer)) = u.recv_from(&mut buf) {
-                if &buf[..n] == DISCOVERY_PROBE {
+                if &buf[..n] == DISCOVERY_PROBE && discovery_route_allowed(peer) {
                     let bt_mac = host_bt_mac();
                     let reply = discovery_reply_json(
                         &pc_name,
@@ -310,7 +371,7 @@ pub(crate) fn run_bridge_worker(
                     TransportKind::Wifi,
                     Some(peer_addr.ip().to_string()),
                     None,
-                    &expected_token,
+                    &cfg_snapshot.token,
                     &device_id,
                     &pc_name,
                     Box::new(stream),
@@ -338,7 +399,7 @@ pub(crate) fn run_bridge_worker(
                     TransportKind::Bluetooth,
                     None,
                     peer_mac,
-                    &expected_token,
+                    &cfg_snapshot.token,
                     &device_id,
                     &pc_name,
                     Box::new(stream),
@@ -372,9 +433,29 @@ pub(crate) fn run_bridge_worker(
                 Ok((connected, _tried)) => {
                     let maybe_sgen = {
                         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-                        if guard.worker_generation != gen_id || guard.config.paired.is_none() {
+                        let peer = &connected.cipher.peer_id;
+                        if guard.worker_generation != gen_id
+                            || guard.config != cfg_snapshot
+                            || peer.trim().is_empty()
+                            || peer.len() > 256
+                            || (!paired.peer_device_id.is_empty() && paired.peer_device_id != *peer)
+                        {
                             None
                         } else {
+                            let mut next = cfg_snapshot.clone();
+                            if let Some(device) = next.paired.as_mut() {
+                                device.peer_device_id = peer.clone();
+                                if let Some(serial) = connected.stream.usb_serial() {
+                                    device.usb_serial = Some(serial.into());
+                                }
+                            }
+                            if next != guard.config {
+                                if let Err(err) = next.save_to(&guard.config_path) {
+                                    eprintln!("Could not persist authenticated device: {err}");
+                                    break;
+                                }
+                                guard.config = next;
+                            }
                             guard.session_generation = guard.session_generation.wrapping_add(1);
                             let sgen = guard.session_generation;
                             guard.connection = ConnectionState::Connected {
@@ -549,6 +630,9 @@ where
         // so large transfers never OOM and never starve Ping/Pong liveness.
         let mut more_beam_work = false;
         if let Some((step, has_more)) = next_beam_step() {
+            if !should_continue() {
+                continue;
+            }
             more_beam_work = has_more;
             match step {
                 BeamWireStep::Start { msg, progress } => {
@@ -562,7 +646,10 @@ where
                     payload,
                     progress,
                 } => {
-                    if cipher.write_binary_frame(stream, &header, &payload).is_err() {
+                    if cipher
+                        .write_binary_frame(stream, &header, &payload)
+                        .is_err()
+                    {
                         return SessionExit::LinkLost;
                     }
                     on_beam_progress(progress);
@@ -690,12 +777,15 @@ fn serve_connected_stream(
                 return None;
             }
             let phone_name = guard.connected_phone_name();
-            let step = guard.file_beams.next_step(&phone_name)?;
+            let peer = guard.config.paired.as_ref()?.peer_device_id.clone();
+            let step = guard
+                .file_beams
+                .next_step(&phone_name, &peer, session_gen)?;
             let has_more = guard.file_beams.has_ready_work();
             Some((step, has_more))
         },
         |progress| {
-            let _ = app.emit("phone:beam_progress", &progress);
+            let _ = app.emit_to("notch", "phone:beam_progress", &progress);
         },
         |frame| match frame {
             WireFrame::Json(msg) => {
@@ -788,20 +878,18 @@ fn serve_connected_stream(
     drop(stream);
     let mut should_emit = false;
     let mut failed_beams = Vec::new();
-    let media_playing_on_exit = crate::media_hud::is_playing(app);
     let mut call_disconnect_cleanup = None;
     {
         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.worker_generation == gen_id && guard.session_generation == session_gen {
             guard.outbound_tx = None;
+            guard.pending_ring = None;
             guard.ringing = false;
             guard.clipboard.fail_all_pending_acks();
             guard.pending_gallery_fetches.clear_session(session_gen);
             let phone_name = guard.connected_phone_name();
             failed_beams = guard.file_beams.fail_all("Phone disconnected", &phone_name);
-            call_disconnect_cleanup = guard
-                .call_tracker
-                .on_disconnect(unix_now(), media_playing_on_exit);
+            call_disconnect_cleanup = guard.call_tracker.on_disconnect(unix_now());
             guard.transports.active = "none".into();
             if exit == SessionExit::LinkLost && guard.config.paired.is_some() {
                 guard.connection = ConnectionState::Connecting { attempt: 1 };
@@ -810,13 +898,10 @@ fn serve_connected_stream(
         }
     }
     for prog in failed_beams {
-        let _ = app.emit("phone:beam_progress", &prog);
+        let _ = app.emit_to("notch", "phone:beam_progress", &prog);
     }
-    if let Some((cmd, info)) = call_disconnect_cleanup {
-        if let CallMediaCommand::Resume(session_id) = cmd {
-            let _ = crate::media_hud::resume_from_call(app, session_id);
-        }
-        let _ = app.emit("phone:call_state", &info);
+    if let Some(info) = call_disconnect_cleanup {
+        let _ = app.emit_to("notch", "phone:call_state", &info);
     }
     if should_emit {
         emit_state(app, inner);
@@ -830,7 +915,7 @@ fn emit_gallery_save_result(app: &AppHandle, id: &str, ok: bool, reason: Option<
     } else {
         serde_json::json!({ "id": id, "ok": ok })
     };
-    let _ = app.emit("phone:gallery_save_result", payload);
+    let _ = app.emit_to("notch", "phone:gallery_save_result", payload);
 }
 
 fn send_outbound(inner: &Arc<Mutex<InnerState>>, msg: BridgeMessage) {
@@ -891,7 +976,7 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                 (true, "stored_only", false)
             };
 
-            let preview: String = item.text.trim().chars().take(48).collect();
+            let preview = item.preview();
             send_outbound(
                 inner,
                 BridgeMessage::ClipboardAck {
@@ -907,11 +992,12 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                 },
             );
 
-            let _ = app.emit(
+            let _ = app.emit_to(
+                "notch",
                 "phone:clipboard",
                 serde_json::json!({
                     "kind": "text",
-                    "text": item.text,
+                    "text": item.preview(),"id":item.id,"sensitive":item.sensitive,
                     "timestamp": item.timestamp,
                     "auto_copied": copied,
                     "status": ack_status,
@@ -963,7 +1049,8 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                 },
             );
 
-            let _ = app.emit(
+            let _ = app.emit_to(
+                "notch",
                 "phone:clipboard",
                 serde_json::json!({
                     "kind": "image",
@@ -988,8 +1075,9 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                 &notif.title,
                 &notif.text,
             );
-            let _ = app.emit("phone:notification", &notif);
-            let _ = app.emit(
+            let _ = app.emit_to("notch", "phone:notification", &notif);
+            let _ = app.emit_to(
+                "notch",
                 "notch:notification",
                 serde_json::json!({
                     "id": notif.id,
@@ -1008,7 +1096,7 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
             emit_gallery_save_result(app, &photo_id, false, Some(&reason));
         }
         IncomingEffect::BeamProgress(progress) => {
-            let _ = app.emit("phone:beam_progress", &progress);
+            let _ = app.emit_to("notch", "phone:beam_progress", &progress);
         }
         IncomingEffect::HandoffRejected { op_id, reason } => {
             send_outbound(
@@ -1029,6 +1117,7 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
             phone_name,
         } => {
             let cfg = crate::shelf::config(app);
+            emit_state(app, inner);
             let domain = extract_handoff_domain(&url);
             if cfg.phone_auto_open_links {
                 match crate::platform::launcher::open_url(&url) {
@@ -1041,7 +1130,8 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                                 reason: None,
                             },
                         );
-                        let _ = app.emit(
+                        let _ = app.emit_to(
+                            "notch",
                             "phone:handoff",
                             serde_json::json!({
                                 "op_id": op_id,
@@ -1076,7 +1166,8 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                         reason: None,
                     },
                 );
-                let _ = app.emit(
+                let _ = app.emit_to(
+                    "notch",
                     "phone:handoff",
                     serde_json::json!({
                         "op_id": op_id,
@@ -1124,7 +1215,7 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                     }
                     CallMediaCommand::None => {}
                 }
-                let _ = app.emit("phone:call_state", &info);
+                let _ = app.emit_to("notch", "phone:call_state", &info);
             }
         }
         IncomingEffect::SaveGalleryFile {
@@ -1150,17 +1241,26 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                     .gallery_dir
                     .clone()
             };
+            static ADMISSION: Mutex<()> = Mutex::new(());
+            let _admission = ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(reason) = crate::shelf::admit_gallery(app, &dir, bytes.len() as u64) {
+                emit_gallery_save_result(app, &photo_id, false, Some(&reason));
+                return;
+            }
             match write_gallery_noclobber(&dir, &raw_name, ext, &bytes, unix_now()) {
-                Ok(target) => match crate::shelf::land(app, std::slice::from_ref(&target), "phone", 0) {
-                    Ok(()) => {
-                        enforce_disk_budget(&dir, MAX_GALLERY_DISK_BYTES, Some(&target));
-                        emit_gallery_save_result(app, &photo_id, true, None);
+                Ok(target) => {
+                    match crate::shelf::stage(app, std::slice::from_ref(&target), "phone", 0, false)
+                    {
+                        Ok(crate::shelf::StageOutcome::Staged(id)) => {
+                            debug_assert!(!id.is_empty());
+                            emit_gallery_save_result(app, &photo_id, true, None);
+                        }
+                        Ok(crate::shelf::StageOutcome::Skipped(reason)) | Err(reason) => {
+                            let _ = fs::remove_file(&target);
+                            emit_gallery_save_result(app, &photo_id, false, Some(&reason));
+                        }
                     }
-                    Err(reason) => {
-                        let _ = fs::remove_file(&target);
-                        emit_gallery_save_result(app, &photo_id, false, Some(&reason));
-                    }
-                },
+                }
                 Err(reason) => {
                     emit_gallery_save_result(app, &photo_id, false, Some(&reason));
                 }

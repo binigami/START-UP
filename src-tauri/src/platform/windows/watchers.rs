@@ -68,7 +68,31 @@ impl Drop for Tasks {
         self.stop_pc_notifications();
     }
 }
+pub fn sync_phone_hotkeys(app: &AppHandle, s: &Settings) {
+    let Some(state) = app.try_state::<Watchers>() else {
+        return;
+    };
+    let active = s.phone_bridge_enabled
+        && s.phone_clipboard_hotkeys_enabled
+        && crate::phone_bridge::paired(app);
+    let Ok(mut t) = state.0.lock() else { return };
+    if !active {
+        t.stop_phone_hotkeys();
+    } else if t.phone_hotkeys.is_none() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = app.clone();
+        let j = thread::spawn(move || super::phone_hotkeys::listen(handle, tx));
+        match rx.recv() {
+            Ok(Ok(tid)) => t.phone_hotkeys = Some((tid, j)),
+            _ => {
+                let _ = j.join();
+            }
+        }
+    }
+}
+
 pub fn configure(app: &AppHandle, s: &Settings) {
+    sync_phone_hotkeys(app, s);
     let state = app.state::<Watchers>();
     let Ok(mut t) = state.0.lock() else { return };
     if !s.clipboard_enabled {
@@ -80,19 +104,6 @@ pub fn configure(app: &AppHandle, s: &Settings) {
         let j = thread::spawn(move || super::transfer::listen(handle, tx));
         if let Ok(tid) = rx.recv() {
             t.listener = Some((tid, j))
-        }
-    }
-    if !s.phone_bridge_enabled {
-        t.stop_phone_hotkeys();
-    } else if t.phone_hotkeys.is_none() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let handle = app.clone();
-        let j = thread::spawn(move || super::phone_hotkeys::listen(handle, tx));
-        match rx.recv() {
-            Ok(Ok(tid)) => t.phone_hotkeys = Some((tid, j)),
-            _ => {
-                let _ = j.join();
-            }
         }
     }
     if !s.pc_notifications_enabled {

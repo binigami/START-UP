@@ -88,8 +88,8 @@ pub fn finished(p: &Path) -> bool {
         .any(|x| name.ends_with(x))
 }
 fn trim(rows: &mut Vec<Item>, limit: usize) {
-    rows.sort_by_key(|r| !r.pinned);
-    while rows.len() > limit && rows.last().is_some_and(|r| !r.pinned) {
+    rows.sort_by_key(|r| !(r.pinned || r.bookmark));
+    while rows.len() > limit && rows.last().is_some_and(|r| !r.pinned && !r.bookmark) {
         rows.pop();
     }
 }
@@ -102,7 +102,8 @@ impl Shelf {
                 Err(_) => {
                     // Preserve malformed shelf.json before any future save overwrites it.
                     let corrupt = dir.join("shelf.json.corrupt");
-                    let _ = fs::rename(&path, &corrupt).or_else(|_| fs::copy(&path, &corrupt).map(|_| ()));
+                    let _ = fs::rename(&path, &corrupt)
+                        .or_else(|_| fs::copy(&path, &corrupt).map(|_| ()));
                     Vec::new()
                 }
             },
@@ -150,7 +151,8 @@ impl Shelf {
                 }
                 let id = crate::clipboard::hash(path.to_string_lossy().as_bytes());
                 let old = rows.iter().position(|x| x.id == id).map(|i| rows.remove(i));
-                if old.is_none() && rows.iter().filter(|v| v.pinned).count() >= limit {
+                if old.is_none() && rows.iter().filter(|v| v.pinned || v.bookmark).count() >= limit
+                {
                     return Err("Unpin a Shelf item to make room.".into());
                 }
                 if origin == "download" && old.is_some() {
@@ -227,7 +229,41 @@ fn accepts(s: &Settings, paths: &[PathBuf], origin: &str) -> bool {
         && (origin != "download" || s.shelf_watch_downloads && paths.iter().all(|p| finished(p)))
 }
 pub fn land(app: &AppHandle, paths: &[PathBuf], origin: &str, before: u64) -> Result<(), String> {
-    stage(app, paths, origin, before, false)
+    stage(app, paths, origin, before, false).map(|_| ())
+}
+pub enum StageOutcome {
+    Staged(String),
+    Skipped(String),
+}
+
+// Serialize reservation with pin/bookmark changes, including the eviction receipt.
+pub fn admit_gallery(app: &AppHandle, dir: &Path, incoming: u64) -> Result<(), String> {
+    let shelf = app.state::<Shelf>();
+    let mut rows = shelf.rows.lock().map_err(error)?;
+    let protected = rows
+        .iter()
+        .filter(|r| r.pinned || r.bookmark)
+        .map(|r| r.path.clone())
+        .collect::<Vec<_>>();
+    let mut evicted = Vec::new();
+    let result = crate::phone_bridge::gallery_store::reserve_budget(
+        dir,
+        crate::phone_bridge::gallery_store::MAX_GALLERY_DISK_BYTES,
+        incoming,
+        &protected,
+        &mut evicted,
+    );
+    if !evicted.is_empty() {
+        rows.retain(|r| !evicted.contains(&r.path));
+        let persisted = save(&shelf.path, &*rows);
+        drop(rows);
+        let _ = app.emit(
+            "shelf:changed",
+            serde_json::json!({"origin":"gallery_eviction"}),
+        );
+        persisted?;
+    }
+    result
 }
 pub fn stage(
     app: &AppHandle,
@@ -235,10 +271,12 @@ pub fn stage(
     origin: &str,
     before: u64,
     picker: bool,
-) -> Result<(), String> {
+) -> Result<StageOutcome, String> {
     let s = config(app);
-    if !accepts(&s, paths, origin) {
-        return Ok(());
+    if paths.is_empty() || !accepts(&s, paths, origin) {
+        return Ok(StageOutcome::Skipped(
+            "Shelf is disabled or staging was declined".into(),
+        ));
     }
     let id = app
         .state::<Shelf>()
@@ -251,7 +289,7 @@ pub fn stage(
         "shelf:changed",
         serde_json::json!({"id":id,"origin":origin,"before":before,"bytes":bytes,"picker":picker}),
     );
-    Ok(())
+    Ok(StageOutcome::Staged(id))
 }
 pub fn image_file(p: &Path) -> Result<image::DynamicImage, String> {
     use image::ImageDecoder;
@@ -334,7 +372,10 @@ pub async fn shelf_action(
     action: String,
     ids: Vec<String>,
 ) -> Result<serde_json::Value, String> {
-    if !matches!(window.label(), "notch" | "dock" | "settings" | "start-drawer") {
+    if !matches!(
+        window.label(),
+        "notch" | "dock" | "settings" | "start-drawer"
+    ) {
         return Err("local shell or settings window required".into());
     }
     if window.label() == "start-drawer" && !matches!(action.as_str(), "list" | "reveal") {
@@ -488,5 +529,8 @@ fn corrupt_shelf_json_is_preserved_before_overwrite() {
     assert!(shelf.rows.lock().unwrap().is_empty());
     let corrupt_path = d.path().join("shelf.json.corrupt");
     assert!(corrupt_path.exists());
-    assert_eq!(fs::read_to_string(&corrupt_path).unwrap(), "{ not valid json !!!");
+    assert_eq!(
+        fs::read_to_string(&corrupt_path).unwrap(),
+        "{ not valid json !!!"
+    );
 }

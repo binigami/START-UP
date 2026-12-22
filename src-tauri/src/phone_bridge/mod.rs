@@ -35,7 +35,7 @@ use std::{
         mpsc::Sender,
         Arc, Condvar, Mutex,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use transport::{ConnectionState, TransportReadiness, DISCONNECTED_MESSAGE};
@@ -61,6 +61,8 @@ pub struct PhoneBridgeSnapshot {
     pub port: u16,
     pub adb_port: u16,
     pub ringing: bool,
+    pub ring_error: Option<String>,
+    pub pending_handoffs: Vec<serde_json::Value>,
 }
 
 #[derive(Debug)]
@@ -85,6 +87,9 @@ pub(crate) struct InnerState {
     pub(crate) file_beams: FileBeamQueue,
     pub(crate) call_tracker: CallAutopauseTracker,
     pub(crate) ringing: bool,
+    pending_ring: Option<String>,
+    ring_error: Option<String>,
+    pending_handoffs: Vec<serde_json::Value>,
     pub(crate) continuity_op_seq: u64,
     pub(crate) worker_generation: u64,
     pub(crate) session_generation: u64,
@@ -214,6 +219,8 @@ impl InnerState {
             port: self.config.port,
             adb_port: self.config.adb_port,
             ringing: self.ringing,
+            ring_error: self.ring_error.clone(),
+            pending_handoffs: self.pending_handoffs.clone(),
         }
     }
 
@@ -234,6 +241,12 @@ impl InnerState {
     }
 
     fn clear_session_data(&mut self) {
+        self.file_beams.fail_all("Revoked", "Phone");
+        self.call_tracker = CallAutopauseTracker::default();
+        self.pending_handoffs.clear();
+        self.pending_ring = None;
+        self.ring_error = None;
+        self.active_otp = None;
         self.notifications.clear();
         self.gallery.clear();
         self.gallery_has_more = false;
@@ -270,12 +283,13 @@ impl InnerState {
             };
         };
         let id = self.clipboard.next_clip_id();
+        let payload = Arc::new(payload);
         let entry = PhoneClipboardEntry::Image {
             id: id.clone(),
             mime: mime.to_string(),
             width,
             height,
-            bytes: payload.clone(),
+            bytes: Arc::clone(&payload),
             thumb_data_url: thumb_data_url.clone(),
             timestamp: ts,
             source: source.clone(),
@@ -288,6 +302,8 @@ impl InnerState {
             format!("Image · {width}×{height}")
         };
         self.clipboard.last_clipboard = Some(PhoneClipboardItem {
+            id: id.clone(),
+            sensitive: false,
             text: summary.clone(),
             timestamp: ts,
             direction: "from_phone".into(),
@@ -322,8 +338,9 @@ impl InnerState {
                 phone_name,
                 battery_pct,
                 charging,
-                transport: reported,
+                transport: _,
             } => {
+                let reported = transport;
                 let clean_name: String = if phone_name.trim().is_empty() {
                     self.config
                         .paired
@@ -369,6 +386,7 @@ impl InnerState {
             }
             BridgeMessage::ClipboardPush {
                 text,
+                sensitive,
                 timestamp,
                 op_id,
             } => {
@@ -376,18 +394,25 @@ impl InnerState {
                 if trimmed.is_empty() || text.len() > MAX_CLIPBOARD_BYTES {
                     return IncomingEffect::ClipboardRejected { timestamp, op_id };
                 }
-                let ts = if timestamp == 0 { unix_now() } else { timestamp };
+                let ts = if timestamp == 0 {
+                    unix_now()
+                } else {
+                    timestamp
+                };
+                let clip_id = self.clipboard.next_clip_id();
+                let sensitive = sensitive || looks_sensitive_clip(&text);
                 let item = PhoneClipboardItem {
+                    id: clip_id.clone(),
+                    sensitive,
                     text: text.clone(),
                     timestamp: ts,
                     direction: "from_phone".into(),
                 };
-                let clip_id = self.clipboard.next_clip_id();
                 self.clipboard.push_entry(PhoneClipboardEntry::Text {
                     id: clip_id,
                     text: text.clone(),
                     timestamp: ts,
-                    sensitive: looks_sensitive_clip(&text),
+                    sensitive,
                     direction: "from_phone".into(),
                 });
                 let phone_name = self.connected_phone_name();
@@ -420,7 +445,11 @@ impl InnerState {
                     app: app.chars().take(64).collect(),
                     title: title.chars().take(160).collect(),
                     text: text.chars().take(400).collect(),
-                    timestamp: if timestamp == 0 { unix_now() } else { timestamp },
+                    timestamp: if timestamp == 0 {
+                        unix_now()
+                    } else {
+                        timestamp
+                    },
                     icon_b64: sanitize_icon_data_url(icon_b64),
                     accent_hex: sanitize_accent_hex(accent_hex),
                 };
@@ -473,10 +502,7 @@ impl InnerState {
                 IncomingEffect::Updated
             }
             BridgeMessage::GalleryFetchResponse {
-                id,
-                name,
-                data_b64,
-                ..
+                id, name, data_b64, ..
             } => {
                 if id.trim().is_empty() || !self.pending_gallery_fetches.take(session_gen, &id) {
                     return IncomingEffect::None;
@@ -540,6 +566,10 @@ impl InnerState {
             } => match validate_handoff_url(&url) {
                 Ok(clean_url) => {
                     let phone_name = self.connected_phone_name();
+                    self.pending_handoffs.retain(|row| row["op_id"] != op_id);
+                    self.pending_handoffs.insert(0,serde_json::json!({"op_id":op_id,"url":clean_url,
+                        "title":title.as_deref().unwrap_or_default().chars().take(180).collect::<String>(),"timestamp_sec":timestamp_sec}));
+                    self.pending_handoffs.truncate(10);
                     IncomingEffect::HandoffOpen {
                         op_id,
                         url: clean_url,
@@ -567,16 +597,35 @@ impl InnerState {
                 state,
                 caller_name,
                 number_hint,
-                timestamp: if timestamp == 0 { unix_now() } else { timestamp },
+                timestamp: if timestamp == 0 {
+                    unix_now()
+                } else {
+                    timestamp
+                },
             },
-            BridgeMessage::RingPhoneAck { ringing, .. } => {
+            BridgeMessage::RingPhoneAck {
+                ringing,
+                op_id,
+                reason,
+            } => {
+                if self.pending_ring.as_deref() != Some(&op_id) {
+                    return IncomingEffect::None;
+                }
+                self.pending_ring = None;
+                self.ring_error = reason;
                 self.ringing = ringing;
                 IncomingEffect::Updated
             }
             BridgeMessage::Unpair => {
-                self.config.paired = None;
-                self.config.rotate_token();
-                let _ = self.config.save_to(&self.config_path);
+                let mut next = self.config.clone();
+                next.paired = None;
+                next.rotate_token();
+                if let Err(err) = next.save_to(&self.config_path) {
+                    eprintln!("Forget failed: {err}");
+                    return IncomingEffect::None;
+                }
+                self.config = next;
+                self.session_generation = self.session_generation.wrapping_add(1);
                 let (svg, manual) = refresh_qr(&self.config, &self.pc_name);
                 self.qr_svg = svg;
                 self.manual_code = manual;
@@ -629,6 +678,9 @@ impl PhoneBridge {
                 file_beams: FileBeamQueue::default(),
                 call_tracker: CallAutopauseTracker::default(),
                 ringing: false,
+                pending_ring: None,
+                ring_error: None,
+                pending_handoffs: Vec::new(),
                 continuity_op_seq: 0,
                 worker_generation: 0,
                 session_generation: 0,
@@ -654,6 +706,8 @@ impl PhoneBridge {
         guard.worker_running = false;
         guard.pairing_leases.clear();
         guard.outbound_tx = None;
+        guard.file_beams.fail_all("Session revoked", "Phone");
+        guard.call_tracker = CallAutopauseTracker::default();
         if clear_live_data {
             guard.clear_session_data();
             if guard.config.paired.is_none() {
@@ -672,7 +726,7 @@ impl PhoneBridge {
     }
 
     fn ensure_worker(&self, app: &AppHandle, enabled: bool) {
-        let (should_run, gen_id, port, pc_name, device_id, expected_token) = {
+        let (should_run, gen_id, port, pc_name, device_id) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let active =
                 enabled && (guard.config.paired.is_some() || !guard.pairing_leases.is_empty());
@@ -696,7 +750,6 @@ impl PhoneBridge {
                 guard.config.port,
                 guard.pc_name.clone(),
                 guard.config.device_id.clone(),
-                guard.config.token.clone(),
             )
         };
         if !should_run {
@@ -712,15 +765,7 @@ impl PhoneBridge {
             .name("phone-bridge".into())
             .spawn(move || {
                 run_bridge_worker(
-                    handle,
-                    inner,
-                    wake,
-                    shutdown,
-                    gen_id,
-                    port,
-                    pc_name,
-                    device_id,
-                    expected_token,
+                    handle, inner, wake, shutdown, gen_id, port, pc_name, device_id,
                 );
             });
     }
@@ -733,7 +778,13 @@ pub(crate) fn emit_state(app: &AppHandle, inner: &Arc<Mutex<InnerState>>) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .snapshot(enabled, false);
-    let _ = app.emit("phone:updated", &snap);
+    #[cfg(windows)]
+    crate::platform::windows::watchers::sync_phone_hotkeys(app, &crate::shelf::config(app));
+    for target in ["notch", "settings"] {
+        let _ = app.emit_to(target, "phone:updated", &snap);
+        let _ = app.emit_to(target, "phone:state", &snap);
+    }
+    let _ = app.emit_to("taskbar-island", "phone:count", snap.notifications.len());
 }
 
 fn paste_entry_restore_safe(
@@ -742,6 +793,9 @@ fn paste_entry_restore_safe(
     phone_name: &str,
 ) -> Result<(), String> {
     let preview = match &entry {
+        PhoneClipboardEntry::Text {
+            sensitive: true, ..
+        } => "Sensitive phone clip".into(),
         PhoneClipboardEntry::Text { text, .. } => text.trim().chars().take(64).collect::<String>(),
         PhoneClipboardEntry::Image {
             width,
@@ -773,7 +827,7 @@ fn paste_entry_restore_safe(
         let _ = entry;
         return Err("Restore-safe paste requires Windows".into());
     }
-    let _ = app.emit(
+    let _ = app.emit_to("notch",
         "phone:toast",
         serde_json::json!({
             "title": format!("Pasted from {phone_name}"),
@@ -788,7 +842,8 @@ fn paste_entry_restore_safe(
 /// Invoked from the Windows `Ctrl+Shift+V` global hotkey thread.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn paste_latest_from_hotkey(app: &AppHandle) {
-    if !crate::shelf::config(app).phone_bridge_enabled {
+    let settings = crate::shelf::config(app);
+    if !settings.phone_bridge_enabled || !settings.phone_clipboard_hotkeys_enabled {
         return;
     }
     let Some(bridge) = app.try_state::<PhoneBridge>() else {
@@ -796,15 +851,23 @@ pub fn paste_latest_from_hotkey(app: &AppHandle) {
     };
     let (entry, phone_name) = {
         let guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.config.paired.is_none() {
+            return;
+        }
         (
             guard.clipboard.find_for_paste(None),
             guard.connected_phone_name(),
         )
     };
     if let Some(item) = entry {
-        let _ = paste_entry_restore_safe(app, item, &phone_name);
+        if let Err(reason) = paste_entry_restore_safe(app, item, &phone_name) {
+            let _=app.emit_to("notch","phone:toast",serde_json::json!({
+                "title":"Phone paste failed","text":reason,"source":"phone","timestamp":unix_now()
+            }));
+        }
     } else {
-        let _ = app.emit(
+        let _ = app.emit_to(
+            "notch",
             "phone:toast",
             serde_json::json!({
                 "title": "Phone Clipboard Vault",
@@ -814,6 +877,19 @@ pub fn paste_latest_from_hotkey(app: &AppHandle) {
             }),
         );
     }
+}
+
+#[cfg(windows)]
+pub fn paired(app: &AppHandle) -> bool {
+    app.try_state::<PhoneBridge>().is_some_and(|bridge| {
+        bridge
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .config
+            .paired
+            .is_some()
+    })
 }
 
 pub fn configure(app: &AppHandle, settings: &crate::settings::Settings) {
@@ -835,7 +911,7 @@ pub fn stop(app: &AppHandle) {
 }
 
 fn check_window(window: &WebviewWindow) -> Result<(), String> {
-    if matches!(window.label(), "notch" | "dock" | "settings") {
+    if matches!(window.label(), "notch" | "settings") {
         Ok(())
     } else {
         Err("local shell or settings window required".into())
@@ -889,11 +965,20 @@ pub fn enqueue_file_beams(app: &AppHandle, paths: Vec<PathBuf>) -> Result<(), St
         {
             return Err("Phone is not connected".into());
         }
-        let queued = guard.file_beams.enqueue_paths(&paths)?;
+        let peer = guard
+            .config
+            .paired
+            .as_ref()
+            .ok_or("No paired device")?
+            .peer_device_id
+            .clone();
+        let generation = guard.session_generation;
+        let queued = guard.file_beams.enqueue_paths(&paths, &peer, generation)?;
         (queued, guard.connected_phone_name())
     };
     if let Some(first) = queued.first() {
-        let _ = app.emit(
+        let _ = app.emit_to(
+            "notch",
             "phone:beam_progress",
             continuity::FileBeamProgress {
                 transfer_id: first.transfer_id.clone(),
@@ -909,6 +994,21 @@ pub fn enqueue_file_beams(app: &AppHandle, paths: Vec<PathBuf>) -> Result<(), St
         );
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn taskbar_phone_count(app: AppHandle, window: WebviewWindow) -> Result<usize, String> {
+    if window.label() != "taskbar-island" {
+        return Err("Island required".into());
+    }
+    let bridge = app.state::<PhoneBridge>();
+    let count = bridge
+        .inner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .notifications
+        .len();
+    Ok(count)
 }
 
 #[tauri::command]
@@ -965,6 +1065,9 @@ pub async fn phone_bridge_action(
             {
                 let mut guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let now = unix_now();
+                if guard.config.paired.is_some() {
+                    return Err("Forget the paired phone first.".into());
+                }
                 if now < guard.otp_cooldown_until {
                     let wait = guard.otp_cooldown_until.saturating_sub(now);
                     return Err(format!(
@@ -1015,21 +1118,6 @@ pub async fn phone_bridge_action(
         }
         "unpair" => {
             check_pairing_window(&window)?;
-            let had_outbound = {
-                let guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(tx) = guard.outbound_tx.as_ref() {
-                    let _ = tx.send(BridgeMessage::Unpair);
-                    true
-                } else {
-                    false
-                }
-            };
-            if had_outbound {
-                let _ = tauri::async_runtime::spawn_blocking(|| {
-                    std::thread::sleep(Duration::from_millis(80));
-                })
-                .await;
-            }
             {
                 let mut guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let prev_cfg = guard.config.clone();
@@ -1038,6 +1126,10 @@ pub async fn phone_bridge_action(
                 if let Err(err) = guard.config.save_to(&guard.config_path) {
                     guard.config = prev_cfg;
                     return Err(format!("Failed to persist unpair state: {err}"));
+                }
+                guard.session_generation = guard.session_generation.wrapping_add(1);
+                if let Some(tx) = guard.outbound_tx.take() {
+                    let _ = tx.send(BridgeMessage::Unpair);
                 }
                 let (svg, manual) = refresh_qr(&guard.config, &guard.pc_name);
                 guard.qr_svg = svg;
@@ -1110,6 +1202,7 @@ pub async fn phone_bridge_action(
                 let (op_id, ack_rx) = guard.clipboard.register_outbound_op();
                 if tx
                     .send(BridgeMessage::ClipboardPush {
+                        sensitive: looks_sensitive_clip(&clip_text),
                         text: clip_text.clone(),
                         timestamp: ts,
                         op_id: Some(op_id.clone()),
@@ -1132,6 +1225,8 @@ pub async fn phone_bridge_action(
                 Ok(true) => {
                     let mut guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
                     guard.clipboard.last_clipboard = Some(PhoneClipboardItem {
+                        id: op_id.clone(),
+                        sensitive: looks_sensitive_clip(&clip_text),
                         text: clip_text,
                         timestamp: ts,
                         direction: "from_pc".into(),
@@ -1157,9 +1252,9 @@ pub async fn phone_bridge_action(
             {
                 match entry {
                     PhoneClipboardEntry::Text { text, .. } => {
-                        crate::platform::windows::transfer::copy(&crate::clipboard::Content::Text(
-                            text,
-                        ))?;
+                        crate::platform::windows::transfer::copy(
+                            &crate::clipboard::Content::Text(text),
+                        )?;
                     }
                     PhoneClipboardEntry::Image { bytes, .. } => {
                         crate::platform::windows::transfer::copy_image_bytes(&bytes)?;
@@ -1233,7 +1328,9 @@ pub async fn phone_bridge_action(
                 .cloned()
                 .ok_or_else(|| "Phone is not connected".to_string())?;
             let sgen = guard.session_generation;
-            guard.pending_gallery_fetches.insert(sgen, target_id.clone());
+            guard
+                .pending_gallery_fetches
+                .insert(sgen, target_id.clone());
             if tx
                 .send(BridgeMessage::GalleryFetchRequest {
                     id: target_id.clone(),
@@ -1248,10 +1345,11 @@ pub async fn phone_bridge_action(
             let cancel_res = {
                 let mut guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let phone_name = guard.connected_phone_name();
-                let cancelled =
-                    guard
-                        .file_beams
-                        .cancel_transfer(id.as_deref(), "Cancelled by user", &phone_name);
+                let cancelled = guard.file_beams.cancel_transfer(
+                    id.as_deref(),
+                    "Cancelled by user",
+                    &phone_name,
+                );
                 if let Some((ref tid, _)) = cancelled {
                     if let Some(tx) = guard.outbound_tx.as_ref() {
                         let _ = tx.send(BridgeMessage::FileBeamCancel {
@@ -1263,7 +1361,7 @@ pub async fn phone_bridge_action(
                 cancelled
             };
             if let Some((_tid, progress)) = cancel_res {
-                let _ = app.emit("phone:beam_progress", &progress);
+                let _ = app.emit_to("notch", "phone:beam_progress", &progress);
             }
         }
         "open_handoff_url" => {
@@ -1272,8 +1370,8 @@ pub async fn phone_bridge_action(
         }
         "copy_handoff_url" => {
             let raw_url = text.ok_or_else(|| "URL is required".to_string())?;
-            let clean = validate_handoff_url(&raw_url)
-                .map_err(|r| format!("Blocked unsafe URL ({r})"))?;
+            let clean =
+                validate_handoff_url(&raw_url).map_err(|r| format!("Blocked unsafe URL ({r})"))?;
             #[cfg(windows)]
             {
                 crate::platform::windows::transfer::copy(&crate::clipboard::Content::Text(clean))?;
@@ -1283,33 +1381,26 @@ pub async fn phone_bridge_action(
                 let _ = clean;
             }
         }
-        "ring_start" => {
+        "ring_start" | "ring_stop" => {
             check_pairing_window(&window)?;
             let mut guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let tx = guard
+            let op_id = guard.next_continuity_op_id("ring");
+            let verb = if action == "ring_start" {
+                "start"
+            } else {
+                "stop"
+            };
+            guard
                 .outbound_tx
                 .as_ref()
-                .cloned()
-                .ok_or_else(|| "Phone is not connected".to_string())?;
-            let op_id = guard.next_continuity_op_id("ring");
-            tx.send(BridgeMessage::RingPhone {
-                op_id,
-                action: "start".into(),
-            })
-            .map_err(|_| "Failed to send ring command".to_string())?;
-            guard.ringing = true;
-        }
-        "ring_stop" => {
-            check_pairing_window(&window)?;
-            let mut guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(tx) = guard.outbound_tx.as_ref().cloned() {
-                let op_id = guard.next_continuity_op_id("ring");
-                let _ = tx.send(BridgeMessage::RingPhone {
-                    op_id,
-                    action: "stop".into(),
-                });
-            }
-            guard.ringing = false;
+                .ok_or("Phone is not connected")?
+                .send(BridgeMessage::RingPhone {
+                    op_id: op_id.clone(),
+                    action: verb.into(),
+                })
+                .map_err(|_| "Failed to send ring command")?;
+            guard.pending_ring = Some(op_id);
+            guard.ring_error = None;
         }
         _ => return Err(format!("Unsupported phone_bridge action: {action}")),
     }
@@ -1333,19 +1424,18 @@ pub fn phone_bridge_qr_svg(window: WebviewWindow, payload: String) -> Result<Str
 mod tests {
     use super::*;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-    use gallery_store::{
-        cleanup_removed_shelf_files, enforce_disk_budget, write_gallery_noclobber,
-    };
-    use pairing::{OtpAttemptOutcome, STARTUP_SPP_UUID};
+    use gallery_store::{cleanup_removed_shelf_files, reserve_budget, write_gallery_noclobber};
+    use pairing::OtpAttemptOutcome;
     use protocol::{
-        FramePoll, OtpGrant, WireFrame, MAX_CLIPBOARD_IMAGE_BYTES, MAX_PHONE_CLIPBOARD_ITEMS,
+        FramePoll, WireFrame, MAX_CLIPBOARD_IMAGE_BYTES, MAX_PHONE_CLIPBOARD_ITEMS,
         MAX_PHONE_CLIPBOARD_RAM_BYTES, PROTOCOL_VERSION,
     };
     use session::{run_session_loop, SessionExit};
     use session_crypto::{
         compute_auth_proof, derive_session_keys, handshake_incoming_v2, handshake_outbound_v2,
-        unseal_otp_token, EncryptedFrameReader, IncomingHandshakeV2, PeerRole, SessionCipher,
+        EncryptedFrameReader, IncomingHandshakeV2, PeerRole, SessionCipher,
     };
+    use std::time::Duration;
     use std::{
         fs,
         io::Cursor,
@@ -1540,7 +1630,9 @@ mod tests {
         let mut bin_buf = Vec::new();
         let hdr = serde_json::json!({"type": "gallery_file", "id": "p1", "name": "a.jpg", "mime": "image/jpeg"});
         let raw = vec![0xff, 0xd8, 0xff, 0xd9];
-        phone_cipher.write_binary_frame(&mut bin_buf, &hdr, &raw).unwrap();
+        phone_cipher
+            .write_binary_frame(&mut bin_buf, &hdr, &raw)
+            .unwrap();
         let decoded_bin = pc_cipher.read_frame(&mut Cursor::new(bin_buf)).unwrap();
         assert_eq!(
             decoded_bin,
@@ -1568,6 +1660,7 @@ mod tests {
                     phone_name,
                     bt_mac,
                     mut cipher,
+                    ..
                 } => {
                     assert_eq!(phone_name, "Galaxy S24");
                     assert_eq!(bt_mac.as_deref(), Some("AA:BB:CC:DD:EE:FF"));
@@ -1602,15 +1695,24 @@ mod tests {
                 ..
             }) => {
                 assert_eq!(v, PROTOCOL_VERSION);
-                let raw: [u8; 32] = URL_SAFE_NO_PAD.decode(nonce_b64).unwrap().try_into().unwrap();
+                let raw: [u8; 32] = URL_SAFE_NO_PAD
+                    .decode(nonce_b64)
+                    .unwrap()
+                    .try_into()
+                    .unwrap();
                 (device_id, raw)
             }
             other => panic!("expected PC Hello, got {other:?}"),
         };
         let keys = derive_session_keys(token, &phone_nonce, &pc_nonce).unwrap();
-        let phone_mac =
-            compute_auth_proof(&keys.auth_key, PeerRole::Phone, &phone_nonce, &pc_nonce, "phone-id-1")
-                .unwrap();
+        let phone_mac = compute_auth_proof(
+            &keys.auth_key,
+            PeerRole::Phone,
+            &phone_nonce,
+            &pc_nonce,
+            "phone-id-1",
+        )
+        .unwrap();
         protocol::write_cleartext_json_frame(
             &mut client,
             &BridgeMessage::AuthProof {
@@ -1618,9 +1720,14 @@ mod tests {
             },
         )
         .unwrap();
-        let expected_pc_mac =
-            compute_auth_proof(&keys.auth_key, PeerRole::Pc, &phone_nonce, &pc_nonce, &pc_id)
-                .unwrap();
+        let expected_pc_mac = compute_auth_proof(
+            &keys.auth_key,
+            PeerRole::Pc,
+            &phone_nonce,
+            &pc_nonce,
+            &pc_id,
+        )
+        .unwrap();
         match protocol::read_cleartext_frame(&mut client).unwrap() {
             WireFrame::Json(BridgeMessage::AuthProof { mac_b64 }) => {
                 assert_eq!(URL_SAFE_NO_PAD.decode(mac_b64).unwrap(), expected_pc_mac);
@@ -1685,9 +1792,14 @@ mod tests {
             )
             .unwrap();
             let keys = derive_session_keys(&token_phone, &phone_nonce, &pc_nonce).unwrap();
-            let expected_pc =
-                compute_auth_proof(&keys.auth_key, PeerRole::Pc, &phone_nonce, &pc_nonce, &pc_id)
-                    .unwrap();
+            let expected_pc = compute_auth_proof(
+                &keys.auth_key,
+                PeerRole::Pc,
+                &phone_nonce,
+                &pc_nonce,
+                &pc_id,
+            )
+            .unwrap();
             match protocol::read_cleartext_frame(&mut s).unwrap() {
                 WireFrame::Json(BridgeMessage::AuthProof { mac_b64 }) => {
                     assert_eq!(URL_SAFE_NO_PAD.decode(mac_b64).unwrap(), expected_pc);
@@ -1760,100 +1872,24 @@ mod tests {
         let mut challenge = OtpChallenge::generate(now);
         assert_eq!(challenge.code.len(), 6);
 
-        let wrong = if challenge.code == "000000" {
-            "111111"
-        } else {
-            "000000"
-        };
         for expected_rem in [4u8, 3, 2, 1] {
             assert_eq!(
-                challenge.verify_attempt(wrong, now + 1),
+                challenge.verify_attempt(&|_| false, now + 1),
                 OtpAttemptOutcome::Invalid {
                     remaining: expected_rem
                 }
             );
         }
         assert_eq!(
-            challenge.verify_attempt(wrong, now + 2),
+            challenge.verify_attempt(&|_| false, now + 2),
             OtpAttemptOutcome::LockedOut
         );
         assert_eq!(
-            challenge.verify_attempt(&challenge.code.clone(), now + 3),
+            challenge.verify_attempt(&|_| true, now + 3),
             OtpAttemptOutcome::LockedOut
         );
 
-        // Fresh OTP encrypted token handoff (works identically over TCP LAN or Bluetooth RFCOMM).
-        let fresh = OtpChallenge::generate(now);
-        let cfg = PairingConfig::fresh();
-        let phone_nonce = [0x33u8; 32];
-        let mut req_bytes = Vec::new();
-        protocol::write_cleartext_json_frame(
-            &mut req_bytes,
-            &BridgeMessage::PairOtpRequest {
-                otp: fresh.formatted.clone(),
-                phone_name: "Pixel 6a".into(),
-                device_id: Some("pixel-6a-id".into()),
-                bt_mac: Some("11:22:33:44:55:66".into()),
-                phone_nonce_b64: URL_SAFE_NO_PAD.encode(phone_nonce),
-            },
-        )
-        .unwrap();
-        let mut mock = DuplexMock::new(req_bytes);
-        let res = handshake_incoming_v2(&mut mock, &cfg.token, &cfg.device_id, "Studio-PC", |otp| {
-            if fresh.verify(otp, now + 5) {
-                Some(OtpGrant {
-                    token: cfg.token.clone(),
-                    pc_name: "Studio-PC".into(),
-                    device_id: cfg.device_id.clone(),
-                    bt_mac: Some("AA:BB:CC:DD:EE:FF".into()),
-                    bt_uuid: STARTUP_SPP_UUID.into(),
-                    port: cfg.port,
-                    adb_port: cfg.adb_port,
-                })
-            } else {
-                None
-            }
-        })
-        .unwrap();
-        assert!(matches!(res, IncomingHandshakeV2::OtpPaired { .. }));
-
-        // Wire bytes must NOT contain plaintext pairing token!
-        let wire_str = String::from_utf8_lossy(&mock.written);
-        assert!(
-            !wire_str.contains(&cfg.token),
-            "pair_otp_response must never transmit token in cleartext"
-        );
-
-        let reply = protocol::read_cleartext_frame(&mut Cursor::new(mock.written)).unwrap();
-        match reply {
-            WireFrame::Json(BridgeMessage::PairOtpResponse {
-                ok,
-                pc_nonce_b64,
-                encrypted_token_b64,
-                pc_name,
-                bt_uuid,
-                ..
-            }) => {
-                assert!(ok);
-                assert_eq!(pc_name.as_deref(), Some("Studio-PC"));
-                assert_eq!(bt_uuid.as_deref(), Some(STARTUP_SPP_UUID));
-                let pc_nonce: [u8; 32] = URL_SAFE_NO_PAD
-                    .decode(pc_nonce_b64.unwrap())
-                    .unwrap()
-                    .try_into()
-                    .unwrap();
-                let decrypted = unseal_otp_token(
-                    &fresh.code,
-                    &phone_nonce,
-                    &pc_nonce,
-                    &encrypted_token_b64.unwrap(),
-                )
-                .unwrap();
-                assert_eq!(decrypted, cfg.token);
-            }
-            other => panic!("expected PairOtpResponse, got {other:?}"),
-        }
-
+        assert!(serde_json::from_str::<BridgeMessage>(r#"{"type":"pair_otp_request","otp":"123456","phone_name":"Phone","phone_nonce_b64":""}"#).is_err());
         // Verify UDP v2 discovery beacon format
         let beacon: serde_json::Value = serde_json::from_slice(&discovery_reply_json(
             "Studio-PC",
@@ -1887,16 +1923,31 @@ mod tests {
         assert_eq!(fs::read(&p2).unwrap(), jpeg_b);
 
         // Shelf cleanup deletes managed phone_gallery copy, never touching user-owned outside file.
-        let removed = cleanup_removed_shelf_files(&gallery_dir, &[p1.clone(), outside_file.clone()]);
+        let removed =
+            cleanup_removed_shelf_files(&gallery_dir, &[p1.clone(), outside_file.clone()]);
         assert_eq!(removed, 1);
         assert!(!p1.exists());
-        assert!(outside_file.exists(), "user-owned file outside phone_gallery must never be touched");
+        assert!(
+            outside_file.exists(),
+            "user-owned file outside phone_gallery must never be touched"
+        );
 
         // Enforce disk budget evicts oldest managed file when over cap while protecting newest.
-        let big1 = write_gallery_noclobber(&gallery_dir, "old.jpg", "jpg", &vec![0xAA; 1024], 102).unwrap();
+        let big1 = write_gallery_noclobber(&gallery_dir, "old.jpg", "jpg", &vec![0xAA; 1024], 102)
+            .unwrap();
         std::thread::sleep(Duration::from_millis(20));
-        let big2 = write_gallery_noclobber(&gallery_dir, "new.jpg", "jpg", &vec![0xBB; 1024], 103).unwrap();
-        let evicted = enforce_disk_budget(&gallery_dir, 1200, Some(&big2));
+        let big2 = write_gallery_noclobber(&gallery_dir, "new.jpg", "jpg", &vec![0xBB; 1024], 103)
+            .unwrap();
+        let mut removed = Vec::new();
+        reserve_budget(
+            &gallery_dir,
+            1200,
+            0,
+            std::slice::from_ref(&big2),
+            &mut removed,
+        )
+        .unwrap();
+        let evicted = removed.len();
         assert!(evicted >= 1);
         assert!(big2.exists());
         assert!(!big1.exists());
@@ -1994,6 +2045,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bridge = PhoneBridge::load(dir.path());
         let paired = PairedDevice {
+            peer_device_id: "test".into(),
             phone_name: "Pixel 6a".into(),
             phone_bt_mac: Some("AA:BB:CC:11:22:33".into()),
             last_ip: Some("192.168.1.99".into()),
@@ -2066,8 +2118,12 @@ mod tests {
 
         let (tx1, rx1) = mpsc::channel();
         let (tx2, rx2) = mpsc::channel();
-        guard.clipboard.insert_pending_ack_for_test("clip-1".into(), tx1);
-        guard.clipboard.insert_pending_ack_for_test("clip-2".into(), tx2);
+        guard
+            .clipboard
+            .insert_pending_ack_for_test("clip-1".into(), tx1);
+        guard
+            .clipboard
+            .insert_pending_ack_for_test("clip-2".into(), tx2);
 
         guard.apply_incoming(
             sgen,
@@ -2114,21 +2170,112 @@ mod tests {
         assert!(svg.starts_with("<svg "));
 
         let paired = PairedDevice {
+            peer_device_id: "test".into(),
             phone_name: "Test Phone".into(),
             phone_bt_mac: Some("AA:BB:CC:11:22:33".into()),
             last_ip: Some("192.168.1.99".into()),
             usb_serial: None,
             paired_at: 1,
         };
-        let c1 = MockConnector { wifi_ok: true, bt_ok: true, usb_ok: true };
-        assert_eq!(try_connect_failover(&c1, &cfg, &paired).unwrap().0.transport, TransportKind::Wifi);
-        let c2 = MockConnector { wifi_ok: false, bt_ok: true, usb_ok: true };
-        assert_eq!(try_connect_failover(&c2, &cfg, &paired).unwrap().0.transport, TransportKind::Bluetooth);
-        let c3 = MockConnector { wifi_ok: false, bt_ok: false, usb_ok: true };
-        assert_eq!(try_connect_failover(&c3, &cfg, &paired).unwrap().0.transport, TransportKind::Usb);
+        let c1 = MockConnector {
+            wifi_ok: true,
+            bt_ok: true,
+            usb_ok: true,
+        };
+        assert_eq!(
+            try_connect_failover(&c1, &cfg, &paired)
+                .unwrap()
+                .0
+                .transport,
+            TransportKind::Wifi
+        );
+        let c2 = MockConnector {
+            wifi_ok: false,
+            bt_ok: true,
+            usb_ok: true,
+        };
+        assert_eq!(
+            try_connect_failover(&c2, &cfg, &paired)
+                .unwrap()
+                .0
+                .transport,
+            TransportKind::Bluetooth
+        );
+        let c3 = MockConnector {
+            wifi_ok: false,
+            bt_ok: false,
+            usb_ok: true,
+        };
+        assert_eq!(
+            try_connect_failover(&c3, &cfg, &paired)
+                .unwrap()
+                .0
+                .transport,
+            TransportKind::Usb
+        );
         assert_eq!(backoff_duration(0), Duration::from_secs(3));
         assert_eq!(backoff_duration(1), Duration::from_secs(8));
         assert_eq!(backoff_duration(2), Duration::from_secs(15));
+    }
+
+    #[test]
+    fn sensitive_latest_and_bounded_handoff_inbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = PhoneBridge::load(dir.path());
+        let mut state = bridge.inner.lock().unwrap();
+        for (text, sensitive) in [("old", false), ("do not show", true)] {
+            state.apply_incoming(
+                1,
+                BridgeMessage::ClipboardPush {
+                    text: text.into(),
+                    sensitive,
+                    timestamp: 100,
+                    op_id: None,
+                },
+                TransportKind::Wifi,
+                false,
+                true,
+            );
+        }
+        let item = state.clipboard.last_clipboard.clone().unwrap();
+        assert_eq!(item.preview(), "Sensitive phone clip");
+        state.clipboard.remove_entry(&item.id);
+        assert_eq!(state.clipboard.last_clipboard.as_ref().unwrap().text, "old");
+        for i in 0..12 {
+            let effect = state.apply_incoming(
+                1,
+                BridgeMessage::HandoffOpen {
+                    op_id: i.to_string(),
+                    url: format!("https://example.org/{i}"),
+                    title: None,
+                    source_app: None,
+                    timestamp_sec: None,
+                },
+                TransportKind::Wifi,
+                false,
+                true,
+            );
+            assert!(matches!(effect, IncomingEffect::HandoffOpen { .. }));
+        }
+        state.connection = ConnectionState::Connecting { attempt: 1 };
+        let inbox = state.snapshot(true, false).pending_handoffs;
+        assert_eq!(inbox.len(), 10);
+        assert_eq!(inbox[0]["op_id"], "11");
+        assert_eq!(inbox[9]["op_id"], "2");
+        state.clear_session_data();
+        assert!(state.pending_handoffs.is_empty());
+    }
+
+    #[test]
+    fn corrupt_pairing_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("phone_bridge.json"), b"{broken").unwrap();
+        let (config, path) = PairingConfig::load_or_create(dir.path());
+        assert_eq!(
+            std::fs::read(path.with_extension("json.corrupt")).unwrap(),
+            b"{broken"
+        );
+        assert_eq!(PairingConfig::load_or_create(dir.path()).0, config);
     }
 
     #[test]
@@ -2152,7 +2299,13 @@ mod tests {
             "source": "screenshot"
         });
         let eff = guard.apply_incoming_clipboard_image(&hdr, raw_png, false);
-        assert!(matches!(eff, IncomingEffect::ClipboardImage { auto_copy: false, .. }));
+        assert!(matches!(
+            eff,
+            IncomingEffect::ClipboardImage {
+                auto_copy: false,
+                ..
+            }
+        ));
         assert_eq!(guard.clipboard.history.len(), 1);
 
         let huge = vec![0x89u8; MAX_CLIPBOARD_IMAGE_BYTES + 1];
@@ -2162,6 +2315,7 @@ mod tests {
             guard.apply_incoming(
                 1,
                 BridgeMessage::ClipboardPush {
+                    sensitive: false,
                     text: format!("clip-{i}"),
                     timestamp: 300 + i,
                     op_id: Some(format!("op-{i}")),
@@ -2180,7 +2334,7 @@ mod tests {
                 mime: "image/png".into(),
                 width: 100,
                 height: 100,
-                bytes: vec![1u8; 10 * 1024 * 1024],
+                bytes: Arc::new(vec![1u8; 10 * 1024 * 1024]),
                 thumb_data_url: String::new(),
                 timestamp: 400 + i,
                 source: "screenshot".into(),

@@ -1,6 +1,6 @@
 //! Phone Bridge v2 session cryptography:
 //! - Mutual HKDF-SHA256 + HMAC-SHA256 challenge-response handshake (zero plaintext token on wire)
-//! - Encrypted 6-digit OTP token handoff (`startup-otp-v2`)
+//! - Encrypted 6-digit OTP token handoff (`startup-otp-v3`)
 //! - Per-frame AES-256-GCM authenticated encryption with monotonic 64-bit counters and AAD
 //! - Incremental `EncryptedFrameReader` that preserves partial frames across socket timeouts.
 
@@ -8,17 +8,14 @@ use super::{
     pairing::fill_os_random,
     protocol::{
         constant_time_eq, decode_frame_body, encode_binary_body, encode_json_body,
-        read_cleartext_frame, write_cleartext_json_frame, BridgeMessage, FramePoll, OtpGrant,
-        WireFrame, MAX_BINARY_FRAME_BYTES, PROTOCOL_VERSION,
+        read_cleartext_frame, write_cleartext_json_frame, BridgeMessage, FramePoll, WireFrame,
+        MAX_BINARY_FRAME_BYTES, PROTOCOL_VERSION,
     },
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use std::io::{self, Read, Write};
 
 pub const BRIDGE_V2_INFO: &[u8] = b"startup-bridge-v2";
-pub const OTP_V2_INFO: &[u8] = b"startup-otp-v2";
-pub const OTP_GRANT_AAD: &[u8] = b"startup-otp-grant-v2";
-
 pub const NONCE_BYTES: usize = 32;
 pub const GCM_NONCE_LEN: usize = 12;
 pub const GCM_TAG_LEN: usize = 16;
@@ -26,7 +23,6 @@ pub const GCM_TAG_LEN: usize = 16;
 /// Direction byte encoded as byte 0 of the 12-byte AES-GCM nonce and byte 4 of AAD.
 pub const DIR_C2S: u8 = 0x01; // Phone -> PC
 pub const DIR_S2C: u8 = 0x02; // PC -> Phone
-pub const DIR_OTP_GRANT: u8 = 0x03; // PC -> Phone one-time encrypted token grant
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerRole {
@@ -56,7 +52,12 @@ fn crypto_hmac_sha256(key: &[u8], data: &[u8]) -> Result<[u8; 32], String> {
     }
 }
 
-fn crypto_hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8], out_len: usize) -> Result<Vec<u8>, String> {
+fn crypto_hkdf_sha256(
+    salt: &[u8],
+    ikm: &[u8],
+    info: &[u8],
+    out_len: usize,
+) -> Result<Vec<u8>, String> {
     #[cfg(windows)]
     {
         crate::platform::windows::crypto::hkdf_sha256(salt, ikm, info, out_len)
@@ -163,60 +164,59 @@ pub fn build_frame_aad(enc_len: u32, direction_byte: u8) -> [u8; 5] {
     aad
 }
 
-/// Derives the one-time AES-256-GCM key for OTP token handoff:
-/// `HKDF-SHA256(ikm = clean_otp_digits, salt = phone_nonce || pc_nonce, info = "startup-otp-v2")`.
-pub fn derive_otp_handoff_key(
-    clean_otp_digits: &str,
-    phone_nonce: &[u8; NONCE_BYTES],
-    pc_nonce: &[u8; NONCE_BYTES],
-) -> Result<[u8; 32], String> {
-    let mut salt = [0u8; NONCE_BYTES * 2];
-    salt[..NONCE_BYTES].copy_from_slice(phone_nonce);
-    salt[NONCE_BYTES..].copy_from_slice(pc_nonce);
-    let okm = crypto_hkdf_sha256(&salt, clean_otp_digits.as_bytes(), OTP_V2_INFO, 32)?;
-    let mut key = [0u8; 32];
-    key.copy_from_slice(&okm);
-    Ok(key)
+struct OtpKeys {
+    auth: [u8; 32],
+    enc: [u8; 32],
+    transcript: Vec<u8>,
 }
 
-/// Encrypts the newly issued pairing token for `pair_otp_response` using the one-time OTP key.
-/// Returns `base64url_nopad(ciphertext || tag_16)`.
-pub fn seal_otp_token(
-    clean_otp_digits: &str,
-    phone_nonce: &[u8; NONCE_BYTES],
-    pc_nonce: &[u8; NONCE_BYTES],
-    token: &str,
-) -> Result<String, String> {
-    let key = derive_otp_handoff_key(clean_otp_digits, phone_nonce, pc_nonce)?;
-    let nonce = build_frame_nonce(DIR_OTP_GRANT, 0);
-    let (ct, tag) = crypto_aes_gcm_encrypt(&key, &nonce, OTP_GRANT_AAD, token.as_bytes())?;
-    let mut combined = Vec::with_capacity(ct.len() + GCM_TAG_LEN);
-    combined.extend_from_slice(&ct);
-    combined.extend_from_slice(&tag);
-    Ok(URL_SAFE_NO_PAD.encode(combined))
-}
-
-/// Decrypts `encrypted_token_b64` from `pair_otp_response` using the one-time OTP key.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn unseal_otp_token(
-    clean_otp_digits: &str,
-    phone_nonce: &[u8; NONCE_BYTES],
-    pc_nonce: &[u8; NONCE_BYTES],
-    encrypted_token_b64: &str,
-) -> Result<String, String> {
-    let key = derive_otp_handoff_key(clean_otp_digits, phone_nonce, pc_nonce)?;
-    let raw = URL_SAFE_NO_PAD
-        .decode(encrypted_token_b64.trim())
-        .map_err(|_| "Invalid base64url encrypted OTP token".to_string())?;
-    if raw.len() <= GCM_TAG_LEN {
-        return Err("Encrypted OTP token truncated".into());
+impl OtpKeys {
+    fn derive(
+        secret: &[u8; 32],
+        digits: &str,
+        phone: &[u8; 65],
+        pc: &[u8; 65],
+        pn: &[u8; 32],
+        cn: &[u8; 32],
+    ) -> Result<Self, String> {
+        let salt = [pn.as_slice(), cn].concat();
+        let mut ikm = [secret.as_slice(), digits.as_bytes()].concat();
+        let result = crypto_hkdf_sha256(&salt, &ikm, b"startup-otp-v3", 64);
+        ikm.fill(0);
+        let mut okm = result?;
+        let mut keys = Self {
+            auth: [0; 32],
+            enc: [0; 32],
+            transcript: [phone.as_slice(), pc, &salt].concat(),
+        };
+        keys.auth.copy_from_slice(&okm[..32]);
+        keys.enc.copy_from_slice(&okm[32..]);
+        okm.fill(0);
+        Ok(keys)
     }
-    let split = raw.len() - GCM_TAG_LEN;
-    let mut tag = [0u8; GCM_TAG_LEN];
-    tag.copy_from_slice(&raw[split..]);
-    let nonce = build_frame_nonce(DIR_OTP_GRANT, 0);
-    let pt = crypto_aes_gcm_decrypt(&key, &nonce, OTP_GRANT_AAD, &raw[..split], &tag)?;
-    String::from_utf8(pt).map_err(|_| "Decrypted token is not valid UTF-8".to_string())
+    fn proof(&self, role: PeerRole) -> Result<[u8; 32], String> {
+        let label: &[u8] = match role {
+            PeerRole::Phone => b"phone-otp-proof-v3",
+            PeerRole::Pc => b"pc-otp-proof-v3",
+        };
+        crypto_hmac_sha256(&self.auth, &[label, &self.transcript].concat())
+    }
+    fn accepts(&self, proof: &[u8]) -> bool {
+        self.proof(PeerRole::Phone)
+            .is_ok_and(|expected| constant_time_eq(&expected, proof))
+    }
+    fn seal(&self, nonce: &[u8; 12], token: &[u8]) -> Result<Vec<u8>, String> {
+        let aad = [b"startup-otp-grant-v3".as_slice(), &self.transcript[..130]].concat();
+        let (mut ct, tag) = crypto_aes_gcm_encrypt(&self.enc, nonce, &aad, token)?;
+        ct.extend_from_slice(&tag);
+        Ok(ct)
+    }
+}
+impl Drop for OtpKeys {
+    fn drop(&mut self) {
+        self.auth.fill(0);
+        self.enc.fill(0);
+    }
 }
 
 fn decode_nonce_32(b64: &str) -> Result<[u8; NONCE_BYTES], String> {
@@ -238,6 +238,7 @@ fn decode_mac_32(b64: &str) -> Result<[u8; 32], String> {
 /// Stateful per-session AES-256-GCM cipher with strictly monotonic 64-bit counters.
 #[derive(Debug, Clone)]
 pub struct SessionCipher {
+    pub peer_id: String,
     tx_key: [u8; 32],
     rx_key: [u8; 32],
     tx_dir: u8,
@@ -250,6 +251,7 @@ impl SessionCipher {
     pub fn new(role: PeerRole, keys: &SessionKeys) -> Self {
         match role {
             PeerRole::Pc => Self {
+                peer_id: String::new(),
                 tx_key: keys.s2c_key,
                 rx_key: keys.c2s_key,
                 tx_dir: DIR_S2C,
@@ -258,6 +260,7 @@ impl SessionCipher {
                 rx_counter: 0,
             },
             PeerRole::Phone => Self {
+                peer_id: String::new(),
                 tx_key: keys.c2s_key,
                 rx_key: keys.s2c_key,
                 tx_dir: DIR_C2S,
@@ -270,16 +273,17 @@ impl SessionCipher {
 
     pub fn encrypt_inner_frame(&mut self, plaintext: &[u8]) -> io::Result<Vec<u8>> {
         let counter = self.tx_counter;
-        self.tx_counter = self
-            .tx_counter
-            .checked_add(1)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "TX nonce counter exhausted"))?;
+        self.tx_counter = self.tx_counter.checked_add(1).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "TX nonce counter exhausted")
+        })?;
 
         let enc_len = plaintext
             .len()
             .checked_add(GCM_TAG_LEN)
             .and_then(|n| u32::try_from(n).ok())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Encrypted frame overflow"))?;
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "Encrypted frame overflow")
+            })?;
         let nonce = build_frame_nonce(self.tx_dir, counter);
         let aad = build_frame_aad(enc_len, self.tx_dir);
         let (ct, tag) = crypto_aes_gcm_encrypt(&self.tx_key, &nonce, &aad, plaintext)
@@ -300,10 +304,9 @@ impl SessionCipher {
             ));
         }
         let counter = self.rx_counter;
-        let next_counter = self
-            .rx_counter
-            .checked_add(1)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "RX nonce counter exhausted"))?;
+        let next_counter = self.rx_counter.checked_add(1).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "RX nonce counter exhausted")
+        })?;
 
         let split = body.len() - GCM_TAG_LEN;
         let mut tag = [0u8; GCM_TAG_LEN];
@@ -318,7 +321,11 @@ impl SessionCipher {
         decode_frame_body(plaintext[0], &plaintext[1..])
     }
 
-    pub fn write_json_frame<W: Write>(&mut self, writer: &mut W, msg: &BridgeMessage) -> io::Result<()> {
+    pub fn write_json_frame<W: Write>(
+        &mut self,
+        writer: &mut W,
+        msg: &BridgeMessage,
+    ) -> io::Result<()> {
         let inner = encode_json_body(msg)?;
         let wire = self.encrypt_inner_frame(&inner)?;
         writer.write_all(&wire)?;
@@ -407,7 +414,9 @@ impl EncryptedFrameReader {
                 Err(e)
                     if matches!(
                         e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
                     ) =>
                 {
                     return Ok(FramePoll::WouldBlock);
@@ -441,7 +450,9 @@ impl EncryptedFrameReader {
             Err(e)
                 if matches!(
                     e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
                 ) =>
             {
                 Ok(FramePoll::WouldBlock)
@@ -454,11 +465,13 @@ impl EncryptedFrameReader {
 #[derive(Debug)]
 pub enum IncomingHandshakeV2 {
     Authenticated {
+        peer_id: String,
         phone_name: String,
         bt_mac: Option<String>,
         cipher: SessionCipher,
     },
     OtpPaired {
+        peer_id: String,
         phone_name: String,
         bt_mac: Option<String>,
         cipher: SessionCipher,
@@ -467,7 +480,7 @@ pub enum IncomingHandshakeV2 {
 
 /// Performs PC-side v2 incoming handshake on TCP LAN or Bluetooth RFCOMM:
 /// - Accepts `Hello { v: 2, ... }` -> mutual `AuthProof` -> encrypted `SessionCipher`
-/// - OR accepts `PairOtpRequest { otp, phone_nonce_b64, ... }` -> encrypted `PairOtpResponse` -> encrypted `SessionCipher`
+/// - OR accepts `PairOtpInit v3 with authenticated proof` -> encrypted `PairOtpResponse` -> encrypted `SessionCipher`
 /// - Rejects v1 or any malformed/mismatched auth immediately with zero plaintext fallback.
 pub fn handshake_incoming_v2<S: Read + Write, F>(
     stream: &mut S,
@@ -477,7 +490,7 @@ pub fn handshake_incoming_v2<S: Read + Write, F>(
     mut try_otp: F,
 ) -> Result<IncomingHandshakeV2, String>
 where
-    F: FnMut(&str) -> Option<OtpGrant>,
+    F: FnMut(&dyn Fn(&str) -> bool) -> Option<String>,
 {
     let frame = read_cleartext_frame(stream).map_err(|e| format!("Handshake read failed: {e}"))?;
     match frame {
@@ -528,9 +541,7 @@ where
                 &phone_device_id,
             )?;
 
-            match read_cleartext_frame(stream)
-                .map_err(|e| format!("AuthProof read failed: {e}"))?
-            {
+            match read_cleartext_frame(stream).map_err(|e| format!("AuthProof read failed: {e}"))? {
                 WireFrame::Json(BridgeMessage::AuthProof { mac_b64 }) => {
                     let received = decode_mac_32(&mac_b64).inspect_err(|e| {
                         let _ = write_cleartext_json_frame(
@@ -580,88 +591,90 @@ where
                 device_name.chars().take(64).collect()
             };
             Ok(IncomingHandshakeV2::Authenticated {
+                peer_id: phone_device_id,
                 phone_name: clean_name,
                 bt_mac,
                 cipher: SessionCipher::new(PeerRole::Pc, &keys),
             })
         }
-        WireFrame::Json(BridgeMessage::PairOtpRequest {
-            otp,
-            phone_name,
-            bt_mac,
+        #[cfg(windows)]
+        WireFrame::Json(BridgeMessage::PairOtpInit {
+            v: 3,
+            device_id,
+            device_name,
+            phone_pub_b64,
             phone_nonce_b64,
-            ..
-        }) => {
-            let phone_nonce = decode_nonce_32(&phone_nonce_b64).inspect_err(|e| {
-                let _ = write_cleartext_json_frame(
-                    stream,
-                    &BridgeMessage::PairOtpResponse {
-                        ok: false,
-                        pc_nonce_b64: None,
-                        encrypted_token_b64: None,
-                        pc_name: None,
-                        device_id: None,
-                        bt_mac: None,
-                        bt_uuid: None,
-                        port: None,
-                        adb_port: None,
-                        reason: Some(e.clone()),
-                    },
-                );
-            })?;
-            let clean_otp: String = otp.chars().filter(|c| c.is_ascii_digit()).collect();
-            if let Some(grant) = try_otp(&clean_otp) {
-                let mut pc_nonce = [0u8; NONCE_BYTES];
-                fill_os_random(&mut pc_nonce)?;
-                let encrypted_token_b64 =
-                    seal_otp_token(&clean_otp, &phone_nonce, &pc_nonce, &grant.token)?;
-                let keys = derive_session_keys(&grant.token, &phone_nonce, &pc_nonce)?;
-
-                write_cleartext_json_frame(
-                    stream,
-                    &BridgeMessage::PairOtpResponse {
-                        ok: true,
-                        pc_nonce_b64: Some(URL_SAFE_NO_PAD.encode(pc_nonce)),
-                        encrypted_token_b64: Some(encrypted_token_b64),
-                        pc_name: Some(grant.pc_name),
-                        device_id: Some(grant.device_id),
-                        bt_mac: grant.bt_mac,
-                        bt_uuid: Some(grant.bt_uuid),
-                        port: Some(grant.port),
-                        adb_port: Some(grant.adb_port),
-                        reason: None,
-                    },
-                )
-                .map_err(|e| format!("PairOtpResponse write failed: {e}"))?;
-
-                let clean_name = if phone_name.trim().is_empty() {
-                    "Phone".to_string()
-                } else {
-                    phone_name.chars().take(64).collect()
+        }) if !device_id.trim().is_empty() && device_id.len() <= 256 => {
+            let phone: [u8; 65] = URL_SAFE_NO_PAD
+                .decode(phone_pub_b64)
+                .map_err(|_| "Invalid phone key")?
+                .try_into()
+                .map_err(|_| "Invalid key length")?;
+            let pn = decode_nonce_32(&phone_nonce_b64)?;
+            let pc = crate::platform::windows::crypto::EphemeralP256::generate()?;
+            let mut secret = pc.agree(&phone)?;
+            let mut cn = [0; 32];
+            fill_os_random(&mut cn)?;
+            write_cleartext_json_frame(
+                stream,
+                &BridgeMessage::PairOtpChallenge {
+                    v: 3,
+                    pc_device_id: pc_device_id.into(),
+                    pc_name: pc_name.into(),
+                    pc_pub_b64: URL_SAFE_NO_PAD.encode(pc.public),
+                    pc_nonce_b64: URL_SAFE_NO_PAD.encode(cn),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            let WireFrame::Json(BridgeMessage::PairOtpVerify { proof_b64 }) =
+                read_cleartext_frame(stream).map_err(|e| e.to_string())?
+            else {
+                return Err("Missing OTP proof".into());
+            };
+            let proof = decode_mac_32(&proof_b64).ok();
+            let accepted = std::cell::OnceCell::new();
+            let token = try_otp(&|digits| {
+                let Ok(keys) = OtpKeys::derive(&secret, digits, &phone, &pc.public, &pn, &cn)
+                else {
+                    return false;
                 };
-                Ok(IncomingHandshakeV2::OtpPaired {
-                    phone_name: clean_name,
-                    bt_mac,
-                    cipher: SessionCipher::new(PeerRole::Pc, &keys),
-                })
-            } else {
+                proof.as_ref().is_some_and(|p| keys.accepts(p)) && accepted.set(keys).is_ok()
+            });
+            secret.fill(0);
+            let (Some(token), Some(keys)) = (token, accepted.into_inner()) else {
                 let _ = write_cleartext_json_frame(
                     stream,
                     &BridgeMessage::PairOtpResponse {
                         ok: false,
-                        pc_nonce_b64: None,
-                        encrypted_token_b64: None,
-                        pc_name: None,
-                        device_id: None,
-                        bt_mac: None,
-                        bt_uuid: None,
-                        port: None,
-                        adb_port: None,
-                        reason: Some("Invalid or expired 6-digit code".into()),
+                        sealed_token_b64: None,
+                        nonce_b64: None,
+                        pc_proof_b64: None,
                     },
                 );
-                Err("Invalid or expired 6-digit OTP".into())
-            }
+                return Err("OTP verification failed".into());
+            };
+            let mut nonce = [0; 12];
+            fill_os_random(&mut nonce)?;
+            let raw = URL_SAFE_NO_PAD
+                .decode(&token)
+                .map_err(|_| "Invalid token")?;
+            let sealed = keys.seal(&nonce, &raw)?;
+            write_cleartext_json_frame(
+                stream,
+                &BridgeMessage::PairOtpResponse {
+                    ok: true,
+                    sealed_token_b64: Some(URL_SAFE_NO_PAD.encode(sealed)),
+                    nonce_b64: Some(URL_SAFE_NO_PAD.encode(nonce)),
+                    pc_proof_b64: Some(URL_SAFE_NO_PAD.encode(keys.proof(PeerRole::Pc)?)),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(IncomingHandshakeV2::OtpPaired {
+                peer_id: device_id,
+                phone_name: device_name.chars().take(64).collect(),
+                bt_mac: None,
+                cipher: SessionCipher::new(PeerRole::Pc, &derive_session_keys(&token, &pn, &cn)?),
+            })
         }
         _ => {
             let _ = write_cleartext_json_frame(
@@ -670,7 +683,7 @@ where
                     reason: "Protocol v2 handshake required".into(),
                 },
             );
-            Err("First frame must be v2 Hello or PairOtpRequest".into())
+            Err("First frame must be v2 Hello or PairOtpInit v3".into())
         }
     }
 }
@@ -697,23 +710,22 @@ pub fn handshake_outbound_v2<S: Read + Write>(
     )
     .map_err(|e| format!("Outbound Hello write failed: {e}"))?;
 
-    let (phone_device_id, phone_nonce) = match read_cleartext_frame(stream)
-        .map_err(|e| format!("Peer Hello read failed: {e}"))?
-    {
-        WireFrame::Json(BridgeMessage::Hello {
-            v,
-            device_id,
-            nonce_b64,
-            ..
-        }) => {
-            if v != PROTOCOL_VERSION {
-                return Err("Peer protocol version mismatch (v2 required)".into());
+    let (phone_device_id, phone_nonce) =
+        match read_cleartext_frame(stream).map_err(|e| format!("Peer Hello read failed: {e}"))? {
+            WireFrame::Json(BridgeMessage::Hello {
+                v,
+                device_id,
+                nonce_b64,
+                ..
+            }) => {
+                if v != PROTOCOL_VERSION {
+                    return Err("Peer protocol version mismatch (v2 required)".into());
+                }
+                (device_id, decode_nonce_32(&nonce_b64)?)
             }
-            (device_id, decode_nonce_32(&nonce_b64)?)
-        }
-        WireFrame::Json(BridgeMessage::AuthError { reason }) => return Err(reason),
-        _ => return Err("Expected v2 Hello from peer".into()),
-    };
+            WireFrame::Json(BridgeMessage::AuthError { reason }) => return Err(reason),
+            _ => return Err("Expected v2 Hello from peer".into()),
+        };
 
     let keys = derive_session_keys(shared_token, &phone_nonce, &pc_nonce)?;
     let pc_mac = compute_auth_proof(
@@ -738,9 +750,7 @@ pub fn handshake_outbound_v2<S: Read + Write>(
         &pc_nonce,
         &phone_device_id,
     )?;
-    match read_cleartext_frame(stream)
-        .map_err(|e| format!("Peer AuthProof read failed: {e}"))?
-    {
+    match read_cleartext_frame(stream).map_err(|e| format!("Peer AuthProof read failed: {e}"))? {
         WireFrame::Json(BridgeMessage::AuthProof { mac_b64 }) => {
             let received = decode_mac_32(&mac_b64)?;
             if !constant_time_eq(&received, &expected_phone_mac) {
@@ -751,7 +761,9 @@ pub fn handshake_outbound_v2<S: Read + Write>(
         _ => return Err("Expected AuthProof from peer".into()),
     }
 
-    Ok(SessionCipher::new(PeerRole::Pc, &keys))
+    let mut cipher = SessionCipher::new(PeerRole::Pc, &keys);
+    cipher.peer_id = phone_device_id;
+    Ok(cipher)
 }
 
 #[cfg(test)]
@@ -781,30 +793,34 @@ mod tests {
         let pc_device_id = "pc-studio-01";
 
         let keys = derive_session_keys(shared_token, &phone_nonce, &pc_nonce).unwrap();
-        let phone_proof =
-            compute_auth_proof(&keys.auth_key, PeerRole::Phone, &phone_nonce, &pc_nonce, phone_device_id)
-                .unwrap();
-        let pc_proof =
-            compute_auth_proof(&keys.auth_key, PeerRole::Pc, &phone_nonce, &pc_nonce, pc_device_id)
-                .unwrap();
+        let phone_proof = compute_auth_proof(
+            &keys.auth_key,
+            PeerRole::Phone,
+            &phone_nonce,
+            &pc_nonce,
+            phone_device_id,
+        )
+        .unwrap();
+        let pc_proof = compute_auth_proof(
+            &keys.auth_key,
+            PeerRole::Pc,
+            &phone_nonce,
+            &pc_nonce,
+            pc_device_id,
+        )
+        .unwrap();
 
         let mut phone_cipher = SessionCipher::new(PeerRole::Phone, &keys);
         let mut pc_cipher = SessionCipher::new(PeerRole::Pc, &keys);
 
         let sample_msg = BridgeMessage::Ping { ts: 1_700_000_000 };
         let mut c2s_wire = Vec::new();
-        phone_cipher.write_json_frame(&mut c2s_wire, &sample_msg).unwrap();
+        phone_cipher
+            .write_json_frame(&mut c2s_wire, &sample_msg)
+            .unwrap();
 
         let decoded = pc_cipher.read_frame(&mut Cursor::new(&c2s_wire)).unwrap();
         assert_eq!(decoded, WireFrame::Json(sample_msg));
-
-        // Verify OTP handoff vector
-        let otp_key = derive_otp_handoff_key("482916", &phone_nonce, &pc_nonce).unwrap();
-        let otp_sealed = seal_otp_token("482916", &phone_nonce, &pc_nonce, shared_token).unwrap();
-        let otp_unsealed =
-            unseal_otp_token("482916", &phone_nonce, &pc_nonce, &otp_sealed).unwrap();
-        assert_eq!(otp_unsealed, shared_token);
-        assert!(unseal_otp_token("000000", &phone_nonce, &pc_nonce, &otp_sealed).is_err());
 
         // Exact byte-level golden vector assertions (mirrored in docs/PHONE_BRIDGE_PROTOCOL.md).
         assert_eq!(
@@ -831,14 +847,147 @@ mod tests {
             to_hex(&c2s_wire),
             "000000302947f00304767fbc2686f86db2369aaf485aad5a4732dd6a9d87942ec5d303022b386f020765f4b220084fefe988ff34"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn enrollment_v3_over_loopback_promotes_to_encrypted_session() {
+        use crate::platform::windows::crypto::EphemeralP256;
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let token = [0x35u8; 32];
+        let timeout = Some(std::time::Duration::from_secs(5));
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(timeout).unwrap();
+            let result = handshake_incoming_v2(&mut socket, "unused", "pc", "PC", |verify| {
+                verify("048201").then(|| URL_SAFE_NO_PAD.encode(token))
+            })
+            .unwrap();
+            let IncomingHandshakeV2::OtpPaired {
+                peer_id,
+                mut cipher,
+                ..
+            } = result
+            else {
+                panic!()
+            };
+            assert_eq!(peer_id, "phone");
+            assert_eq!(
+                cipher.read_frame(&mut socket).unwrap(),
+                WireFrame::Json(BridgeMessage::Ping { ts: 90 })
+            );
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.set_read_timeout(timeout).unwrap();
+        let phone = EphemeralP256::generate().unwrap();
+        let pn = [1; 32];
+        write_cleartext_json_frame(
+            &mut client,
+            &BridgeMessage::PairOtpInit {
+                v: 3,
+                device_id: "phone".into(),
+                device_name: "Phone".into(),
+                phone_pub_b64: URL_SAFE_NO_PAD.encode(phone.public),
+                phone_nonce_b64: URL_SAFE_NO_PAD.encode(pn),
+            },
+        )
+        .unwrap();
+        let WireFrame::Json(BridgeMessage::PairOtpChallenge {
+            v: 3,
+            pc_pub_b64,
+            pc_nonce_b64,
+            ..
+        }) = read_cleartext_frame(&mut client).unwrap()
+        else {
+            panic!()
+        };
+        let pc = URL_SAFE_NO_PAD
+            .decode(pc_pub_b64)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let cn = decode_nonce_32(&pc_nonce_b64).unwrap();
+        let keys = OtpKeys::derive(
+            &phone.agree(&pc).unwrap(),
+            "048201",
+            &phone.public,
+            &pc,
+            &pn,
+            &cn,
+        )
+        .unwrap();
+        write_cleartext_json_frame(
+            &mut client,
+            &BridgeMessage::PairOtpVerify {
+                proof_b64: URL_SAFE_NO_PAD.encode(keys.proof(PeerRole::Phone).unwrap()),
+            },
+        )
+        .unwrap();
+        let WireFrame::Json(BridgeMessage::PairOtpResponse {
+            ok: true,
+            nonce_b64: Some(n),
+            sealed_token_b64: Some(grant),
+            pc_proof_b64: Some(proof),
+        }) = read_cleartext_frame(&mut client).unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(
-            to_hex(&otp_key),
-            "2c0462a06d20446be5e5eef6c9adf87de361ca15a3636b18ff56d37d7d657df1"
+            decode_mac_32(&proof).unwrap(),
+            keys.proof(PeerRole::Pc).unwrap()
+        );
+        let sealed = URL_SAFE_NO_PAD.decode(grant).unwrap();
+        let nonce = URL_SAFE_NO_PAD.decode(n).unwrap().try_into().unwrap();
+        let aad = [b"startup-otp-grant-v3".as_slice(), &phone.public, &pc].concat();
+        let raw = crypto_aes_gcm_decrypt(
+            &keys.enc,
+            &nonce,
+            &aad,
+            &sealed[..32],
+            sealed[32..].try_into().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(raw, token);
+        let session = derive_session_keys(&URL_SAFE_NO_PAD.encode(raw), &pn, &cn).unwrap();
+        SessionCipher::new(PeerRole::Phone, &session)
+            .write_json_frame(&mut client, &BridgeMessage::Ping { ts: 90 })
+            .unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn golden_otp_v3() {
+        fn bytes<const N: usize>(h: &str) -> [u8; N] {
+            std::array::from_fn(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap())
+        }
+        let make = |otp| {
+            OtpKeys::derive(&bytes("4fe243908f378aa1c2a69538822e6ed908c3225d8692575507c649901245150a"),otp,&bytes("04515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354"),&bytes("041f140146bfb1b251f84f4ddbe0d4cdcfd77afd984a9520e35794021f8312bb9eec995a08b1fa7704df3dcc0b50a9665263fb7711f95f9f8a449c5096e47c892b"),&bytes("4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60"),&bytes("6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80")).unwrap()
+        };
+        let k = make("482916");
+        assert_eq!(
+            to_hex(&k.auth),
+            "fecd057b2cab472d31f9397696bd34254d8a8f3430d2de1645c1c02045c6e96c"
         );
         assert_eq!(
-            otp_sealed,
-            "_tIytJsduR0oyJEysYkmM5dAgHTPXi-_6tg1vYc9mzxd3FKQZ_hHvROjNMYv3TA6_Rh08zCtwOIGcGI"
+            to_hex(&k.enc),
+            "e5aa4ed62c46e33ea97c8292ac934adc0de843b806ae9cab337b47def228b048"
         );
+        let mut proof = k.proof(PeerRole::Phone).unwrap();
+        assert_eq!(
+            to_hex(&proof),
+            "168d51ee8d88b268c517421e2fb28837b70df16daa07adb5bcdc05fe14e08c21"
+        );
+        assert!(k.accepts(&proof));
+        assert!(!make("482917").accepts(&proof));
+        proof[0] ^= 1;
+        assert!(!k.accepts(&proof));
+        assert_eq!(
+            to_hex(&k.proof(PeerRole::Pc).unwrap()),
+            "066a51e9127a630a8ff80825111f935f4dc0f06ddde4dd23a2cb0e06bf06ef47"
+        );
+        assert_eq!(to_hex(&k.seal(&bytes("8182838485868788898a8b8c"),&bytes::<32>("8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabac")).unwrap()),"c53d88131b7916d86fd8f85605bf636f04b521d6fffcf52b8fb8249044751241b5bdce19071e860c8c3c22d60b71e443");
     }
 
     #[test]

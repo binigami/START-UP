@@ -269,6 +269,12 @@ export function PhoneFeatures({
           change={(v) => change({ phone_bridge_enabled: v })}
         />
         <GlassToggle
+          label="Phone clipboard hotkeys"
+          hint="Reserve Ctrl+Shift+V and Ctrl+Alt+V only while a phone is paired and Phone Bridge is enabled."
+          on={s.phone_clipboard_hotkeys_enabled ?? true}
+          change={(v) => change({ phone_clipboard_hotkeys_enabled: v })}
+        />
+        <GlassToggle
           label="Also overwrite Windows Ctrl+V"
           hint="Mirror incoming phone text & screenshots directly into the Windows clipboard. Off by default to keep your PC clipboard untouched."
           on={s.phone_auto_clipboard}

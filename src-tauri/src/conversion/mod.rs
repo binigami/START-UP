@@ -532,7 +532,7 @@ pub async fn conversion_drop(
         let cfg = config(&app);
         if matches!(target.as_str(),"shelf"|"merge_pdf")&&cfg.shelf_enabled{
             let ticket=lock(&rt.drags).consume(k,t,&target)?;
-            return crate::shelf::stage(&app,&ticket.paths,"dropped",0,target=="merge_pdf")
+            return crate::shelf::stage(&app,&ticket.paths,"dropped",0,target=="merge_pdf").map(|_|())
         }
         if target == "send_to_phone" && k == Shell::Bar {
             let ticket = lock(&rt.drags).consume(k, t, &target)?;

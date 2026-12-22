@@ -32,6 +32,7 @@ pub fn on_main<T: Send + 'static>(
 fn watchers_changed(a: &Settings, b: &Settings) -> bool {
     a.clipboard_enabled != b.clipboard_enabled
         || a.phone_bridge_enabled != b.phone_bridge_enabled
+        || a.phone_clipboard_hotkeys_enabled != b.phone_clipboard_hotkeys_enabled
         || a.pc_notifications_enabled != b.pc_notifications_enabled
         || a.shelf_enabled != b.shelf_enabled
         || a.shelf_watch_downloads != b.shelf_watch_downloads
@@ -141,7 +142,8 @@ pub(crate) fn change_on_main(
         {
             let should_sync_autostart = next.start_with_windows != old.start_with_windows
                 || (explicit_autostart
-                    && next.start_with_windows != crate::platform::windows::autostart::is_enabled());
+                    && next.start_with_windows
+                        != crate::platform::windows::autostart::is_enabled());
             if should_sync_autostart {
                 crate::platform::windows::autostart::set_enabled(next.start_with_windows)?;
             }
@@ -186,8 +188,18 @@ pub(crate) fn change_on_main(
     }
     // Do not hold the JSON store lock across desktop/WebView calls.
     let result = app.state::<Desktop>().refresh(app, &value, glide);
-    app.emit("settings:updated", &value)
-        .map_err(|e| e.to_string())?;
+    let mut public = value.clone();
+    public.scratchpad_text.clear();
+    public.pinned_snippets.clear();
+    for label in app.webview_windows().keys() {
+        let payload = if matches!(label.as_str(), "widgets" | "settings") {
+            &value
+        } else {
+            &public
+        };
+        app.emit_to(label.as_str(), "settings:updated", payload)
+            .map_err(|e| e.to_string())?;
+    }
     result.map_err(|e| format!("saved settings, desktop update failed: {e}"))?;
     Ok(value)
 }
@@ -207,6 +219,10 @@ pub fn settings_get(
     #[cfg(windows)]
     if snapshot.start_with_windows && !crate::platform::windows::autostart::is_enabled() {
         snapshot.start_with_windows = false;
+    }
+    if window.label() != "settings" {
+        snapshot.scratchpad_text.clear();
+        snapshot.pinned_snippets.clear();
     }
     Ok(snapshot)
 }

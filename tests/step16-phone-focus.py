@@ -261,6 +261,12 @@ def test_phone_tab_states_and_peek(page):
     clip_bar = panel.locator("[data-phone-clipboard-bar='true']")
     expect(clip_bar).to_be_visible()
     expect(clip_bar).to_contain_text("Hello from phone")
+    page.evaluate("""qa.emit('phone:updated', {...window.phoneState, last_clipboard:
+      {id:'private-1',text:'secret-test-clip',sensitive:true,direction:'from_phone'}})""")
+    expect(clip_bar).to_contain_text("Sensitive phone clip")
+    assert 'secret-test-clip' not in clip_bar.inner_html()
+    clip_bar.locator("[data-phone-action='copy_phone_clipboard']").click()
+    assert page.evaluate("window.phoneOps.some(o => o.action==='copy_phone_clipboard' && o.id==='private-1')")
     clip_bar.locator("[data-phone-action='send_clipboard']").click()
     expect(clip_bar).to_contain_text("Sent to Pixel 9 Pro")
 
@@ -451,6 +457,10 @@ def test_settings_phone_bridge(page):
     clip_toggle = page.get_by_role("switch", name="Also overwrite Windows Ctrl+V")
     notif_toggle = page.get_by_role("switch", name="Live phone notifications")
     pc_notif_toggle = page.get_by_role("switch", name="Windows PC notifications in Notch")
+    hotkeys = page.get_by_role("switch", name="Phone clipboard hotkeys")
+    expect(hotkeys).to_have_attribute("aria-checked", "true")
+    hotkeys.click()
+    expect(hotkeys).to_have_attribute("aria-checked", "false")
     expect(bridge_toggle).to_have_attribute("aria-checked", "true")
     expect(clip_toggle).to_have_attribute("aria-checked", "false")
     expect(notif_toggle).to_have_attribute("aria-checked", "true")

@@ -257,6 +257,12 @@ def test_ring_my_phone_sonar_toggle(page):
     expect(island).to_have_attribute("data-s", "expanded")
     island.locator(".sb9-slot", has_text="Phone").click()
 
+    page.evaluate("""qa.emit('phone:updated', {pending_handoffs:[
+      {op_id:'incoming',url:'https://example.org/link',title:'Shared while expanded'}]})""")
+    inbox = page.locator("[data-handoff-inbox='incoming']")
+    expect(inbox).to_be_visible()
+    inbox.get_by_text("Open").click()
+    assert page.evaluate("phoneOps.some(o=>o.action==='open_handoff_url' && o.text==='https://example.org/link')")
     ring_btn = page.locator("[data-phone-action='ring_toggle']")
     expect(ring_btn).to_be_visible()
     expect(ring_btn).to_have_attribute("data-ringing", "false")

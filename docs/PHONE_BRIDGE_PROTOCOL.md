@@ -1,4 +1,4 @@
-# Start Up Phone Bridge — Wire Protocol (v2 — Authenticated AES-256-GCM)
+# Start Up Phone Bridge — Wire Protocol (v2 sessions and v3 OTP enrollment)
 
 Zero-cloud local protocol connecting **Start Up Notch (Windows PC)** and the **Start Up Android Companion** over **Wi-Fi / Phone Hotspot**, **Bluetooth RFCOMM**, or **USB Cable (ADB)**.
 
@@ -22,57 +22,54 @@ Generated 100% locally (no external CDNs). Encodes UTF-8 JSON:
 }
 ```
 
-- `token` is a persistent 256-bit secret sealed at rest in `<app_config_dir>/phone_bridge.json` using **Windows DPAPI** (`CryptProtectData` with `CRYPTPROTECT_LOCAL_MACHINE` OFF — current-user scoped, stored under `token_dpapi`) and **never logged**. Legacy plaintext `token` configs are transparently migrated to DPAPI on first load.
+- `token` is a persistent 256-bit secret sealed at rest in `<app_config_dir>/phone_bridge.json` using **Windows DPAPI** (`CryptProtectData` with `CRYPTPROTECT_LOCAL_MACHINE` OFF — current-user scoped, stored under `token_dpapi`) and **never logged**. Optional entropy is the literal ASCII string `startup-phone-bridge-dpapi-v2`. Legacy plaintext and entropy-free DPAPI records are resealed on load. Unreadable identities are backed up with a `.corrupt` suffix.
 - Rotating the QR or unpairing immediately rotates `token`.
 - `bt_mac` is the PC's real local Windows Bluetooth radio MAC (omitted when no Bluetooth radio is present).
 - A base64url encoding of the same JSON is offered as a copyable fallback payload.
 
-### B. Zero-IP 6-Digit OTP Pairing (Wi-Fi Auto-Discover + Bluetooth RFCOMM OTP)
-When the user clicks **Show Code** on the PC, the PC generates a fresh 6-digit numeric OTP (e.g. `482 916`, valid **120 seconds**) via Windows OS CSPRNG (`BCryptGenRandom` with rejection sampling) and listens on:
-- TCP `:47821` (Wi-Fi / Hotspot)
-- UDP `:47821` (Zero-IP auto-discovery beacon)
-- Windows Bluetooth RFCOMM (`AF_BTH` / `BTHPROTO_RFCOMM`, SPP UUID `8f4e2a10-6c3b-4d91-9b5a-3e7c1a2b4d6f`) — allows pairing over Bluetooth alone when Wi-Fi is off.
+### B. Six-digit OTP enrollment v3
 
-1. Phone discovers PC automatically over UDP (`STARTUP_DISCOVER_V1`) or connects directly to PC's Bluetooth RFCOMM SDP service, generates a fresh 32-byte `phone_nonce`, and sends cleartext `pair_otp_request`:
-   ```json
-   {
-     "type": "pair_otp_request",
-     "otp": "482916",
-     "phone_name": "Pixel 6a",
-     "device_id": "android-pixel-6a",
-     "bt_mac": "11:22:33:44:55:66",
-     "phone_nonce_b64": "<base64url-nopad 32 random bytes>"
-   }
-   ```
-   *(Spaces/hyphens in `otp` are stripped; `device_id` and `bt_mac` are optional.)*
-2. PC validates `otp` in **constant time**, checks expiry (`<= 120s`), and enforces a strict maximum of **5 failed attempts** per OTP challenge. On the 5th failure, the challenge is invalidated immediately and a **15-second cooldown** is applied before a new OTP can be generated.
-3. On success, PC generates a fresh 32-byte `pc_nonce` and encrypts the newly issued pairing `token` using a one-time AES-256-GCM key derived from the 6-digit OTP:
-   - `otp_key = HKDF-SHA256(salt = phone_nonce || pc_nonce, ikm = clean_6_digit_otp_utf8, info = "startup-otp-v2", out_len = 32)`
-   - `nonce = [0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]` (`DIR_OTP_GRANT = 0x03`, counter `0`)
-   - `aad = b"startup-otp-grant-v2"`
-   - `encrypted_token_b64 = base64url_nopad(AES-256-GCM-Encrypt(otp_key, nonce, aad, token_utf8) || tag_16)`
-4. PC replies (never transmitting `token` in cleartext):
-   - Success (consumes OTP, saves paired device, and **immediately promotes the same socket to AES-256-GCM v2 session mode** using `derive_session_keys(token, phone_nonce, pc_nonce)`):
-     ```json
-     {
-       "type": "pair_otp_response",
-       "ok": true,
-       "pc_nonce_b64": "<base64url-nopad 32 random bytes>",
-       "encrypted_token_b64": "<base64url-nopad ciphertext || tag_16>",
-       "pc_name": "DESKTOP-NAME",
-       "device_id": "a1b2c3d4e5f67890",
-       "bt_mac": "AA:BB:CC:DD:EE:FF",
-       "bt_uuid": "8f4e2a10-6c3b-4d91-9b5a-3e7c1a2b4d6f",
-       "port": 47821,
-       "adb_port": 47822
-     }
-     ```
-   - Failure (closes socket immediately):
-     ```json
-     { "type": "pair_otp_response", "ok": false, "reason": "Invalid or expired 6-digit code" }
-     ```
+**Show Code** creates six random decimal digits, valid for 120 seconds. Keep leading zeroes. Only the local UI and phone input see the digits. TCP and Bluetooth RFCOMM accept the same length-prefixed JSON exchange. The inbound pre-authentication deadline is five seconds for the exchange. Legacy plaintext OTP requests are rejected. QR enrollment and authenticated reconnects still use v2. The Android client needs the matching Step 23E implementation.
 
----
+1. The phone sends `pair_otp_init` with `v: 3`, `device_id`, `device_name`, `phone_pub_b64` and `phone_nonce_b64`.
+2. The PC sends `pair_otp_challenge` with `v: 3`, `pc_device_id`, `pc_name`, `pc_pub_b64` and `pc_nonce_b64`.
+3. The phone sends `pair_otp_verify` with `proof_b64` containing the 32-byte phone proof. The PC checks it in constant time. Five failed proofs consume the challenge and trigger a 15-second cooldown. A rejected proof yields `pair_otp_response` with `ok: false`.
+4. On success the PC consumes the code, rotates the shared token and sends `pair_otp_response` with `ok: true`, `sealed_token_b64`, `nonce_b64` and `pc_proof_b64`. The phone must validate the PC proof in constant time and authenticate the grant before saving the token in Keystore. Encode the decrypted 32 bytes as unpadded base64url. Use the resulting **text** for the v2 session HKDF with the same phone and PC nonces on this socket.
+
+All `*_b64` values use URL-safe Base64 without padding. Each side generates a fresh ephemeral NIST P-256 key and a fresh 32-byte random nonce. Validate the peer point and use uncompressed SEC1 public keys (65 bytes, `04 || X[32] || Y[32]`). The shared secret is the 32-byte big-endian X coordinate, including any leading zeroes. Reverse the little-endian [CNG raw secret](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcryptderivekey) once to match Java ECDH. Concatenation below uses raw bytes, with ASCII labels and no separators or terminators.
+
+```text
+salt = phone_nonce || pc_nonce
+okm = HKDF-SHA256(ikm = ecdh_secret || UTF8(otp_digits), salt = salt, info = "startup-otp-v3", length = 64)
+auth = okm[0..32]
+enc = okm[32..64]
+transcript = phone_pub || pc_pub || salt
+phone_proof = HMAC-SHA256(auth, "phone-otp-proof-v3" || transcript)
+pc_proof = HMAC-SHA256(auth, "pc-otp-proof-v3" || transcript)
+aad = "startup-otp-grant-v3" || phone_pub || pc_pub
+sealed = AES-256-GCM(enc, grant_nonce[12], aad, token[32]) ciphertext || tag[16]
+```
+
+The grant nonce is independently random. Keep device names and IDs as metadata, outside the proof. This exchange has no PAKE security claim.
+
+#### Locked v3 enrollment vector
+
+OTP digits are `482916`. Every value below is hexadecimal, including the 48-byte sealed grant. The fixture uses deterministic inputs only for testing.
+
+```text
+phone_pub = 04515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354
+pc_pub = 041f140146bfb1b251f84f4ddbe0d4cdcfd77afd984a9520e35794021f8312bb9eec995a08b1fa7704df3dcc0b50a9665263fb7711f95f9f8a449c5096e47c892b
+ecdh_secret = 4fe243908f378aa1c2a69538822e6ed908c3225d8692575507c649901245150a
+phone_nonce = 4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60
+pc_nonce = 6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80
+grant_nonce = 8182838485868788898a8b8c
+token = 8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabac
+auth = fecd057b2cab472d31f9397696bd34254d8a8f3430d2de1645c1c02045c6e96c
+enc = e5aa4ed62c46e33ea97c8292ac934adc0de843b806ae9cab337b47def228b048
+phone_proof = 168d51ee8d88b268c517421e2fb28837b70df16daa07adb5bcdc05fe14e08c21
+pc_proof = 066a51e9127a630a8ff80825111f935f4dc0f06ddde4dd23a2cb0e06bf06ef47
+sealed = c53d88131b7916d86fd8f85605bf636f04b521d6fffcf52b8fb8249044751241b5bdce19071e860c8c3c22d60b71e443
+```
 
 ## 2. 3-Tier Automatic Transport Failover & Liveness Contract
 
@@ -82,7 +79,7 @@ All three transports carry the exact same v2 handshake and AES-256-GCM encrypted
 |---|---|---|---|
 | **1** | **Wi-Fi / Phone Hotspot LAN** | **2.5 s** | TCP on `0.0.0.0:47821` + UDP v2 discovery responder on port `47821` |
 | **2** | **Bluetooth RFCOMM** | **3.0 s** | **Both directions supported:** PC runs a local Windows `AF_BTH` / `BTHPROTO_RFCOMM` server registered in SDP under SPP UUID `8f4e2a10-6c3b-4d91-9b5a-3e7c1a2b4d6f` (accepting both paired reconnects and 6-digit OTP pairing), **and** PC attempts outbound RFCOMM using paired `phone_bt_mac` or Windows bonded-device name match |
-| **3** | **USB Cable (ADB)** | **2.5 s** | Silent `adb forward tcp:47822 tcp:47822` (`CREATE_NO_WINDOW`, validated local non-reparse `adb.exe`) → TCP `127.0.0.1:47822` |
+| **3** | **USB Cable (ADB)** | **2.5 s** | Silent `forward:norebind:tcp:localhost:47822;tcp:47822` (`CREATE_NO_WINDOW`, validated local non-reparse `adb.exe`) → TCP `127.0.0.1:47822` |
 
 - **Total failover budget:** `2.5s + 3.0s + 2.5s = 8.0s` (strictly `< 10s`).
 - **Active liveness (kills half-open sockets):**
@@ -177,7 +174,7 @@ Both Rust (`phone_bridge::session_crypto::tests::golden_v2_session_crypto_vector
   - `pc_nonce` (32 B hex): `a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf`
   - `phone_device_id` (UTF-8): `"android-pixel-9"`
   - `pc_device_id` (UTF-8): `"pc-studio-01"`
-  - `clean_otp` (UTF-8): `"482916"`
+
 - **Derived Session Keys (`HKDF-SHA256`, `info = "startup-bridge-v2"`):**
   - `auth_key`: `e144b1597a7ac12787e4d767f34f65204a5e7a7c6b873dcae29599694032a88b`
   - `c2s_key`:  `c2d5af98e846c0c665bacbe4c76b1837ed5eed1588075f5979a8aa410c16ae49`
@@ -189,12 +186,6 @@ Both Rust (`phone_bridge::session_crypto::tests::golden_v2_session_crypto_vector
   - `enc_len`: `0x00000030` (48 bytes = 32B ciphertext + 16B tag)
   - `aad` (5 B hex): `0000003001`
   - Full wire bytes (52 B hex): `000000302947f00304767fbc2686f86db2369aaf485aad5a4732dd6a9d87942ec5d303022b386f020765f4b220084fefe988ff34`
-- **Encrypted OTP Token Handoff (`HKDF-SHA256`, `info = "startup-otp-v2"`, `aad = "startup-otp-grant-v2"`):**
-  - `otp_key`: `2c0462a06d20446be5e5eef6c9adf87de361ca15a3636b18ff56d37d7d657df1`
-  - `encrypted_token_b64`: `_tIytJsduR0oyJEysYkmM5dAgHTPXi-_6tg1vYc9mzxd3FKQZ_hHvROjNMYv3TA6_Rh08zCtwOIGcGI`
-
----
-
 ## 6. Message Types (`kind = 0x01` & `kind = 0x02`)
 
 | `type` | Direction | Fields |
@@ -202,14 +193,16 @@ Both Rust (`phone_bridge::session_crypto::tests::golden_v2_session_crypto_vector
 | `hello` | PC ↔ Phone | `v` (`2`), `device_id`, `device_name`, `bt_mac?`, `nonce_b64` *(32B random)* |
 | `auth_proof` | PC ↔ Phone | `mac_b64` *(32B HMAC-SHA256)* |
 | `auth_error` | PC ↔ Phone | `reason` |
-| `pair_otp_request` | Phone → PC | `otp`, `phone_name`, `device_id?`, `bt_mac?`, `phone_nonce_b64` *(32B random)* |
-| `pair_otp_response` | PC → Phone | `ok`, `pc_nonce_b64?`, `encrypted_token_b64?`, `pc_name?`, `device_id?`, `bt_mac?`, `bt_uuid?`, `port?`, `adb_port?`, `reason?` |
+| `pair_otp_init` | Phone → PC | `v`, `device_id`, `device_name`, `phone_pub_b64`, `phone_nonce_b64` |
+| `pair_otp_challenge` | PC → Phone | `v`, `pc_device_id`, `pc_name`, `pc_pub_b64`, `pc_nonce_b64` |
+| `pair_otp_verify` | Phone → PC | `proof_b64` |
+| `pair_otp_response` | PC → Phone | `ok`, `sealed_token_b64?`, `nonce_b64?`, `pc_proof_b64?` |
 | `ping` | PC ↔ Phone | `ts` (Unix seconds). Sent every **3 s** on active encrypted links. |
 | `pong` | PC ↔ Phone | `ts` (echoed Unix seconds). Missing frames for **7 s** triggers immediate failover. |
 | `verify_bt_request` | PC ↔ Phone | *(no extra fields)* — probes whether Bluetooth RFCOMM backup is armed. |
 | `verify_bt_response` | PC ↔ Phone | `bt_ready` (`bool`), `pc_bt_mac` *(optional string)* |
 | `heartbeat` | Phone → PC | `phone_name`, `battery_pct` (`0..=100`), `charging` (`bool`), `transport` (`"wifi" \| "bluetooth" \| "usb"`) |
-| `clipboard_push` | Phone ↔ PC | `text` (UTF-8, max 256 KiB), `timestamp`, `op_id?`. Stored in `ClipboardVault` (max 20 items / 32 MiB RAM); overwrites Windows `Ctrl+V` only when `phone_auto_clipboard == true` (default `false`). |
+| `clipboard_push` | Phone ↔ PC | `text` (UTF-8, max 256 KiB), `sensitive` (boolean, defaults to false, suppresses previews), `timestamp`, `op_id?`. Stored in `ClipboardVault` (max 20 items / 32 MiB RAM); overwrites Windows `Ctrl+V` only when `phone_auto_clipboard == true` (default `false`). |
 | `clipboard_image` *(binary `kind = 0x02`)* | Phone → PC | JSON header `{ "type": "clipboard_image", "op_id", "mime", "width", "height", "timestamp", "source": "screenshot" \| "clipboard" }` + raw PNG/JPEG bytes (`<= 12 MiB`). |
 | `clipboard_ack` | Phone ↔ PC | `ok`, `timestamp`, `op_id?`, `status?`, `preview?` |
 | `notification_post` | Phone → PC | `id` *(preserved verbatim)*, `app`, `title`, `text`, `timestamp`, `icon_b64?` *(PNG/WebP `<= 24 KiB`)*, `accent_hex?` |
@@ -230,7 +223,18 @@ Both Rust (`phone_bridge::session_crypto::tests::golden_v2_session_crypto_vector
 | `ring_phone_ack` | Phone → PC | `op_id`, `ringing` (`bool`), `reason?` |
 | `unpair` | PC ↔ Phone | *(clears paired device, clipboard, notifications, gallery, and rotates DPAPI-sealed token)* |
 
+### Delivery and retention
+
+USB forwarding sends an explicit `tcp:localhost:<port>` rule to the local ADB server. The [CLI source-port parser](https://raw.githubusercontent.com/LineageOS/android_packages_modules_adb/lineage-22.2/adb_utils.cpp) accepts only numbers. The [server socket implementation](https://raw.githubusercontent.com/LineageOS/android_packages_modules_adb/lineage-22.2/socket_spec.cpp) supports explicit loopback. Fail closed if the server rejects it.
+
+File Beam items belong to one authenticated peer and session generation. The sender checks size, modification time and EOF and waits up to 30 seconds after the final chunk for a receipt. A timeout leaves the destination outcome unknown. Disconnect revokes pending sends. The PC accepts a valid link into a ten-entry, newest-first, in-memory inbox before acknowledging it. Transient reconnect preserves the inbox. Disable and Forget clear it. A gallery save requires successful Shelf staging. Pinned and bookmarked items count toward the 256 MiB budget and survive eviction.
+
 ### PC UI Events (Tauri Internal)
+
+The PC registers `Ctrl+Shift+V` (temporary paste) and `Ctrl+Alt+V` (vault) only when paired and both `phone_bridge_enabled` and `phone_clipboard_hotkeys_enabled` are true. The hotkey preference defaults to true. A temporary paste refuses unsupported formats and snapshots over 16 MiB, and restores the previous clipboard only if the sequence number still identifies its own write. A sensitive clip retains its explicit item ID but uses a generic peek, tooltip and toast. Ring responses are associated with the pending `op_id`. A lost connection during a call keeps media paused until manual intervention or an authenticated end event.
+
+Only `notch` and `settings` receive full `phone:state` and `phone:updated` snapshots. The taskbar receives a count. Only Settings and Widgets receive private scratchpad text and pinned snippets in settings updates.
+
 - `phone:updated`: routine status snapshot with pairing secrets (`qr_svg`, `manual_code`, `otp`) **always redacted**; includes `ringing: bool`; skipped on unchanged steady 3s heartbeats.
 - `notch:notification`: unified notification payload `{ id, source: "pc" | "phone", app, title, text, timestamp, icon_b64?, accent_hex? }`.
 - `phone:toast`: compact Notch confirmation toast.
@@ -238,4 +242,4 @@ Both Rust (`phone_bridge::session_crypto::tests::golden_v2_session_crypto_vector
 - `phone:gallery_save_result`: `{ "id": "<photo_id>", "ok": true | false, "reason"?: "<string>" }`.
 - `phone:beam_progress`: `{ "transfer_id", "name", "sent_bytes", "total_bytes", "pct", "state": "sending" | "sent" | "failed" | "cancelled", "phone_name"?, "saved_path"?, "reason"? }`.
 - `phone:handoff`: `{ "op_id", "url", "title"?, "source_app"?, "domain"?, "timestamp_sec"?, "phone_name", "auto_opened": bool, "timestamp" }`.
-- `phone:call_state`: `{ "state": "ringing" | "active" | "ended", "caller_name"?, "number_hint"?, "timestamp", "media_paused": bool }`.
+- `phone:call_state`: `{ "state": "ringing" | "active" | "disconnected_during_call" | "ended", "caller_name"?, "number_hint"?, "timestamp", "media_paused": bool }`.

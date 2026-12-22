@@ -300,7 +300,7 @@
         head.append(el('span', 'ph-call-number', hint));
       }
       const statusLabel =
-        info.state === 'active'
+        info.state === 'disconnected_during_call' ? 'Phone disconnected during call' : info.state === 'active'
           ? (info.media_paused ? 'On Call · Media Paused' : 'On Call')
           : (info.media_paused ? 'Incoming Call · Media Paused' : 'Incoming Call');
       const badge = el('span', 'ph-call-badge', statusLabel);
@@ -692,6 +692,7 @@
           : state.phone_clipboard_history,
         ringing: typeof next.ringing === 'boolean' ? next.ringing : state.ringing,
       };
+      if (next.ring_error) flash(next.ring_error);
       if (state.connection?.status !== 'unpaired') qrEnlarged = false;
       if (state.connection?.status === 'unpaired') {
         photoSaveState.clear();
@@ -732,7 +733,7 @@
           });
           applySnapshot(snap);
           if (action === 'send_clipboard') {
-            const snippet = (snap?.last_clipboard?.text || '').trim().slice(0, 32);
+            const snippet = snap?.last_clipboard?.sensitive ? 'Sensitive phone clip' : (snap?.last_clipboard?.text || '').trim().slice(0, 32);
             setClipStatus(`Sent to ${phoneName} ✓${snippet ? ` · ${snippet}` : ''}`);
           } else if (action === 'copy_phone_clipboard') {
             setClipStatus('Copied to PC clipboard ✓');
@@ -745,9 +746,9 @@
           } else if (action === 'verify_bt') {
             flash('Checked Bluetooth backup');
           } else if (action === 'ring_start') {
-            flash(`Ringing ${phoneName}…`);
+            flash('Ring requested');
           } else if (action === 'ring_stop') {
-            flash('Stopped ringing');
+            flash('Stop requested');
           } else if (action === 'copy_handoff_url') {
             flash('Link copied ✓');
           }
@@ -818,11 +819,11 @@
       } else if (action === 'ring_start') {
         state = { ...state, ringing: true };
         render();
-        flash(`Ringing ${phoneName}…`);
+        flash('Ring requested');
       } else if (action === 'ring_stop') {
         state = { ...state, ringing: false };
         render();
-        flash('Stopped ringing');
+        flash('Stop requested');
       } else if (action === 'cancel_file_beam') {
         if (activeBeam) {
           renderBeamBanner({ ...activeBeam, state: 'cancelled', reason: 'Cancelled by user' });
@@ -1141,8 +1142,9 @@
       } else if (state.last_clipboard?.text) {
         const dir = state.last_clipboard.direction === 'from_pc' ? 'From PC' : 'From Phone';
         const tag = el('span', 'ph-clip-tag', dir);
-        const txt = el('span', 'ph-clip-text', state.last_clipboard.text.replace(/\s+/g, ' ').trim());
-        txt.title = state.last_clipboard.text.slice(0, 240);
+        const latest = state.last_clipboard.sensitive ? 'Sensitive phone clip' : state.last_clipboard.text;
+        const txt = el('span', 'ph-clip-text', latest.replace(/\s+/g, ' ').trim());
+        txt.title = latest.slice(0, 240);
         clipMeta.append(tag, txt);
       } else {
         const tag = el('span', 'ph-clip-tag', 'Clipboard');
@@ -1157,11 +1159,12 @@
       sendClip.onclick = () => void dispatch('send_clipboard');
       clipActions.append(sendClip);
 
-      if (state.last_clipboard?.text) {
+      if (state.last_clipboard?.id && state.last_clipboard.direction !== 'from_pc') {
+        const latestId = state.last_clipboard.id;
         const copyClip = el('button', 'ph-btn ph-btn-sm', 'Copy');
         copyClip.type = 'button';
         copyClip.dataset.phoneAction = 'copy_phone_clipboard';
-        copyClip.onclick = () => void dispatch('copy_phone_clipboard');
+        copyClip.onclick = () => void dispatch('copy_phone_clipboard', { id: latestId });
         clipActions.append(copyClip);
       }
       clipBar.append(clipMeta, clipActions);
@@ -1195,7 +1198,19 @@
       const content = el('div', 'ph-subcontent');
       if (subtab === 'notifications') {
         const list = el('div', 'ph-notif-list');
-        if (!state.notifications.length) {
+        for (const link of (state.pending_handoffs || []).slice(0, 10)) {
+          const row = el('div', 'ph-notif-item');
+          row.dataset.handoffInbox = link.op_id;
+          const label = el('span', 'ph-notif-copy', link.title || link.url);
+          label.title = link.url;
+          const open = el('button', 'ph-btn ph-btn-sm', 'Open');
+          open.onclick = () => void dispatch('open_handoff_url', { text: link.url });
+          const copy = el('button', 'ph-btn ph-btn-sm', 'Copy');
+          copy.onclick = () => void dispatch('copy_handoff_url', { text: link.url });
+          row.append(label, open, copy);
+          list.append(row);
+        }
+        if (!state.notifications.length && !state.pending_handoffs?.length) {
           const calm = el('div', 'ph-calm-empty');
           calm.append(
             el('span', 'ph-calm-ring'),
@@ -1448,7 +1463,7 @@
         : isImage
           ? `Screenshot from ${from}`
           : `Saved to Phone Vault`;
-      const preview = String(c.text || '').replace(/\s+/g, ' ').trim().slice(0, 84);
+      const preview = c.sensitive ? 'Sensitive phone clip \u00b7 Ctrl+Shift+V to paste' : String(c.text || '').replace(/\s+/g, ' ').trim().slice(0, 84);
       showPeek({
         source: 'phone',
         app: from,

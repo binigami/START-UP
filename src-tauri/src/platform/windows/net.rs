@@ -146,7 +146,11 @@ fn read_adapter_map() -> HashMap<u32, AdapterInfo> {
     }
     let owner = TableGuard(table);
     let rows = unsafe {
-        std::slice::from_raw_parts((*owner.0).Table.as_ptr(), (*owner.0).NumEntries as usize)
+        std::slice::from_raw_parts(
+            std::ptr::addr_of!((*owner.0).Table)
+                .cast::<windows_sys::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2>(),
+            (*owner.0).NumEntries as usize,
+        )
     };
     for r in rows {
         let alias = wide_to_string(&r.Alias);
@@ -175,7 +179,8 @@ pub fn local_ipv4_addresses() -> Vec<String> {
 
     unsafe {
         let rc = GetIpAddrTable(null_mut(), &mut size, 0);
-        if (rc == ERROR_INSUFFICIENT_BUFFER || rc == NO_ERROR) && (4..=1024 * 1024).contains(&size) {
+        if (rc == ERROR_INSUFFICIENT_BUFFER || rc == NO_ERROR) && (4..=1024 * 1024).contains(&size)
+        {
             let mut buf = vec![0u8; size as usize];
             if GetIpAddrTable(buf.as_mut_ptr(), &mut size, 0) == NO_ERROR && buf.len() >= 4 {
                 let count = u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;

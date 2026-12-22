@@ -1039,3 +1039,54 @@ Nothing committed or pushed. Branch `dev/notch-tray-fixes` has all changes in th
   - Locked custom-protocol Rust tests 220/220 including real packaged app enumeration and icon extraction with STARTUP_TEST_APPS_FOLDER=1. Locked Clippy all targets 1/1 with zero warnings. Locked binary build 1/1. D:\Caches\cargo-target\debug\startup.exe 26,382,336 bytes at 2026-12-22 22:03:17 +05:00.
   - Protected asset diff empty, unchanged Cargo manifest and lockfile, attribution scan 0 hits.
 - Remaining live Windows 11 checks include pointer and screenshot behavior at mixed DPI, zero-gap maximization of existing windows, Docked layering, glass over real content, pin and Store app activation, grouped focus and close, solo Win taps and shortcuts, overflow across shell versions, both Quit paths, restore with original auto-hide on and off, Explorer restart and forced termination followed by relaunch. The desktop binary was not launched.
+
+## 2026-12-22 — Step 23D · Taskbar input, pins and Phone Bridge stabilization
+
+- Explorer could see the down half of a solo Win tap. The keyboard hook now defers the physical key, ignores injected input and forwards a tagged modifier on a keyboard or mouse chord. Solo releases toggle the drawer with the existing 250 ms blur guard. The Island previously depended on live rows and the Start seed. It now merges validated Taskband PIDLs in registry order, shortcut targets and AppsFolder records with live window groups. Closed pins launch via their original target.
+- Plaintext OTP enrollment was replaced by v3 ephemeral CNG P-256, HKDF-SHA256, role-specific HMAC proofs and an AES-GCM token grant. The protocol document locks the bytes for the phone implementation. QR and session authentication stay at v2. Pairing uses current-user DPAPI with application entropy and one-time migration. Forget persists before notification. Invalid pairing records are backed up.
+- Beams lacked peer and session ownership, final source verification and a bounded receipt wait. The queue now checks those on dispatch, drains on revocation, checks length, mtime and EOF and reports an unknown outcome after 30 seconds without an ACK. A transient call disconnect retains the pause receipt until a real end. Accepted links stay in a ten-entry memory inbox until displaced, disabled or forgotten. Ring responses match the pending operation.
+- Temporary paste previously replaced unsupported clipboard state and could overwrite a later copy. Paste is serialized, bounded to 16 MiB of preservable formats and restored by sequence number. Blocked input and protected content return errors. Hotkeys default on only with an enabled bridge and actual pairing. Sensitive flags redact previews, explicit IDs select clipboard actions and snapshots share screenshot bytes. Only Notch and Settings receive full phone state. Private widget fields stay with Widgets and Settings.
+- Disk cleanup previously had no live Shelf protection set. Gallery admission reserves space under the 256 MiB cap, preserves pins and bookmarks, removes evicted rows and confirms a save only after staging. Skips remove provisional files.
+- Incoming authentication has a five-second deadline. Discovery checks the local route. USB uses an explicit loopback ADB rule and remembers the authenticated serial. Typed UI Automation interfaces handle QueryInterface and release. The existing Windows bindings gained an accessibility feature. No new dependencies or lockfile change.
+- Verification on Windows used the production protocol and locked Cargo. Typecheck 1/1, build 1/1, CSP directives 2/2, local HTML references 94/94, Node geometry 2/2, Chromium 22/22 (21 first pass, dual-shell passed after increasing the test HTTP backlog for simultaneous WebView requests). Updated suites passed 4/4 taskbar, 3/3 phone and focus, 4/4 continuity. Rust 231/231, strict all-target Clippy 1/1 and startup build 1/1. The Shell smoke test read 10 Taskband records and resolved nine distinct pins, including a duplicate shortcut. Protected assets and Cargo.lock unchanged. Attribution scan zero hits.
+- Live checks remain for repeated solo Win taps and shortcuts, native pin order and launch, clipboard races and elevated targets, Windows toast capture, gallery pressure and real Wi-Fi, Bluetooth, USB, call and transfer failover with the matching Step 23E phone client. No desktop launch or phone-side changes. An existing process locked the standard output. The locked build reused the same cache with a separate artifact directory at D:\Caches\cargo-target\step23d\debug\startup.exe (26,573,312 bytes, 2026-12-22 23:21:26 +05:00).
+
+Modified files (37)
+
+- `docs/FOLDER_STRUCTURE.md`
+- `docs/PHONE_BRIDGE_PROTOCOL.md`
+- `docs/PROGRESS.md`
+- `public/surface/taskbar-island.js`
+- `public/tools/phone-panel.js`
+- `src-tauri/Cargo.toml`
+- `src-tauri/src/conversion/mod.rs`
+- `src-tauri/src/lib.rs`
+- `src-tauri/src/phone_bridge/clipboard_vault.rs`
+- `src-tauri/src/phone_bridge/continuity.rs`
+- `src-tauri/src/phone_bridge/gallery_store.rs`
+- `src-tauri/src/phone_bridge/mod.rs`
+- `src-tauri/src/phone_bridge/pairing.rs`
+- `src-tauri/src/phone_bridge/protocol.rs`
+- `src-tauri/src/phone_bridge/session.rs`
+- `src-tauri/src/phone_bridge/session_crypto.rs`
+- `src-tauri/src/phone_bridge/transport.rs`
+- `src-tauri/src/platform/windows/adb.rs`
+- `src-tauri/src/platform/windows/crypto.rs`
+- `src-tauri/src/platform/windows/net.rs`
+- `src-tauri/src/platform/windows/pc_notifications.rs`
+- `src-tauri/src/platform/windows/phone_hotkeys.rs`
+- `src-tauri/src/platform/windows/taskbar_host.rs`
+- `src-tauri/src/platform/windows/transfer.rs`
+- `src-tauri/src/platform/windows/watchers.rs`
+- `src-tauri/src/preferences.rs`
+- `src-tauri/src/settings.rs`
+- `src-tauri/src/settings/phone_fields.rs`
+- `src-tauri/src/shelf.rs`
+- `src-tauri/src/taskbar.rs`
+- `src-tauri/src/widgets.rs`
+- `src/features/settings/components/PhoneFeatures.tsx`
+- `src/services/phone.ts`
+- `tests/step16-phone-focus.py`
+- `tests/step18-continuity.py`
+- `tests/step23-taskbar.py`
+- `tests/step82-browser.py`

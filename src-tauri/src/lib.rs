@@ -119,6 +119,7 @@ pub fn run() {
             clipboard::clipboard_action,
             focus::focus_action,
             phone_bridge::phone_bridge_state,
+            phone_bridge::taskbar_phone_count,
             phone_bridge::phone_bridge_action,
             phone_bridge::phone_bridge_qr_svg,
             skins::skins_list,

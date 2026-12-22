@@ -220,6 +220,7 @@ const handleTaskbarMock = async (cmd, args = {{}}, fallback) => {{
     }}
     return null;
   }}
+  if (cmd === 'taskbar_phone_count') return 1;
   if (cmd === 'phone_bridge_state') {{
     return {{ notifications: [{{ id: 'n1', app: 'Messages', title: 'Alex', text: 'Ping' }}] }};
   }}
@@ -269,6 +270,12 @@ def test_taskbar_island_wave_icons_media_status_shapes_and_skins(page):
     assert not page.evaluate("tbOps.some(o => o.cmd === 'start_drawer_open_settings' || o.cmd === 'taskbar_tray_action')")
     controls.get_by_text("Quit Start Up").click()
     assert page.evaluate("tbOps.some(o => o.cmd === 'taskbar_tray_action' && o.action === 'quit')")
+
+    closed = page.locator("[data-app-name='File Explorer']")
+    expect(closed).to_have_attribute("data-running", "false")
+    expect(closed.locator(".ti-app-indicator")).to_have_count(0)
+    closed.click()
+    assert page.evaluate("tbOps.some(o => o.cmd === 'start_drawer_launch' && o.target.endsWith('explorer.exe'))")
 
     # Mini media control syncs from media:state and sends exact Rust MediaAction serde keys
     expect(page.locator("[data-testid='ti-media-pill']")).to_be_visible()
@@ -346,6 +353,15 @@ def test_taskbar_island_wave_icons_media_status_shapes_and_skins(page):
     )
     mono_filter = page.evaluate("getComputedStyle(document.querySelector('.ti-app-icon-img')).filter")
     assert "grayscale" in mono_filter, f"expected grayscale filter in monochrome mode, got {mono_filter!r}"
+
+    page.evaluate(r"""qa.emit('taskbar:apps', [
+        {name:'Store',target:'shell:AppsFolder\\Store!App',pinned:true,running:false,window_count:0,windows:[]},
+        {name:'Edge',target:'msedge.exe',pinned:true,running:true,window_count:1,windows:[{hwnd:8}],hwnd:8}
+    ])""")
+    expect(page.locator(".ti-app-btn")).to_have_count(2)
+    expect(page.locator(".ti-app-btn").first).to_have_attribute("data-app-name","Store")
+    page.locator(".ti-app-btn").first.click()
+    assert page.evaluate("tbOps.some(o => o.target?.endsWith('Store!App'))")
 
     # Auto-Slim collapse -> hover bottom strip expands cleanly back to full Island
     page.evaluate("qa.emit('taskbar:slim', true)")

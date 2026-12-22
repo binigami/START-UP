@@ -93,6 +93,9 @@ pub fn backoff_duration(attempt: u32) -> Duration {
 }
 
 pub trait BridgeStream: Read + Write + Send + 'static {
+    fn usb_serial(&self) -> Option<&str> {
+        None
+    }
     fn set_io_timeouts(&self, _read: Duration, _write: Duration) {}
 }
 
@@ -136,6 +139,9 @@ impl Write for UsbAdbStream {
 
 #[cfg(windows)]
 impl BridgeStream for UsbAdbStream {
+    fn usb_serial(&self) -> Option<&str> {
+        Some(&self.serial)
+    }
     fn set_io_timeouts(&self, read: Duration, write: Duration) {
         let _ = self.inner.set_read_timeout(Some(read));
         let _ = self.inner.set_write_timeout(Some(write));

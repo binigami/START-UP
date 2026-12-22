@@ -106,7 +106,7 @@ const TASKBAR_AL_VALUE: &str = "TaskbarAl";
 
 const HOTKEY_START_DRAWER: i32 = 0x51B1;
 const VK_SPACE_KEY: u32 = 0x20;
-const VK_NONAME_MASK: u16 = 0xFC;
+const INPUT_TAG: usize = 0x5354574e;
 const MAX_ICON_CACHE: usize = 512;
 
 /// Height (in logical DIPs) of the Floating Island Taskbar window including top transparent
@@ -223,9 +223,8 @@ static PANIC_HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
 static ICON_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
 static WIN_HOOK_APP: Mutex<Option<AppHandle>> = Mutex::new(None);
 static WIN_HOOK_STATE: Mutex<WinKeyStateMachine> = Mutex::new(WinKeyStateMachine {
-    win_down: false,
-    win_vk: 0,
-    combo_used: false,
+    win_held: None,
+    chord_forwarded: false,
 });
 
 /// RAII guard for per-thread COM initialization (balanced `CoInitializeEx` / `CoUninitialize`).
@@ -1825,7 +1824,7 @@ fn scan_start_menu_dir(
 /// (`%AppData%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\*.lnk`)
 /// so existing pinned Windows apps appear automatically in our Island/Docked Taskbar and
 /// seed the Start Menu Pinned grid on first use.
-pub fn discover_windows_taskbar_pins() -> Vec<DiscoveredApp> {
+fn shortcut_pins() -> Vec<DiscoveredApp> {
     let Ok(ad) = std::env::var("APPDATA") else {
         return Vec::new();
     };
@@ -1840,9 +1839,6 @@ pub fn discover_windows_taskbar_pins() -> Vec<DiscoveredApp> {
         return out;
     };
     for entry in entries.flatten() {
-        if out.len() >= 32 {
-            break;
-        }
         let path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
@@ -1880,19 +1876,174 @@ pub fn discover_windows_taskbar_pins() -> Vec<DiscoveredApp> {
     out
 }
 
+/// Resolve the shortcut for matching only. Launch the original link so that
+/// its arguments, working directory and custom icon remain intact.
+pub fn shortcut_executable(target: &str) -> Option<String> {
+    use windows::{
+        core::{Interface, PCWSTR},
+        Win32::{
+            System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ},
+            UI::Shell::{IShellLinkW, ShellLink},
+        },
+    };
+    if !target.to_ascii_lowercase().ends_with(".lnk") {
+        return None;
+    }
+    let _com = ComThreadGuard::new();
+    let mut buf = [0u16; 1024];
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = link.cast().ok()?;
+        file.Load(PCWSTR(wide_null(target).as_ptr()), STGM_READ)
+            .ok()?;
+        link.GetPath(&mut buf, null_mut(), 0).ok()?;
+    }
+    let path = String::from_utf16_lossy(&buf[..buf.iter().position(|ch| *ch == 0)?]).to_lowercase();
+    path.ends_with(".exe").then_some(path)
+}
+
+fn shell_name(
+    item: &windows::Win32::UI::Shell::IShellItem,
+    kind: windows::Win32::UI::Shell::SIGDN,
+) -> Option<String> {
+    unsafe {
+        let ptr = item.GetDisplayName(kind).ok()?;
+        if ptr.is_null() {
+            return None;
+        }
+        let value = ptr.to_string().ok();
+        windows_sys::Win32::System::Com::CoTaskMemFree(ptr.0.cast());
+        value
+    }
+}
+
+fn taskband_bytes() -> Option<Vec<u8>> {
+    let mut key = null_mut();
+    let path = wide_null(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband");
+    let value = wide_null("Favorites");
+    let mut kind = 0;
+    let mut size = 0;
+    unsafe {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            path.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut key,
+        ) != ERROR_SUCCESS
+            || key.is_null()
+        {
+            return None;
+        }
+        let _guard = RegKeyGuard(key);
+        if RegQueryValueExW(
+            key,
+            value.as_ptr(),
+            null_mut(),
+            &mut kind,
+            null_mut(),
+            &mut size,
+        ) != ERROR_SUCCESS
+            || kind != windows_sys::Win32::System::Registry::REG_BINARY
+            || size > 4 * 1024 * 1024
+        {
+            return None;
+        }
+        let mut data = vec![0; size as usize];
+        if RegQueryValueExW(
+            key,
+            value.as_ptr(),
+            null_mut(),
+            &mut kind,
+            data.as_mut_ptr(),
+            &mut size,
+        ) != ERROR_SUCCESS
+        {
+            return None;
+        }
+        data.truncate(size as usize);
+        Some(data)
+    }
+}
+
+fn taskband_pidls(mut bytes: &[u8]) -> Vec<&[u8]> {
+    let mut items = Vec::new();
+    while bytes.len() >= 5 && bytes[0] == 0 {
+        let len = u32::from_le_bytes(bytes[1..5].try_into().unwrap()) as usize;
+        bytes = &bytes[5..];
+        let Some(pidl) = bytes.get(..len) else { break };
+        bytes = &bytes[len..];
+        let mut rest = pidl;
+        while rest.len() >= 2 {
+            let cb = u16::from_le_bytes([rest[0], rest[1]]) as usize;
+            if cb == 0 && rest.len() == 2 && len > 2 {
+                items.push(pidl);
+                break;
+            }
+            if cb < 2 || cb > rest.len() {
+                break;
+            }
+            rest = &rest[cb..];
+        }
+    }
+    items
+}
+
+pub fn discover_windows_taskbar_pins() -> Vec<DiscoveredApp> {
+    use windows::Win32::UI::Shell::{
+        IShellItem, SHCreateItemFromIDList, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH,
+        SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    };
+    let _com = ComThreadGuard::new();
+    let shortcuts = shortcut_pins();
+    let catalog = discover_start_menu_apps();
+    let data = taskband_bytes().unwrap_or_default();
+    let mut pins = Vec::new();
+    for pidl in taskband_pidls(&data) {
+        // Own aligned storage until the Shell finishes consuming the validated PIDL.
+        let aligned: Vec<u16> = pidl
+            .chunks(2)
+            .map(|p| u16::from_le_bytes([p[0], *p.get(1).unwrap_or(&0)]))
+            .collect();
+        let Ok(item) = (unsafe { SHCreateItemFromIDList::<IShellItem>(aligned.as_ptr().cast()) })
+        else {
+            continue;
+        };
+        let Some(display) = shell_name(&item, SIGDN_NORMALDISPLAY) else {
+            continue;
+        };
+        let name = display.trim_end_matches(".lnk");
+        let absolute = shell_name(&item, SIGDN_DESKTOPABSOLUTEPARSING).unwrap_or_default();
+        let relative = shell_name(&item, SIGDN_PARENTRELATIVEPARSING).unwrap_or_default();
+        let file = shell_name(&item, SIGDN_FILESYSPATH)
+            .or_else(|| Some(absolute.clone()))
+            .filter(|p| {
+                crate::settings::taskbar_fields::is_safe_app_target(p) && Path::new(p).is_file()
+            });
+        let matched = shortcuts.iter().chain(catalog.iter()).find(|app| {
+            let id = app.target.rsplit('\\').next().unwrap_or_default();
+            app.name.eq_ignore_ascii_case(name)
+                || (!id.is_empty() && (relative.eq_ignore_ascii_case(id) || absolute.ends_with(id)))
+        });
+        if let Some(target) = file.or_else(|| matched.map(|a| a.target.clone())) {
+            pins.push(DiscoveredApp {
+                name: matched.map_or_else(|| name.to_string(), |a| a.name.clone()),
+                target,
+                category: "Taskbar".into(),
+            });
+        }
+    }
+    pins.extend(shortcuts);
+    let mut seen = HashSet::new();
+    pins.retain(|p| seen.insert(p.name.trim().to_lowercase()));
+    pins
+}
+
 fn apps_folder_items() -> windows::core::Result<Vec<DiscoveredApp>> {
     use windows::Win32::UI::Shell::{
         BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, SHGetKnownFolderItem,
-        KF_FLAG_DEFAULT, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+        KF_FLAG_DEFAULT, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
     };
-    fn name(item: &IShellItem, kind: SIGDN) -> Option<String> {
-        unsafe {
-            let ptr = item.GetDisplayName(kind).ok()?;
-            let value = ptr.to_string().ok();
-            windows_sys::Win32::System::Com::CoTaskMemFree(ptr.0.cast());
-            value
-        }
-    }
     let _com = ComThreadGuard::new();
     let mut apps = Vec::new();
     unsafe {
@@ -1907,8 +2058,8 @@ fn apps_folder_items() -> windows::core::Result<Vec<DiscoveredApp>> {
                 break;
             };
             let (Some(display), Some(id)) = (
-                name(&item, SIGDN_NORMALDISPLAY),
-                name(&item, SIGDN_PARENTRELATIVEPARSING),
+                shell_name(&item, SIGDN_NORMALDISPLAY),
+                shell_name(&item, SIGDN_PARENTRELATIVEPARSING),
             ) else {
                 continue;
             };
@@ -2043,42 +2194,49 @@ pub fn execute_power_action(action: &str) -> Result<(), String> {
     }
 }
 
-/// Pure state machine tracking solo `VK_LWIN` / `VK_RWIN` taps vs. `Win+<key>` combos.
-/// Returns `true` ONLY when a solo `Win` key-up occurs with no intervening keys or mouse clicks.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct WinKeyStateMachine {
-    pub win_down: bool,
-    win_vk: u32,
-    pub combo_used: bool,
+#[derive(Default)]
+struct WinKeyStateMachine {
+    win_held: Option<u16>,
+    chord_forwarded: bool,
 }
-
+#[derive(Debug, PartialEq)]
+enum KeyAction {
+    Pass,
+    Swallow,
+    Forward(u16),
+    Toggle,
+}
 impl WinKeyStateMachine {
-    pub fn on_key_event(&mut self, is_down: bool, vk: u32, mouse_down: bool) -> bool {
-        let is_win = vk == VK_LWIN as u32 || vk == VK_RWIN as u32;
-        if is_down {
-            if is_win {
-                if !self.win_down {
-                    self.win_down = true;
-                    self.win_vk = vk;
-                    self.combo_used = mouse_down;
-                } else if self.win_vk != vk || mouse_down {
-                    self.combo_used = true;
-                }
-            } else if self.win_down {
-                self.combo_used = true;
-            }
-            false
-        } else if is_win && self.win_down {
-            let solo = self.win_vk == vk && !self.combo_used && !mouse_down;
-            self.win_down = false;
-            self.combo_used = false;
-            solo
-        } else {
-            false
+    fn event(&mut self, down: bool, vk: u16, injected: bool) -> KeyAction {
+        use KeyAction::*;
+        if injected {
+            return Pass;
         }
+        if matches!(vk, VK_LWIN | VK_RWIN) {
+            if down {
+                if self.win_held.is_none() {
+                    self.win_held = Some(vk);
+                    self.chord_forwarded = false;
+                }
+                return Swallow;
+            }
+            if self.win_held == Some(vk) {
+                self.win_held = None;
+                return if std::mem::take(&mut self.chord_forwarded) {
+                    Pass
+                } else {
+                    Toggle
+                };
+            }
+        } else if down && !self.chord_forwarded {
+            if let Some(win) = self.win_held {
+                self.chord_forwarded = true;
+                return Forward(win);
+            }
+        }
+        Pass
     }
 }
-
 fn key_input(vk: u16, flags: u32) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
@@ -2086,6 +2244,7 @@ fn key_input(vk: u16, flags: u32) -> INPUT {
             ki: KEYBDINPUT {
                 wVk: vk,
                 dwFlags: flags,
+                dwExtraInfo: INPUT_TAG,
                 ..Default::default()
             },
         },
@@ -2100,14 +2259,6 @@ fn inject_keys(inputs: &[INPUT]) -> bool {
             std::mem::size_of::<INPUT>() as i32,
         ) == inputs.len() as u32
     }
-}
-
-fn send_win_suppress_mask(win: u16) -> bool {
-    inject_keys(&[
-        key_input(VK_NONAME_MASK, 0),
-        key_input(VK_NONAME_MASK, KEYEVENTF_KEYUP),
-        key_input(win, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
-    ])
 }
 
 pub fn open_tray_overflow() -> Result<(), String> {
@@ -2159,55 +2310,77 @@ pub fn open_tray_overflow() -> Result<(), String> {
     }
 }
 
-unsafe extern "system" fn win_key_ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && lparam != 0 {
-        let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
-        if (kb.flags & LLKHF_INJECTED) == 0 {
-            let msg = wparam as u32;
-            let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
-            let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
-            if is_down || is_up {
-                let mouse_down = pointer_pressed();
-                // Also preserve chords whose modifier was already held before Win.
-                let held = mouse_down
-                    || [0x10, 0x11, 0x12]
-                        .iter()
-                        .any(|&vk| GetAsyncKeyState(vk) < 0);
-                let trigger_solo = {
-                    let mut st = WIN_HOOK_STATE.lock().unwrap_or_else(|e| e.into_inner());
-                    st.on_key_event(is_down, kb.vkCode, held)
-                };
-                // Only swallow the physical release once its replacement was queued.
-                let vk = kb.vkCode as u16;
-                if trigger_solo && send_win_suppress_mask(vk) {
-                    if let Some(handle) = WIN_HOOK_APP
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone()
-                    {
-                        let _ = std::thread::Builder::new()
-                            .name("start-drawer-winkey".into())
-                            .spawn(move || {
-                                // The hook runs before Windows commits asynchronous key state.
-                                // Check on the worker, never wait or inject a second release on a new tap.
-                                std::thread::sleep(std::time::Duration::from_millis(20));
-                                if GetAsyncKeyState(vk as i32) < 0
-                                    && !WIN_HOOK_STATE
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .win_down
-                                {
-                                    eprintln!("[taskbar] Windows key release still pending");
-                                }
-                                let _ = crate::taskbar::toggle_start_drawer(&handle);
-                            });
-                    }
-                    return 1;
-                }
+fn deferred_event(down: bool, vk: u16, injected: bool) -> bool {
+    if injected {
+        return false;
+    }
+    let action = WIN_HOOK_STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .event(down, vk, false);
+    match action {
+        KeyAction::Pass => false,
+        KeyAction::Swallow => true,
+        KeyAction::Forward(win) => {
+            if !inject_keys(&[key_input(win, KEYEVENTF_EXTENDEDKEY)]) {
+                // Do not turn a blocked shortcut into a solo tap.
+                WIN_HOOK_STATE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .win_held = None;
             }
+            false
+        }
+        KeyAction::Toggle => {
+            if let Some(app) = WIN_HOOK_APP
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+            {
+                let _ = std::thread::Builder::new()
+                    .name("start-drawer-winkey".into())
+                    .spawn(move || {
+                        let _ = crate::taskbar::toggle_start_drawer(&app);
+                    });
+            }
+            true
         }
     }
-    CallNextHookEx(null_mut(), code, wparam, lparam)
+}
+
+unsafe extern "system" fn win_mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    if code >= 0
+        && l != 0
+        && matches!(
+            w as u32,
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+        )
+    {
+        let event = &*(l as *const MSLLHOOKSTRUCT);
+        deferred_event(
+            true,
+            0,
+            event.flags & LLMHF_INJECTED != 0 || event.dwExtraInfo == INPUT_TAG,
+        );
+    }
+    CallNextHookEx(null_mut(), code, w, l)
+}
+unsafe extern "system" fn win_key_ll_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code >= 0 && l != 0 {
+        let kb = &*(l as *const KBDLLHOOKSTRUCT);
+        let msg = w as u32;
+        if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP)
+            && deferred_event(
+                matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN),
+                kb.vkCode as u16,
+                kb.flags & LLKHF_INJECTED != 0 || kb.dwExtraInfo == INPUT_TAG,
+            )
+        {
+            return 1;
+        }
+    }
+    CallNextHookEx(null_mut(), code, w, l)
 }
 
 /// Listens for the global `Alt+Space` hotkey and/or solo Windows-key (`WH_KEYBOARD_LL`) hook
@@ -2238,6 +2411,7 @@ pub fn listen_start_hotkey(
         }
 
         let mut hhook: HHOOK = null_mut();
+        let mut mouse: HHOOK = null_mut();
         if enable_win_key {
             {
                 let mut st = WIN_HOOK_STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -2248,6 +2422,18 @@ pub fn listen_start_hotkey(
                 *g = Some(app.clone());
             }
             hhook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(win_key_ll_proc), null_mut(), 0);
+            if !hhook.is_null() {
+                mouse = SetWindowsHookExW(
+                    windows_sys::Win32::UI::WindowsAndMessaging::WH_MOUSE_LL,
+                    Some(win_mouse_proc),
+                    null_mut(),
+                    0,
+                );
+                if mouse.is_null() {
+                    UnhookWindowsHookEx(hhook);
+                    hhook = null_mut();
+                }
+            }
             if hhook.is_null() {
                 let mut g = WIN_HOOK_APP.lock().unwrap_or_else(|e| e.into_inner());
                 *g = None;
@@ -2281,6 +2467,7 @@ pub fn listen_start_hotkey(
         }
 
         if !hhook.is_null() {
+            let _ = UnhookWindowsHookEx(mouse);
             let _ = UnhookWindowsHookEx(hhook);
             let mut g = WIN_HOOK_APP.lock().unwrap_or_else(|e| e.into_inner());
             *g = None;
@@ -2462,30 +2649,50 @@ mod tests {
     }
 
     #[test]
-    fn win_key_state_machine_only_triggers_on_solo_tap() {
-        let mut sm = WinKeyStateMachine::default();
-        // Solo Win down + up -> triggers Start Menu
-        assert!(!sm.on_key_event(true, VK_LWIN as u32, false));
-        assert!(sm.on_key_event(false, VK_LWIN as u32, false));
+    fn deferred_win_open_close_chords_and_injected_filter() {
+        use KeyAction::*;
+        let mut state = WinKeyStateMachine::default();
+        for win in [VK_LWIN, VK_LWIN, VK_RWIN, VK_RWIN] {
+            assert_eq!(state.event(true, win, false), Swallow);
+            assert_eq!(state.event(true, win, false), Swallow);
+            assert_eq!(state.event(true, 68, true), Pass);
+            assert_eq!(state.event(false, win, false), Toggle);
+            assert_eq!(state.win_held, None);
+        }
+        for vk in [68, 69, 76, 0, 16, 37] {
+            assert_eq!(state.event(true, VK_LWIN, false), Swallow);
+            assert_eq!(state.event(true, vk, false), Forward(VK_LWIN));
+            assert_eq!(state.event(true, VK_LWIN, true), Pass);
+            assert_eq!(state.event(true, vk, false), Pass);
+            assert_eq!(state.event(false, VK_LWIN, false), Pass);
+            assert!(!state.chord_forwarded && state.win_held.is_none());
+        }
+    }
 
-        // A second solo tap closes the drawer and must be suppressed too.
-        assert!(!sm.on_key_event(true, VK_LWIN as u32, false));
-        assert!(sm.on_key_event(false, VK_LWIN as u32, false));
-        assert!(!sm.win_down);
-        assert!(!sm.on_key_event(true, VK_LWIN as u32, false));
-        assert!(!sm.on_key_event(true, VK_RWIN as u32, false));
-        assert!(!sm.on_key_event(false, VK_RWIN as u32, false));
-        assert!(!sm.on_key_event(false, VK_LWIN as u32, false));
-
-        // Win + D combo -> does NOT trigger Start Menu
-        assert!(!sm.on_key_event(true, VK_LWIN as u32, false));
-        assert!(!sm.on_key_event(true, 'D' as u32, false));
-        assert!(!sm.on_key_event(false, 'D' as u32, false));
-        assert!(!sm.on_key_event(false, VK_LWIN as u32, false));
-
-        // Win + mouse click -> does NOT trigger Start Menu
-        assert!(!sm.on_key_event(true, VK_RWIN as u32, false));
-        assert!(!sm.on_key_event(false, VK_RWIN as u32, true));
+    #[test]
+    fn taskband_record_bounds() {
+        let valid = [0, 6, 0, 0, 0, 4, 0, 1, 2, 0, 0, 255];
+        assert_eq!(taskband_pidls(&valid).len(), 1);
+        for i in 0..11 {
+            assert!(taskband_pidls(&valid[..i]).is_empty());
+        }
+        for (i, v) in [(1, 255), (5, 1), (5, 255), (9, 2)] {
+            let mut bad = valid;
+            bad[i] = v;
+            assert!(taskband_pidls(&bad).is_empty());
+        }
+        if std::env::var_os("STARTUP_TEST_APPS_FOLDER").is_some() {
+            let bytes = taskband_bytes().unwrap_or_default();
+            let pins = discover_windows_taskbar_pins();
+            eprintln!(
+                "Taskband records {}, resolved with shortcuts {}",
+                taskband_pidls(&bytes).len(),
+                pins.len()
+            );
+            if !bytes.is_empty() {
+                assert!(!pins.is_empty());
+            }
+        }
     }
 
     #[test]

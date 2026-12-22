@@ -20,15 +20,14 @@ pub fn validate_clipboard_image(bytes: &[u8]) -> Option<(&'static str, u32, u32,
     if bytes.is_empty() || bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
         return None;
     }
-    let (mime, fmt) = if bytes.len() >= 8
-        && bytes[0..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-    {
-        ("image/png", image::ImageFormat::Png)
-    } else if bytes.len() >= 3 && bytes[0..3] == [0xFF, 0xD8, 0xFF] {
-        ("image/jpeg", image::ImageFormat::Jpeg)
-    } else {
-        return None;
-    };
+    let (mime, fmt) =
+        if bytes.len() >= 8 && bytes[0..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
+            ("image/png", image::ImageFormat::Png)
+        } else if bytes.len() >= 3 && bytes[0..3] == [0xFF, 0xD8, 0xFF] {
+            ("image/jpeg", image::ImageFormat::Jpeg)
+        } else {
+            return None;
+        };
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), fmt);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
@@ -145,6 +144,41 @@ impl ClipboardVault {
 
     pub fn remove_entry(&mut self, target_id: &str) {
         self.history.retain(|e| e.id() != target_id);
+        if self
+            .last_clipboard
+            .as_ref()
+            .is_some_and(|item| item.id == target_id)
+        {
+            self.last_clipboard = self.history.first().map(|entry| match entry {
+                PhoneClipboardEntry::Text {
+                    id,
+                    text,
+                    timestamp,
+                    sensitive,
+                    direction,
+                } => PhoneClipboardItem {
+                    id: id.clone(),
+                    text: text.clone(),
+                    timestamp: *timestamp,
+                    sensitive: *sensitive,
+                    direction: direction.clone(),
+                },
+                PhoneClipboardEntry::Image {
+                    id,
+                    width,
+                    height,
+                    timestamp,
+                    direction,
+                    ..
+                } => PhoneClipboardItem {
+                    id: id.clone(),
+                    text: format!("Image {width}x{height}"),
+                    timestamp: *timestamp,
+                    sensitive: false,
+                    direction: direction.clone(),
+                },
+            });
+        }
     }
 
     pub fn find_for_copy(&self, target_id: Option<&str>) -> Option<PhoneClipboardEntry> {
@@ -158,7 +192,7 @@ impl ClipboardVault {
                         id: "latest".into(),
                         text: c.text.clone(),
                         timestamp: c.timestamp,
-                        sensitive: false,
+                        sensitive: c.sensitive,
                         direction: c.direction.clone(),
                     })
             })

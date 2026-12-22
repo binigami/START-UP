@@ -345,7 +345,7 @@ pub fn copy(content: &Content) -> Result<(), String> {
 
 pub enum PastePayload {
     Text(String),
-    Image(Vec<u8>),
+    Image(std::sync::Arc<Vec<u8>>),
 }
 
 fn image_formats_from_bytes(raw: &[u8]) -> Result<Vec<(u32, Vec<u8>)>, String> {
@@ -393,35 +393,92 @@ pub fn copy_image_bytes(raw: &[u8]) -> Result<(), String> {
     write_formats(&formats)
 }
 
-fn snapshot_clipboard() -> Vec<(u32, Vec<u8>)> {
-    const MAX_SNAP_TEXT: usize = 512 * 1024;
-    const MAX_SNAP_IMG: usize = 8 * 1024 * 1024;
-    let mut saved = Vec::new();
-    unsafe {
-        let hwnd = hidden();
-        if hwnd.is_null() {
-            return saved;
+const PROTECTED: &str =
+    "PC clipboard holds protected/large content \u{2014} copy from Phone Vault instead";
+const SNAP_LIMIT: usize = 16 * 1024 * 1024;
+type Formats = Vec<(u32, Vec<u8>)>;
+struct PasteWindow(windows_sys::Win32::Foundation::HWND);
+impl Drop for PasteWindow {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.0);
         }
-        if open(hwnd) {
-            if let Some(txt) = bytes(13, MAX_SNAP_TEXT) {
-                saved.push((13, txt));
-            } else {
-                let png_fmt = format("PNG");
-                if let Some(png) = bytes(png_fmt, MAX_SNAP_IMG) {
-                    saved.push((png_fmt, png));
-                }
-                if let Some(dib) = bytes(8, MAX_SNAP_IMG) {
-                    saved.push((8, dib));
-                }
-            }
+    }
+}
+struct ClipboardLock;
+impl Drop for ClipboardLock {
+    fn drop(&mut self) {
+        unsafe {
             CloseClipboard();
         }
-        DestroyWindow(hwnd);
     }
-    saved
 }
 
-fn send_ctrl_v() {
+fn preservable(kind: u32) -> bool {
+    // HGLOBAL formats only. Never serialize GDI handles or owner-display objects.
+    matches!(
+        kind,
+        1 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 15 | 16 | 17 | 0xc000..=0xffff
+    )
+}
+fn snapshot_clipboard() -> Result<Formats, String> {
+    use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
+    let mut saved = Vec::new();
+    let mut kind = 0;
+    let mut left = SNAP_LIMIT;
+    loop {
+        unsafe {
+            SetLastError(0);
+            kind = EnumClipboardFormats(kind);
+        }
+        if kind == 0 {
+            if unsafe { GetLastError() } != 0 {
+                return Err(PROTECTED.into());
+            }
+            return Ok(saved);
+        }
+        // Windows synthesizes CF_BITMAP for DIB sources, including PNG screenshots.
+        if kind == 2 && saved.iter().any(|(k, _)| matches!(*k, 8 | 17)) {
+            continue;
+        }
+        if !preservable(kind) {
+            return Err(PROTECTED.into());
+        }
+        let data = bytes(kind, left).ok_or(PROTECTED)?;
+        left -= data.len();
+        saved.push((kind, data));
+    }
+}
+fn restore_formats(saved: &Formats) -> Result<(), String> {
+    if unsafe { EmptyClipboard() } == 0 {
+        return Err("Could not restore PC clipboard".into());
+    }
+    let mut ok = true;
+    for (k, data) in saved {
+        ok &= put(*k, data);
+    }
+    OWN.store(
+        unsafe { GetClipboardSequenceNumber() },
+        std::sync::atomic::Ordering::Release,
+    );
+    if ok {
+        Ok(())
+    } else {
+        Err("Could not restore all PC clipboard formats".into())
+    }
+}
+fn still_ours(before: u32, now: u32) -> bool {
+    before != 0 && before == now
+}
+#[test]
+fn clipboard_sequence_and_handle_refusal() {
+    assert!(still_ours(4, 4));
+    assert!(!still_ours(4, 5));
+    assert!(!still_ours(0, 0));
+    assert!(!preservable(2) && !preservable(14) && !preservable(0x80));
+    assert!(preservable(13) && preservable(15) && preservable(0xc001));
+}
+fn send_ctrl_v() -> Result<(), String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
         VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RMENU, VK_RSHIFT, VK_SHIFT, VK_V,
@@ -457,11 +514,15 @@ fn send_ctrl_v() {
         if !ctrl_held {
             inputs.push(make_key(VK_CONTROL, true));
         }
-        SendInput(
+        if SendInput(
             inputs.len() as u32,
             inputs.as_ptr(),
             std::mem::size_of::<INPUT>() as i32,
-        );
+        ) != inputs.len() as u32
+        {
+            return Err("Windows blocked paste into the active app".into());
+        }
+        Ok(())
     }
 }
 
@@ -479,14 +540,45 @@ pub fn paste_restore_safe(payload: PastePayload) -> Result<(), String> {
         )],
         PastePayload::Image(raw) => image_formats_from_bytes(&raw)?,
     };
-    let saved = snapshot_clipboard();
-    write_formats(&formats)?;
-    send_ctrl_v();
-    std::thread::sleep(std::time::Duration::from_millis(120));
-    if !saved.is_empty() {
-        let _ = write_formats(&saved);
+    static PASTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _serial = PASTE.lock().map_err(|_| PROTECTED)?;
+    let before = unsafe { GetClipboardSequenceNumber() };
+    let hwnd = PasteWindow(hidden());
+    if hwnd.0.is_null() || !open(hwnd.0) {
+        return Err(PROTECTED.into());
     }
-    Ok(())
+    let lock = ClipboardLock;
+    let saved = snapshot_clipboard()?;
+    if !still_ours(before, unsafe { GetClipboardSequenceNumber() })
+        || unsafe { EmptyClipboard() } == 0
+    {
+        return Err(PROTECTED.into());
+    }
+    let marker = format("ExcludeClipboardContentFromMonitorProcessing");
+    if marker == 0
+        || !put(marker, &1u32.to_le_bytes())
+        || !formats.iter().all(|(k, data)| put(*k, data))
+    {
+        restore_formats(&saved)?;
+        return Err("Temporary clipboard write failed".into());
+    }
+    let ours = unsafe { GetClipboardSequenceNumber() };
+    OWN.store(ours, std::sync::atomic::Ordering::Release);
+    drop(lock);
+    let injected = if still_ours(ours, unsafe { GetClipboardSequenceNumber() }) {
+        send_ctrl_v()
+    } else {
+        Err("Clipboard changed before paste".into())
+    };
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    if !open(hwnd.0) {
+        return Err("Clipboard busy during restore".into());
+    }
+    let _lock = ClipboardLock;
+    if still_ours(ours, unsafe { GetClipboardSequenceNumber() }) {
+        restore_formats(&saved)?;
+    }
+    injected
 }
 
 #[test]

@@ -3,6 +3,7 @@ import { call, sub } from "./studio101";
 
 export interface PhoneSettings {
   phone_bridge_enabled: boolean;
+  phone_clipboard_hotkeys_enabled: boolean;
   phone_auto_clipboard: boolean;
   phone_notifications_enabled: boolean;
   pc_notifications_enabled: boolean;
@@ -12,6 +13,7 @@ export interface PhoneSettings {
 
 export const phoneDefaults: PhoneSettings = {
   phone_bridge_enabled: true,
+  phone_clipboard_hotkeys_enabled: true,
   phone_auto_clipboard: false,
   phone_notifications_enabled: true,
   pc_notifications_enabled: true,
@@ -103,7 +105,11 @@ export interface PhoneBridgeSnapshot {
     thumb_data_url: string;
   }>;
   gallery_has_more: boolean;
+  pending_handoffs?: {op_id: string; url: string; title: string}[];
+  ring_error?: string | null;
   last_clipboard: {
+    id?: string;
+    sensitive?: boolean;
     text: string;
     timestamp: number;
     direction?: "from_phone" | "from_pc" | string;
@@ -157,6 +163,7 @@ export const previewPhoneSnapshot: PhoneBridgeSnapshot = {
 };
 
 export const phoneBridgeApi = {
+  taskbarCount: () => call<number>("taskbar_phone_count"),
   async state(): Promise<PhoneBridgeSnapshot> {
     if (browserPreview) return previewPhoneSnapshot;
     return call<PhoneBridgeSnapshot>("phone_bridge_state");

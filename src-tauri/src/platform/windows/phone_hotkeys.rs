@@ -58,7 +58,11 @@ pub fn listen(app: AppHandle, ready: std::sync::mpsc::Sender<Result<u32, String>
                             });
                     }
                     HOTKEY_OPEN_VAULT => {
-                        let _ = app.emit("phone:open_clipboard_vault", serde_json::json!({}));
+                        let _ = app.emit_to(
+                            "notch",
+                            "phone:open_clipboard_vault",
+                            serde_json::json!({}),
+                        );
                     }
                     _ => {}
                 }

@@ -189,50 +189,73 @@ pub fn cleanup_removed_shelf_files(gallery_dir: &Path, removed_paths: &[PathBuf]
 
 /// Enforces the managed disk cap (default 256 MiB) on `phone_gallery/` by deleting the
 /// oldest non-protected regular files first. Never touches files outside `gallery_dir`.
-pub fn enforce_disk_budget(gallery_dir: &Path, max_bytes: u64, protect: Option<&Path>) -> usize {
-    let Ok(entries) = fs::read_dir(gallery_dir) else {
-        return 0;
-    };
-    let protect_canon = protect.and_then(|p| fs::canonicalize(p).ok());
-
-    let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
-    let mut total_bytes: u64 = 0;
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
+pub fn reserve_budget(
+    dir: &Path,
+    max: u64,
+    incoming: u64,
+    protected: &[PathBuf],
+    evicted: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    let full = "Gallery cache full (pinned items preserved) \u{2014} unpin or clear items";
+    let budget = max.checked_sub(incoming).ok_or(full)?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut total = 0u64;
+    let mut pinned = 0u64;
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
         if !meta.is_file() || crate::platform::storage::linked(&meta) {
             continue;
         }
-        let len = meta.len();
-        total_bytes = total_bytes.saturating_add(len);
-        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        files.push((path, len, mtime));
+        total = total.saturating_add(meta.len());
+        if protected.iter().any(|p| {
+            p == &path
+                || p.to_string_lossy()
+                    .eq_ignore_ascii_case(&path.to_string_lossy())
+                || fs::canonicalize(p)
+                    .is_ok_and(|canon| fs::canonicalize(&path).ok() == Some(canon))
+        }) {
+            pinned = pinned.saturating_add(meta.len());
+        } else {
+            files.push((
+                meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                path,
+                meta.len(),
+            ));
+        }
     }
-
-    if total_bytes <= max_bytes {
-        return 0;
+    if pinned > budget {
+        return Err(full.into());
     }
-
-    // Evict oldest files first.
-    files.sort_by_key(|(_, _, mtime)| *mtime);
-
-    let mut deleted = 0usize;
-    for (path, len, _) in files {
-        if total_bytes <= max_bytes {
+    files.sort_by_key(|entry| entry.0);
+    for (_, path, len) in files {
+        if total <= budget {
             break;
         }
-        if let Some(ref prot) = protect_canon {
-            if fs::canonicalize(&path).ok().as_ref() == Some(prot) {
-                continue;
-            }
-        }
         if fs::remove_file(&path).is_ok() {
-            total_bytes = total_bytes.saturating_sub(len);
-            deleted += 1;
+            evicted.push(path);
+            total = total.saturating_sub(len);
         }
     }
-    deleted
+    if total > budget {
+        Err(full.into())
+    } else {
+        Ok(())
+    }
+}
+
+#[test]
+fn pinned_budget_reserved_before_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("pin.png");
+    let q = dir.path().join("other.png");
+    fs::write(&p, [1; 8]).unwrap();
+    fs::write(&q, [2; 4]).unwrap();
+    let mut removed = Vec::new();
+    assert!(reserve_budget(dir.path(), 12, 5, std::slice::from_ref(&p), &mut removed).is_err());
+    assert!(q.exists());
+    reserve_budget(dir.path(), 12, 4, std::slice::from_ref(&p), &mut removed).unwrap();
+    assert!(p.exists());
+    assert_eq!(removed, [q]);
 }

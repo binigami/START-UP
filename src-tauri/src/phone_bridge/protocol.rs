@@ -71,10 +71,7 @@ pub fn sanitize_icon_data_url(raw: Option<String>) -> Option<String> {
 pub fn sanitize_accent_hex(raw: Option<String>) -> Option<String> {
     let s = raw?.trim().to_string();
     let bytes = s.as_bytes();
-    if bytes.len() == 7
-        && bytes[0] == b'#'
-        && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
-    {
+    if bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit()) {
         Some(s)
     } else {
         None
@@ -104,6 +101,10 @@ pub struct PhoneNotification {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhoneClipboardItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub sensitive: bool,
     pub text: String,
     pub timestamp: u64,
     #[serde(default = "default_clipboard_direction")]
@@ -128,7 +129,7 @@ pub enum PhoneClipboardEntry {
         width: u32,
         height: u32,
         #[serde(skip)]
-        bytes: Vec<u8>,
+        bytes: std::sync::Arc<Vec<u8>>,
         thumb_data_url: String,
         timestamp: u64,
         #[serde(default = "default_clipboard_source")]
@@ -138,6 +139,15 @@ pub enum PhoneClipboardEntry {
     },
 }
 
+impl PhoneClipboardItem {
+    pub fn preview(&self) -> String {
+        if self.sensitive {
+            "Sensitive phone clip".into()
+        } else {
+            self.text.trim().chars().take(48).collect()
+        }
+    }
+}
 impl PhoneClipboardEntry {
     pub fn id(&self) -> &str {
         match self {
@@ -188,37 +198,31 @@ pub enum BridgeMessage {
     AuthError {
         reason: String,
     },
-    /// v2 6-digit OTP pairing request (accepted on both TCP LAN and Bluetooth RFCOMM).
-    PairOtpRequest {
-        otp: String,
-        phone_name: String,
-        #[serde(default)]
-        device_id: Option<String>,
-        #[serde(default)]
-        bt_mac: Option<String>,
+    PairOtpInit {
+        v: u8,
+        device_id: String,
+        device_name: String,
+        phone_pub_b64: String,
         phone_nonce_b64: String,
     },
-    /// v2 6-digit OTP pairing response — never transmits the pairing token in cleartext.
+    PairOtpChallenge {
+        v: u8,
+        pc_device_id: String,
+        pc_name: String,
+        pc_pub_b64: String,
+        pc_nonce_b64: String,
+    },
+    PairOtpVerify {
+        proof_b64: String,
+    },
     PairOtpResponse {
         ok: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pc_nonce_b64: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        encrypted_token_b64: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pc_name: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        device_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        bt_mac: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        bt_uuid: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        port: Option<u16>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        adb_port: Option<u16>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reason: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sealed_token_b64: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        nonce_b64: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pc_proof_b64: Option<String>,
     },
     Ping {
         ts: u64,
@@ -239,6 +243,8 @@ pub enum BridgeMessage {
         transport: TransportKind,
     },
     ClipboardPush {
+        #[serde(default)]
+        sensitive: bool,
         text: String,
         timestamp: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -416,7 +422,7 @@ pub fn encode_binary_body(header: &serde_json::Value, payload: &[u8]) -> io::Res
     Ok(out)
 }
 
-/// Writes a cleartext length-prefixed JSON frame (used ONLY for the v2 pre-encryption handshake).
+/// Writes a cleartext length-prefixed JSON frame (used for v2 authentication and v3 enrollment).
 pub fn write_cleartext_json_frame<W: Write>(writer: &mut W, msg: &BridgeMessage) -> io::Result<()> {
     let inner = encode_json_body(msg)?;
     let total_len = inner.len() as u32;
@@ -465,7 +471,7 @@ pub fn decode_frame_body(kind: u8, body: &[u8]) -> io::Result<WireFrame> {
     }
 }
 
-/// Reads a single cleartext frame (used ONLY for the v2 pre-encryption handshake).
+/// Reads a single cleartext frame (used for v2 authentication and v3 enrollment).
 pub fn read_cleartext_frame<R: Read>(reader: &mut R) -> io::Result<WireFrame> {
     let mut len_buf = [0u8; 4];
     reader.read_exact(&mut len_buf)?;
@@ -490,16 +496,4 @@ pub enum FramePoll {
     Progress,
     /// Socket read timed out / would block with zero new bytes (partial buffer preserved intact).
     WouldBlock,
-}
-
-/// Payload returned to the phone when a 6-digit OTP pairing handshake succeeds.
-#[derive(Debug, Clone)]
-pub struct OtpGrant {
-    pub token: String,
-    pub pc_name: String,
-    pub device_id: String,
-    pub bt_mac: Option<String>,
-    pub bt_uuid: String,
-    pub port: u16,
-    pub adb_port: u16,
 }
