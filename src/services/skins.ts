@@ -39,6 +39,14 @@ export interface SkinTokens {
   radius_scale: number;
 }
 
+export interface ExportedSkinResult {
+  path: string;
+  filename: string;
+  id: string;
+  name: string;
+  bytes: number;
+}
+
 export interface SkinSummary {
   id: string;
   name: string;
@@ -224,6 +232,54 @@ export const BUILTIN_SKINS: SkinSummary[] = [
     widgets: { card_bg: "rgba(8, 20, 14, 0.85)", card_border: "rgba(74, 248, 148, 0.36)", accent: "#3df58a", glow: "rgba(61, 245, 138, 0.48)", clock_style: "chrono-dial", radius_scale: 1.0 },
     taskbar: { tint_hex: "#081911", rim_accent: "#3df58a", glow: "rgba(61, 245, 138, 0.48)", drawer_bg: "rgba(8, 20, 14, 0.89)", drawer_border: "rgba(74, 248, 148, 0.38)", recommended_style: "acrylic", opacity: 0.60 },
   },
+  {
+    id: "neon-cyber",
+    name: "Neon Cyber",
+    author: "Start Up Studio",
+    version: "1.0.0",
+    category: "Synthwave",
+    description: "Electric cyan and hot magenta synthwave glass, neon horizon grid, and geometric cyber-visor notch.",
+    surfaces: ["notch", "dock", "settings", "wallpaper", "widgets", "taskbar"],
+    builtin: true,
+    tokens: {
+      accent: "#00f0ff",
+      accent_soft: "rgba(0, 240, 255, 0.24)",
+      surface_bg: "#0b0818",
+      surface_border: "rgba(255, 43, 214, 0.42)",
+      glow: "rgba(0, 240, 255, 0.52)",
+      radius_scale: 0.96,
+    },
+    notch: { label: "Cyber Visor", builtin_mascot: "neon-cyber" },
+    dock: { wheel_style: "synth-grid", rim_accent: "#ff2bd6", builtin_emblem: "neon-cyber" },
+    settings: { card_tint: "rgba(255, 43, 214, 0.08)", backdrop_style: "neon-synthwave" },
+    wallpaper: { media_kind: "css", builtin_preset: "neon-cyber", fit: "cover", label: "Neon Synthwave Grid" },
+    widgets: { card_bg: "rgba(11, 8, 24, 0.86)", card_border: "rgba(0, 240, 255, 0.40)", accent: "#00f0ff", glow: "rgba(255, 43, 214, 0.48)", clock_style: "cyber-hud", radius_scale: 0.96 },
+    taskbar: { tint_hex: "#120a24", rim_accent: "#00f0ff", glow: "rgba(255, 43, 214, 0.50)", drawer_bg: "rgba(11, 8, 24, 0.90)", drawer_border: "rgba(0, 240, 255, 0.42)", recommended_style: "acrylic", opacity: 0.62 },
+  },
+  {
+    id: "nord-frost",
+    name: "Nord Frost",
+    author: "Start Up Studio",
+    version: "1.0.0",
+    category: "Arctic Minimal",
+    description: "Minimalist arctic studio glass in frost-ice blue and slate-obsidian with aurora mist and crystalline diamond notch.",
+    surfaces: ["notch", "dock", "settings", "wallpaper", "widgets", "taskbar"],
+    builtin: true,
+    tokens: {
+      accent: "#88c0d0",
+      accent_soft: "rgba(136, 192, 208, 0.22)",
+      surface_bg: "#141923",
+      surface_border: "rgba(136, 192, 208, 0.34)",
+      glow: "rgba(129, 161, 193, 0.42)",
+      radius_scale: 1.04,
+    },
+    notch: { label: "Frost Crystal", builtin_mascot: "nord-frost" },
+    dock: { wheel_style: "arctic-ring", rim_accent: "#88c0d0", builtin_emblem: "nord-frost" },
+    settings: { card_tint: "rgba(136, 192, 208, 0.07)", backdrop_style: "arctic-studio" },
+    wallpaper: { media_kind: "css", builtin_preset: "nord-frost", fit: "cover", label: "Arctic Aurora Mist" },
+    widgets: { card_bg: "rgba(20, 25, 35, 0.84)", card_border: "rgba(136, 192, 208, 0.34)", accent: "#88c0d0", glow: "rgba(129, 161, 193, 0.42)", clock_style: "arctic-minimal", radius_scale: 1.04 },
+    taskbar: { tint_hex: "#161c26", rim_accent: "#88c0d0", glow: "rgba(136, 192, 208, 0.38)", drawer_bg: "rgba(20, 25, 35, 0.88)", drawer_border: "rgba(136, 192, 208, 0.34)", recommended_style: "acrylic", opacity: 0.56 },
+  },
 ];
 
 export function resolveBuiltinSurface(surface: ActiveSkinSurface, skinId: string): ResolvedSurfaceSkin {
@@ -272,6 +328,18 @@ export const skinsApi = {
       throw new Error("Importing .startskin archives is available in the desktop app.");
     }
     return call<SkinSummary | null>("skins_import_pick");
+  },
+  async exportPack(skinId: string): Promise<ExportedSkinResult | null> {
+    if (browserPreview) {
+      throw new Error("Exporting .startskin archives is available in the desktop app.");
+    }
+    return call<ExportedSkinResult | null>("skins_export_pack", { skinId });
+  },
+  async exportMix(name: string, author: string): Promise<ExportedSkinResult | null> {
+    if (browserPreview) {
+      throw new Error("Exporting mixed .startskin packs is available in the desktop app.");
+    }
+    return call<ExportedSkinResult | null>("skins_export_mix", { name, author });
   },
   async remove(id: string): Promise<SkinSlots> {
     if (browserPreview) return { ...defaultSkinSlots };

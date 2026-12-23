@@ -1304,7 +1304,19 @@ nav button[aria-current] svg {
     radial-gradient(ellipse at 38% 115%, rgba(16, 86, 52, 0.24), transparent 54%),
     #07100b;
 }
-.shell[data-skin-pack]:not([data-skin-pack="apex-gt"]):not([data-skin-pack="solar-ki"]):not([data-skin-pack="chrono-core"]) {
+.shell[data-skin-pack="neon-cyber"] {
+  background:
+    radial-gradient(ellipse at 84% -8%, rgba(0, 240, 255, 0.22), transparent 54%),
+    radial-gradient(ellipse at 26% 114%, rgba(255, 43, 214, 0.24), transparent 56%),
+    #090616;
+}
+.shell[data-skin-pack="nord-frost"] {
+  background:
+    radial-gradient(ellipse at 82% -10%, rgba(136, 192, 208, 0.22), transparent 56%),
+    radial-gradient(ellipse at 32% 114%, rgba(129, 161, 193, 0.18), transparent 54%),
+    #111620;
+}
+.shell[data-skin-pack]:not([data-skin-pack="apex-gt"]):not([data-skin-pack="solar-ki"]):not([data-skin-pack="chrono-core"]):not([data-skin-pack="neon-cyber"]):not([data-skin-pack="nord-frost"]) {
   background:
     radial-gradient(ellipse at 84% -10%, var(--skin-accent-soft, rgba(150, 175, 255, 0.2)), transparent 56%),
     var(--skin-surface-bg, var(--paper));
@@ -1394,6 +1406,49 @@ nav button[aria-current] svg {
 .skins-mix-summary b {
   color: #f4f6fc;
   font-weight: 600;
+}
+.skins-mix-export-btn {
+  padding: 6px 11px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  font-weight: 560;
+  background: color-mix(in srgb, var(--studio-accent, #96afff) 16%, rgba(255, 255, 255, 0.04));
+  border: 1px solid color-mix(in srgb, var(--studio-accent, #96afff) 42%, transparent);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.skins-mix-export-form {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(140px, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 11px;
+  border-radius: 10px;
+  border: 1px solid var(--stroke-control);
+  background: rgba(10, 12, 19, 0.66);
+}
+.skins-mix-field {
+  display: grid;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.skins-mix-field input {
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--stroke-control);
+  background: #14161e;
+  color: #f0f2f9;
+  font-size: 12px;
+}
+.skins-mix-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 .skins-slot-row {
   display: grid;
@@ -1531,6 +1586,7 @@ nav button[aria-current] svg {
   gap: 5px;
 }
 .skin-slot-btn,
+.skin-export-btn,
 .skin-delete-btn {
   padding: 4px 8px;
   border-radius: 7px;
@@ -1538,6 +1594,14 @@ nav button[aria-current] svg {
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--stroke-subtle);
   color: var(--muted);
+}
+.skin-export-btn {
+  color: #d6e4ff;
+  border-color: color-mix(in srgb, var(--card-accent, #96afff) 34%, var(--stroke-subtle));
+}
+.skin-export-btn:hover {
+  background: color-mix(in srgb, var(--card-accent, #96afff) 16%, rgba(255, 255, 255, 0.05));
+  color: #ffffff;
 }
 .skin-slot-btn.on {
   background: color-mix(in srgb, var(--card-accent, #96afff) 24%, transparent);
@@ -1677,6 +1741,26 @@ nav button[aria-current] svg {
     linear-gradient(rgba(61, 245, 138, 0.22) 1px, transparent 1px),
     linear-gradient(90deg, rgba(61, 245, 138, 0.22) 1px, transparent 1px);
   background-size: 20px 20px;
+}
+.wp-mini-frame[data-preset="neon-cyber"] .wp-mini-css {
+  background:
+    radial-gradient(ellipse at 50% 34%, rgba(255, 43, 214, 0.32), transparent 52%),
+    radial-gradient(ellipse at 50% 84%, rgba(0, 240, 255, 0.30), transparent 58%),
+    linear-gradient(175deg, #070512 0%, #160c30 56%, #090618 100%);
+}
+.wp-mini-frame[data-preset="neon-cyber"] .wp-mini-grid {
+  top: 44%;
+  opacity: 0.48;
+  background-image:
+    linear-gradient(rgba(0, 240, 255, 0.34) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 43, 214, 0.30) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+.wp-mini-frame[data-preset="nord-frost"] .wp-mini-css {
+  background:
+    radial-gradient(ellipse at 72% 18%, rgba(136, 192, 208, 0.28), transparent 56%),
+    radial-gradient(ellipse at 24% 84%, rgba(129, 161, 193, 0.22), transparent 56%),
+    linear-gradient(155deg, #10151f 0%, #192231 54%, #0d121a 100%);
 }
 .wp-mini-scrim {
   background: rgba(4, 6, 12, var(--wp-preview-dim, 0));

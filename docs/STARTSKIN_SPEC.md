@@ -26,7 +26,7 @@ A `.startskin` file is a standard ZIP archive containing a **100% declarative** 
   - Raster files whose magic bytes do not match their extension (verified via `image::guess_format`)
   - Video files whose container header does not match their extension (`.mp4` ISO BMFF `ftyp`, `.webm` EBML + `webm`)
   - Lottie `.json` files containing JavaScript expression keys (`"x"` strings) or script-like payloads (`<script`, `javascript:`, `foreignObject`)
-  - Any pack attempting to overwrite a built-in pack ID (`default`, `apex-gt`, `solar-ki`, `chrono-core`)
+  - Any pack attempting to overwrite a built-in pack ID (`default`, `apex-gt`, `solar-ki`, `chrono-core`, `neon-cyber`, `nord-frost`)
 
 ### Strict CSS Token Sanitizer
 All color tokens (`tokens.*`, `dock.rim_accent`, `settings.card_tint`, `widgets.card_bg`, `widgets.card_border`, `widgets.accent`, `widgets.glow`, `taskbar.tint_hex`, `taskbar.rim_accent`, `taskbar.glow`, `taskbar.drawer_bg`, `taskbar.drawer_border`) accept **only**:
@@ -96,7 +96,12 @@ Any token containing `;`, `{`, `}`, `@`, `url(`, `expression(`, `javascript:`, `
 ```
 
 ## Atomic Install & Storage Layout
-Validated user packs are staged in a temporary directory inside `<app_data>/skins/`, verified, and atomically renamed to `<app_data>/skins/<safe_id>/`. Built-in packs (`default`, `apex-gt`, `solar-ki`, `chrono-core`) are compiled into the app and cannot be overwritten or deleted.
+Validated user packs are staged in a temporary directory inside `<app_data>/skins/`, verified, and atomically renamed to `<app_data>/skins/<safe_id>/`. Built-in packs (`default`, `apex-gt`, `solar-ki`, `chrono-core`, `neon-cyber`, `nord-frost`) are compiled into the app and cannot be overwritten or deleted.
+
+## 1-Click Pack & Mix Export
+- **`skins_export_pack(skin_id)`**: Exports any installed built-in or user skin pack to a user-chosen local `.startskin` path (enforced via Win32 `GetSaveFileNameW` + local non-reparse path validation). Built-in packs are exported with a non-colliding `-pack` ID and stripped `builtin_*` fields so every exported archive is 100% importable. Archives are written to a sibling `.tmp` file, self-verified through `archive::validate_archive`, and atomically renamed into place.
+- **`skins_export_mix(name, author)`**: Composes the user's current 6-surface `skin_slots` loadout (`notch`, `dock`, `settings`, `wallpaper`, `widgets`, `taskbar`) into one standalone schema-v1 `.startskin` pack with sanitized metadata, collision-free asset merging under `assets/`, and strict `validate_archive` self-check before atomic finalization.
+- **Curated Community Packs (`docs/COMMUNITY_SKINS_MANIFEST.json`)**: Reproducible builder (`src-tauri/src/skins/pack_gen.rs`) exports all 5 curated showcase packs (`apex-gt.startskin`, `solar-ki.startskin`, `chrono-core.startskin`, `neon-cyber.startskin`, `nord-frost.startskin`) into `dist-skins/` and records their SHA-256 digests and palette metadata in `docs/COMMUNITY_SKINS_MANIFEST.json`.
 
 ## Per-Surface Mix-and-Match
 Active assignments are stored in `settings.json` under `skin_slots`:

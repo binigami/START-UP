@@ -234,6 +234,79 @@ body {
   animation: wp-orbit-spin 18s linear infinite;
 }
 
+/* Neon Cyber: Synthwave Cyan-Magenta Horizon Grid */
+#wallpaper-stage[data-preset="neon-cyber"] .wp-css-scene {
+  background:
+    radial-gradient(ellipse at 50% 34%, rgba(255, 43, 214, 0.24), transparent 52%),
+    radial-gradient(ellipse at 50% 82%, rgba(0, 240, 255, 0.24), transparent 58%),
+    linear-gradient(175deg, #070512 0%, #140b2a 54%, #090618 100%);
+}
+
+#wallpaper-stage[data-preset="neon-cyber"] .wp-layer-aura {
+  background:
+    radial-gradient(circle at 50% 42%, rgba(255, 43, 214, 0.24), transparent 44%),
+    radial-gradient(ellipse at 50% 72%, rgba(0, 240, 255, 0.22), transparent 54%);
+  animation: wp-aura-breathe 9s ease-in-out infinite alternate;
+}
+
+#wallpaper-stage[data-preset="neon-cyber"] .wp-layer-grid {
+  inset: 40% -24% -24% -24%;
+  opacity: 0.48;
+  background-image:
+    linear-gradient(rgba(0, 240, 255, 0.34) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 43, 214, 0.30) 1px, transparent 1px);
+  background-size: 56px 56px;
+  transform: perspective(520px) rotateX(62deg);
+  transform-origin: 50% 10%;
+  animation: wp-horizon-scroll 14s linear infinite;
+}
+
+#wallpaper-stage[data-preset="neon-cyber"] .wp-layer-beam {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(0, 240, 255, 0.08) 32%,
+    rgba(255, 43, 214, 0.2) 50%,
+    rgba(0, 240, 255, 0.08) 68%,
+    transparent 100%
+  );
+  animation: wp-crimson-sweep 12s ease-in-out infinite alternate;
+}
+
+/* Nord Frost: Calm Arctic Aurora Mist */
+#wallpaper-stage[data-preset="nord-frost"] .wp-css-scene {
+  background:
+    radial-gradient(ellipse at 72% 18%, rgba(136, 192, 208, 0.24), transparent 56%),
+    radial-gradient(ellipse at 24% 82%, rgba(129, 161, 193, 0.22), transparent 58%),
+    linear-gradient(155deg, #10151f 0%, #192231 54%, #0d121a 100%);
+}
+
+#wallpaper-stage[data-preset="nord-frost"] .wp-layer-aura {
+  background:
+    radial-gradient(ellipse at 48% 36%, rgba(136, 192, 208, 0.2), transparent 58%),
+    radial-gradient(ellipse at 68% 64%, rgba(143, 188, 187, 0.14), transparent 52%);
+  animation: wp-aura-breathe 16s ease-in-out infinite alternate;
+}
+
+#wallpaper-stage[data-preset="nord-frost"] .wp-layer-grid {
+  opacity: 0.18;
+  background-image:
+    linear-gradient(rgba(216, 222, 233, 0.09) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(216, 222, 233, 0.09) 1px, transparent 1px);
+  background-size: 72px 72px;
+  mask-image: radial-gradient(ellipse at 50% 50%, #000 18%, transparent 78%);
+}
+
+#wallpaper-stage[data-preset="nord-frost"] .wp-layer-beam {
+  background: conic-gradient(
+    from 190deg at 52% 0%,
+    transparent 0deg,
+    rgba(136, 192, 208, 0.16) 28deg,
+    transparent 74deg
+  );
+  animation: wp-beam-sway 20s ease-in-out infinite alternate;
+}
+
 @keyframes wp-aura-breathe {
   0% {
     opacity: 0.68;

@@ -1,10 +1,17 @@
-//! Built-in showcase packs: Default Obsidian Studio + 3 original fandom-inspired packs.
+//! Built-in showcase packs: Default Obsidian Studio + 5 original showcase packs.
 use super::manifest::{
     DockSkinConfig, NotchSkinConfig, SettingsSkinConfig, SkinManifest, SkinTokens,
     TaskbarSkinConfig, WallpaperSkinConfig, WidgetsSkinConfig, SUPPORTED_SCHEMA,
 };
 
-pub const BUILTIN_IDS: &[&str] = &["default", "apex-gt", "solar-ki", "chrono-core"];
+pub const BUILTIN_IDS: &[&str] = &[
+    "default",
+    "apex-gt",
+    "solar-ki",
+    "chrono-core",
+    "neon-cyber",
+    "nord-frost",
+];
 
 pub fn is_builtin(id: &str) -> bool {
     BUILTIN_IDS.contains(&id)
@@ -282,6 +289,142 @@ pub fn builtin_manifests() -> Vec<SkinManifest> {
                 drawer_border: Some("rgba(74, 248, 148, 0.38)".into()),
                 recommended_style: Some("acrylic".into()),
                 opacity: Some(0.60),
+            }),
+        },
+        SkinManifest {
+            schema: SUPPORTED_SCHEMA,
+            id: "neon-cyber".into(),
+            name: "Neon Cyber".into(),
+            author: "Start Up Studio".into(),
+            version: "1.0.0".into(),
+            category: "Synthwave".into(),
+            description: "Electric cyan and hot magenta synthwave glass, neon horizon grid, and geometric cyber-visor notch.".into(),
+            surfaces: vec![
+                "notch".into(),
+                "dock".into(),
+                "settings".into(),
+                "wallpaper".into(),
+                "widgets".into(),
+                "taskbar".into(),
+            ],
+            tokens: SkinTokens {
+                accent: "#00f0ff".into(),
+                accent_soft: "rgba(0, 240, 255, 0.24)".into(),
+                surface_bg: "#0b0818".into(),
+                surface_border: "rgba(255, 43, 214, 0.42)".into(),
+                glow: "rgba(0, 240, 255, 0.52)".into(),
+                radius_scale: 0.96,
+            },
+            notch: Some(NotchSkinConfig {
+                mascot_asset: None,
+                mascot_kind: None,
+                backdrop_asset: None,
+                label: Some("Cyber Visor".into()),
+                builtin_mascot: Some("neon-cyber".into()),
+            }),
+            dock: Some(DockSkinConfig {
+                wheel_style: Some("synth-grid".into()),
+                rim_accent: Some("#ff2bd6".into()),
+                center_asset: None,
+                backdrop_asset: None,
+                builtin_emblem: Some("neon-cyber".into()),
+            }),
+            settings: Some(SettingsSkinConfig {
+                backdrop_asset: None,
+                card_tint: Some("rgba(255, 43, 214, 0.08)".into()),
+                backdrop_style: Some("neon-synthwave".into()),
+            }),
+            wallpaper: Some(WallpaperSkinConfig {
+                media_asset: None,
+                media_kind: Some("css".into()),
+                builtin_preset: Some("neon-cyber".into()),
+                fit: Some("cover".into()),
+                label: Some("Neon Synthwave Grid".into()),
+            }),
+            widgets: Some(WidgetsSkinConfig {
+                card_bg: Some("rgba(11, 8, 24, 0.86)".into()),
+                card_border: Some("rgba(0, 240, 255, 0.40)".into()),
+                accent: Some("#00f0ff".into()),
+                glow: Some("rgba(255, 43, 214, 0.48)".into()),
+                clock_style: Some("cyber-hud".into()),
+                radius_scale: Some(0.96),
+            }),
+            taskbar: Some(TaskbarSkinConfig {
+                tint_hex: Some("#120a24".into()),
+                rim_accent: Some("#00f0ff".into()),
+                glow: Some("rgba(255, 43, 214, 0.50)".into()),
+                drawer_bg: Some("rgba(11, 8, 24, 0.90)".into()),
+                drawer_border: Some("rgba(0, 240, 255, 0.42)".into()),
+                recommended_style: Some("acrylic".into()),
+                opacity: Some(0.62),
+            }),
+        },
+        SkinManifest {
+            schema: SUPPORTED_SCHEMA,
+            id: "nord-frost".into(),
+            name: "Nord Frost".into(),
+            author: "Start Up Studio".into(),
+            version: "1.0.0".into(),
+            category: "Arctic Minimal".into(),
+            description: "Minimalist arctic studio glass in frost-ice blue and slate-obsidian with aurora mist and crystalline diamond notch.".into(),
+            surfaces: vec![
+                "notch".into(),
+                "dock".into(),
+                "settings".into(),
+                "wallpaper".into(),
+                "widgets".into(),
+                "taskbar".into(),
+            ],
+            tokens: SkinTokens {
+                accent: "#88c0d0".into(),
+                accent_soft: "rgba(136, 192, 208, 0.22)".into(),
+                surface_bg: "#141923".into(),
+                surface_border: "rgba(136, 192, 208, 0.34)".into(),
+                glow: "rgba(129, 161, 193, 0.42)".into(),
+                radius_scale: 1.04,
+            },
+            notch: Some(NotchSkinConfig {
+                mascot_asset: None,
+                mascot_kind: None,
+                backdrop_asset: None,
+                label: Some("Frost Crystal".into()),
+                builtin_mascot: Some("nord-frost".into()),
+            }),
+            dock: Some(DockSkinConfig {
+                wheel_style: Some("arctic-ring".into()),
+                rim_accent: Some("#88c0d0".into()),
+                center_asset: None,
+                backdrop_asset: None,
+                builtin_emblem: Some("nord-frost".into()),
+            }),
+            settings: Some(SettingsSkinConfig {
+                backdrop_asset: None,
+                card_tint: Some("rgba(136, 192, 208, 0.07)".into()),
+                backdrop_style: Some("arctic-studio".into()),
+            }),
+            wallpaper: Some(WallpaperSkinConfig {
+                media_asset: None,
+                media_kind: Some("css".into()),
+                builtin_preset: Some("nord-frost".into()),
+                fit: Some("cover".into()),
+                label: Some("Arctic Aurora Mist".into()),
+            }),
+            widgets: Some(WidgetsSkinConfig {
+                card_bg: Some("rgba(20, 25, 35, 0.84)".into()),
+                card_border: Some("rgba(136, 192, 208, 0.34)".into()),
+                accent: Some("#88c0d0".into()),
+                glow: Some("rgba(129, 161, 193, 0.42)".into()),
+                clock_style: Some("arctic-minimal".into()),
+                radius_scale: Some(1.04),
+            }),
+            taskbar: Some(TaskbarSkinConfig {
+                tint_hex: Some("#161c26".into()),
+                rim_accent: Some("#88c0d0".into()),
+                glow: Some("rgba(136, 192, 208, 0.38)".into()),
+                drawer_bg: Some("rgba(20, 25, 35, 0.88)".into()),
+                drawer_border: Some("rgba(136, 192, 208, 0.34)".into()),
+                recommended_style: Some("acrylic".into()),
+                opacity: Some(0.56),
             }),
         },
     ]

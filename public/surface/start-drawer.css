@@ -144,6 +144,22 @@ body {
   --skin-glow: rgba(61, 245, 138, 0.48);
 }
 
+.start-drawer[data-skin="neon-cyber"] {
+  --skin-accent: #00f0ff;
+  --skin-accent-soft: rgba(0, 240, 255, 0.24);
+  --skin-drawer-bg: rgba(11, 8, 24, 0.86);
+  --skin-drawer-border: rgba(255, 43, 214, 0.44);
+  --skin-glow: rgba(255, 43, 214, 0.5);
+}
+
+.start-drawer[data-skin="nord-frost"] {
+  --skin-accent: #88c0d0;
+  --skin-accent-soft: rgba(136, 192, 208, 0.22);
+  --skin-drawer-bg: rgba(20, 25, 35, 0.84);
+  --skin-drawer-border: rgba(136, 192, 208, 0.36);
+  --skin-glow: rgba(129, 161, 193, 0.42);
+}
+
 .sd-search-wrap {
   padding: 18px 22px 10px;
 }

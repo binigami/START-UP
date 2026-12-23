@@ -34,6 +34,9 @@ export function SkinsStudio({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [mixFormOpen, setMixFormOpen] = useState(false);
+  const [mixName, setMixName] = useState("My Custom Mix");
+  const [mixAuthor, setMixAuthor] = useState("Start Up Creator");
 
   const slots: SkinSlots = s.skin_slots ?? defaultSkinSlots;
 
@@ -140,6 +143,45 @@ export function SkinsStudio({
     }
   }
 
+  async function onExportPack(pack: SkinSummary) {
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const exported = await skinsApi.exportPack(pack.id);
+      if (exported) {
+        setStatus(`Exported ${exported.filename}`);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onExportMixSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanName = mixName.trim();
+    if (!cleanName) {
+      setError("Enter a pack name before exporting your mix.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const exported = await skinsApi.exportMix(cleanName, mixAuthor.trim());
+      if (exported) {
+        setMixFormOpen(false);
+        setStatus(`Exported ${exported.filename}`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function onDelete(pack: SkinSummary) {
     if (pack.builtin) return;
     setBusy(true);
@@ -208,11 +250,75 @@ export function SkinsStudio({
 
       <section className="cv-section skins-mix-bar" aria-label="Mix and match surface slots">
         <div className="skins-mix-head">
-          <div className="cv-kicker">MIX &amp; MATCH SURFACE SLOTS</div>
-          <span className="skins-mix-summary" data-testid="skins-mix-summary">
-            Notch: <b>{nameOf(slots.notch)}</b> · Dock: <b>{nameOf(slots.dock)}</b> · Settings: <b>{nameOf(slots.settings)}</b> · Wallpaper: <b>{nameOf(slots.wallpaper)}</b> · Widgets: <b>{nameOf(slots.widgets)}</b> · Taskbar: <b>{nameOf(slots.taskbar)}</b>
-          </span>
+          <div>
+            <div className="cv-kicker">MIX &amp; MATCH SURFACE SLOTS</div>
+            <span className="skins-mix-summary" data-testid="skins-mix-summary">
+              Notch: <b>{nameOf(slots.notch)}</b> · Dock: <b>{nameOf(slots.dock)}</b> · Settings: <b>{nameOf(slots.settings)}</b> · Wallpaper: <b>{nameOf(slots.wallpaper)}</b> · Widgets: <b>{nameOf(slots.widgets)}</b> · Taskbar: <b>{nameOf(slots.taskbar)}</b>
+            </span>
+          </div>
+          <GlassButton
+            className="skins-mix-export-btn"
+            disabled={busy}
+            data-testid="skins-export-mix-toggle"
+            onClick={() => {
+              setError(null);
+              setMixFormOpen((open) => !open);
+            }}
+          >
+            <Icon name="spark" size={13} />
+            Export My Mix (.startskin)
+          </GlassButton>
         </div>
+
+        {mixFormOpen && (
+          <form
+            className="skins-mix-export-form"
+            data-testid="skins-mix-export-form"
+            onSubmit={(e) => void onExportMixSubmit(e)}
+          >
+            <label className="skins-mix-field">
+              <span>Pack Name</span>
+              <input
+                type="text"
+                maxLength={64}
+                value={mixName}
+                data-testid="skins-mix-name"
+                placeholder="My Custom Mix"
+                onChange={(e) => setMixName(e.target.value)}
+              />
+            </label>
+            <label className="skins-mix-field">
+              <span>Author</span>
+              <input
+                type="text"
+                maxLength={64}
+                value={mixAuthor}
+                data-testid="skins-mix-author"
+                placeholder="Start Up Creator"
+                onChange={(e) => setMixAuthor(e.target.value)}
+              />
+            </label>
+            <div className="skins-mix-form-actions">
+              <GlassButton
+                type="submit"
+                className="skins-import-btn"
+                disabled={busy}
+                data-testid="skins-mix-submit"
+              >
+                Save .startskin
+              </GlassButton>
+              <button
+                type="button"
+                className="skin-slot-btn"
+                disabled={busy}
+                onClick={() => setMixFormOpen(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+
         <div className="skins-slot-row">
           {ACTIVE_SURFACES.map((surf) => (
             <label key={surf.id} className="skins-slot-select">
@@ -312,6 +418,16 @@ export function SkinsStudio({
                         </button>
                       );
                     })}
+                    <button
+                      type="button"
+                      className="skin-export-btn"
+                      disabled={busy}
+                      aria-label={`Export ${pack.name}`}
+                      data-export-pack={pack.id}
+                      onClick={() => void onExportPack(pack)}
+                    >
+                      Export
+                    </button>
                     {!pack.builtin && (
                       <button
                         type="button"

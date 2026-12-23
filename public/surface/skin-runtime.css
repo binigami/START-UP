@@ -43,6 +43,19 @@
     linear-gradient(180deg, #060e0a 0%, #0b1b13 100%);
 }
 
+.island[data-skin-pack="neon-cyber"] .bar-material {
+  background:
+    radial-gradient(120% 110% at 30% 115%, rgba(0, 240, 255, 0.28), transparent 58%),
+    radial-gradient(100% 100% at 74% 0%, rgba(255, 43, 214, 0.26), transparent 64%),
+    linear-gradient(180deg, #090616 0%, #150c28 100%);
+}
+
+.island[data-skin-pack="nord-frost"] .bar-material {
+  background:
+    radial-gradient(125% 110% at 50% 115%, rgba(136, 192, 208, 0.22), transparent 62%),
+    linear-gradient(180deg, #10151e 0%, #19212e 100%);
+}
+
 .skin-backdrop-img {
   position: absolute;
   inset: 0;
@@ -122,6 +135,16 @@
 .skin-mascot-svg .sk-chrono-ring {
   transform-origin: 54px 14px;
   animation: skin-chrono-spin 12s linear infinite;
+}
+
+.skin-mascot-svg .sk-cyber-scan {
+  transform-origin: 54px 14px;
+  animation: skin-ki-orb 2.1s ease-in-out infinite;
+}
+
+.skin-mascot-svg .sk-frost-crystal {
+  transform-origin: 54px 14px;
+  animation: skin-rpm-pulse 3.6s ease-in-out infinite;
 }
 
 /* ========================================================
@@ -220,7 +243,40 @@
   opacity: 0.72;
 }
 
-#dock-wheel[data-skin-pack]:not([data-skin-pack="default"]):not([data-skin-pack="apex-gt"]):not([data-skin-pack="solar-ki"]):not([data-skin-pack="chrono-core"]) {
+#dock-wheel[data-skin-pack="neon-cyber"] {
+  --wheel-base: #0b0818;
+  --wheel-color: var(--skin-rim-accent, #ff2bd6);
+  --wheel-dim: #a8e8f5;
+  --wheel-ink: #f4fdff;
+  --s8-rim: #00f0ff;
+}
+#dock-wheel[data-skin-pack="neon-cyber"] .s9-wheel-material {
+  background:
+    radial-gradient(circle at 36% 28%, rgba(0, 240, 255, 0.24) 0%, transparent 50%),
+    radial-gradient(circle at 66% 74%, rgba(255, 43, 214, 0.24) 0%, transparent 55%),
+    linear-gradient(160deg, #120a24 0%, #090616 100%);
+}
+#dock-wheel[data-skin-pack="neon-cyber"] .s9-lip {
+  stroke: #00f0ff;
+  opacity: 0.76;
+}
+
+#dock-wheel[data-skin-pack="nord-frost"] {
+  --wheel-base: #141923;
+  --wheel-color: var(--skin-rim-accent, #88c0d0);
+  --wheel-dim: #b4c4d4;
+  --wheel-ink: #eceff4;
+  --s8-rim: #88c0d0;
+}
+#dock-wheel[data-skin-pack="nord-frost"] .s9-wheel-material {
+  background: radial-gradient(circle at 48% 30%, #243042 0%, #161d29 58%, #0f141d 96%);
+}
+#dock-wheel[data-skin-pack="nord-frost"] .s9-lip {
+  stroke: #88c0d0;
+  opacity: 0.66;
+}
+
+#dock-wheel[data-skin-pack]:not([data-skin-pack="default"]):not([data-skin-pack="apex-gt"]):not([data-skin-pack="solar-ki"]):not([data-skin-pack="chrono-core"]):not([data-skin-pack="neon-cyber"]):not([data-skin-pack="nord-frost"]) {
   --wheel-base: var(--skin-surface-bg, #0b0d14);
   --wheel-color: var(--skin-rim-accent, var(--skin-accent, #96afff));
   --s8-rim: var(--skin-surface-border, rgba(255, 255, 255, 0.2));

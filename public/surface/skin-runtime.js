@@ -77,6 +77,42 @@
       rim_accent: '#3df58a',
       label: 'Reactor Core',
     },
+    'neon-cyber': {
+      skin_id: 'neon-cyber',
+      name: 'Neon Cyber',
+      builtin: true,
+      tokens: {
+        accent: '#00f0ff',
+        accent_soft: 'rgba(0, 240, 255, 0.24)',
+        surface_bg: '#0b0818',
+        surface_border: 'rgba(255, 43, 214, 0.42)',
+        glow: 'rgba(0, 240, 255, 0.52)',
+        radius_scale: 0.96,
+      },
+      builtin_mascot: 'neon-cyber',
+      builtin_emblem: 'neon-cyber',
+      wheel_style: 'synth-grid',
+      rim_accent: '#ff2bd6',
+      label: 'Cyber Visor',
+    },
+    'nord-frost': {
+      skin_id: 'nord-frost',
+      name: 'Nord Frost',
+      builtin: true,
+      tokens: {
+        accent: '#88c0d0',
+        accent_soft: 'rgba(136, 192, 208, 0.22)',
+        surface_bg: '#141923',
+        surface_border: 'rgba(136, 192, 208, 0.34)',
+        glow: 'rgba(129, 161, 193, 0.42)',
+        radius_scale: 1.04,
+      },
+      builtin_mascot: 'nord-frost',
+      builtin_emblem: 'nord-frost',
+      wheel_style: 'arctic-ring',
+      rim_accent: '#88c0d0',
+      label: 'Frost Crystal',
+    },
   };
 
   function svgEl(tag, attrs = {}, children = []) {
@@ -205,6 +241,52 @@
         }),
       ]);
     }
+    if (kind === 'neon-cyber') {
+      // Geometric cyber-visor with electric cyan scanline & hot magenta rails
+      return svgEl('svg', { viewBox: '0 0 108 28', class: 'skin-mascot-svg', 'aria-hidden': 'true' }, [
+        svgEl('polygon', {
+          points: '24,9 84,9 92,14 84,19 24,19 16,14',
+          fill: 'rgba(11, 8, 24, 0.88)',
+          stroke: '#ff2bd6',
+          'stroke-width': '1.5',
+          'stroke-linejoin': 'round',
+        }),
+        svgEl('line', {
+          class: 'sk-cyber-scan',
+          x1: '26', y1: '14', x2: '82', y2: '14',
+          stroke: '#00f0ff', 'stroke-width': '2.2', 'stroke-linecap': 'round',
+        }),
+        svgEl('polygon', {
+          points: '48,11 60,11 63,14 60,17 48,17 45,14',
+          fill: 'rgba(0, 240, 255, 0.3)',
+          stroke: '#00f0ff',
+          'stroke-width': '1.1',
+        }),
+        svgEl('line', { x1: '8', y1: '14', x2: '14', y2: '14', stroke: '#00f0ff', 'stroke-width': '1.4', 'stroke-linecap': 'round' }),
+        svgEl('line', { x1: '94', y1: '14', x2: '100', y2: '14', stroke: '#00f0ff', 'stroke-width': '1.4', 'stroke-linecap': 'round' }),
+      ]);
+    }
+    if (kind === 'nord-frost') {
+      // Minimalist crystalline diamond with calm frost facets
+      return svgEl('svg', { viewBox: '0 0 108 28', class: 'skin-mascot-svg', 'aria-hidden': 'true' }, [
+        svgEl('polygon', {
+          class: 'sk-frost-crystal',
+          points: '54,4 66,14 54,24 42,14',
+          fill: 'rgba(136, 192, 208, 0.22)',
+          stroke: '#88c0d0',
+          'stroke-width': '1.5',
+          'stroke-linejoin': 'round',
+        }),
+        svgEl('polygon', {
+          points: '54,8 60,14 54,20 48,14',
+          fill: 'rgba(216, 222, 233, 0.35)',
+          stroke: '#d8dee9',
+          'stroke-width': '1',
+        }),
+        svgEl('line', { x1: '28', y1: '14', x2: '38', y2: '14', stroke: 'rgba(136,192,208,0.55)', 'stroke-width': '1.2', 'stroke-linecap': 'round' }),
+        svgEl('line', { x1: '70', y1: '14', x2: '80', y2: '14', stroke: 'rgba(136,192,208,0.55)', 'stroke-width': '1.2', 'stroke-linecap': 'round' }),
+      ]);
+    }
     // chrono-core: Emerald-core hourglass/reactor idle emblem
     return svgEl('svg', { viewBox: '0 0 108 28', class: 'skin-mascot-svg', 'aria-hidden': 'true' }, [
       svgEl('circle', {
@@ -259,6 +341,38 @@
           fill: '#ffb326', stroke: '#fff3c4', 'stroke-width': '1.4', 'stroke-linejoin': 'round',
         }),
         svgEl('circle', { cx: '50', cy: '50', r: '6', fill: '#fff8dc' }),
+      ]);
+    }
+    if (kind === 'neon-cyber') {
+      // Synthwave cyber-visor hexagon emblem
+      return svgEl('svg', { viewBox: '0 0 100 100', class: 'skin-dock-emblem-svg', 'aria-hidden': 'true' }, [
+        svgEl('circle', { cx: '50', cy: '50', r: '42', fill: '#0b0818', stroke: '#ff2bd6', 'stroke-width': '2.8' }),
+        svgEl('polygon', {
+          points: '50,18 78,34 78,66 50,82 22,66 22,34',
+          fill: 'rgba(0, 240, 255, 0.14)',
+          stroke: '#00f0ff',
+          'stroke-width': '2.2',
+          'stroke-linejoin': 'round',
+        }),
+        svgEl('line', { x1: '28', y1: '50', x2: '72', y2: '50', stroke: '#ff2bd6', 'stroke-width': '3', 'stroke-linecap': 'round' }),
+        svgEl('circle', { cx: '50', cy: '50', r: '6', fill: '#00f0ff' }),
+      ]);
+    }
+    if (kind === 'nord-frost') {
+      // Minimalist arctic crystalline diamond emblem
+      return svgEl('svg', { viewBox: '0 0 100 100', class: 'skin-dock-emblem-svg', 'aria-hidden': 'true' }, [
+        svgEl('circle', { cx: '50', cy: '50', r: '42', fill: '#141923', stroke: '#88c0d0', 'stroke-width': '2.6' }),
+        svgEl('polygon', {
+          points: '50,20 74,50 50,80 26,50',
+          fill: 'rgba(136, 192, 208, 0.22)',
+          stroke: '#d8dee9',
+          'stroke-width': '2',
+          'stroke-linejoin': 'round',
+        }),
+        svgEl('polygon', {
+          points: '50,33 63,50 50,67 37,50',
+          fill: '#88c0d0',
+        }),
       ]);
     }
     // chrono-core: Signature emerald-core sci-fi dial

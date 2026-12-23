@@ -200,12 +200,14 @@ fn verify_lottie_json(name: &str, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Validates a `.startskin` ZIP archive against all security & size limits,
-/// then atomically installs it into `<skins_root>/<safe_id>/`.
-pub fn validate_and_install(
+/// Validates a `.startskin` ZIP archive against all security & size limits without installing it.
+pub fn validate_archive(archive_path: &Path) -> Result<SkinManifest, String> {
+    parse_and_validate_archive(archive_path).map(|(manifest, _)| manifest)
+}
+
+fn parse_and_validate_archive(
     archive_path: &Path,
-    skins_root: &Path,
-) -> Result<InstalledSkin, String> {
+) -> Result<(SkinManifest, HashMap<String, Vec<u8>>), String> {
     let meta = fs::metadata(archive_path)
         .map_err(|e| format!("Cannot read .startskin archive: {e}"))?;
     if !meta.is_file() {
@@ -339,6 +341,17 @@ pub fn validate_and_install(
         }
     }
 
+    Ok((manifest, files))
+}
+
+/// Validates a `.startskin` ZIP archive against all security & size limits,
+/// then atomically installs it into `<skins_root>/<safe_id>/`.
+pub fn validate_and_install(
+    archive_path: &Path,
+    skins_root: &Path,
+) -> Result<InstalledSkin, String> {
+    let (manifest, files) = parse_and_validate_archive(archive_path)?;
+
     fs::create_dir_all(skins_root)
         .map_err(|e| format!("Cannot create skins directory: {e}"))?;
 
@@ -390,6 +403,153 @@ pub fn validate_and_install(
     })
 }
 
+/// Atomically writes a validated `.startskin` archive (`.tmp` -> `validate_archive` -> rename).
+pub fn write_and_validate_archive(
+    manifest: &SkinManifest,
+    assets: &[(String, Vec<u8>)],
+    output_zip: &Path,
+) -> Result<SkinManifest, String> {
+    let serialized =
+        serde_json::to_vec_pretty(manifest).map_err(|e| format!("Serialize manifest: {e}"))?;
+    let validated = manifest::parse_and_validate(&serialized, false)?;
+    if builtin::is_builtin(&validated.id) {
+        return Err(format!(
+            "Exported pack id '{}' collides with a built-in pack id.",
+            validated.id
+        ));
+    }
+    let canonical_manifest = serde_json::to_vec_pretty(&validated)
+        .map_err(|e| format!("Serialize canonical manifest: {e}"))?;
+
+    let parent = output_zip
+        .parent()
+        .ok_or_else(|| "Export path has no parent directory.".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("Create export directory: {e}"))?;
+
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = output_zip
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("pack.startskin");
+    let tmp_path = parent.join(format!(
+        ".tmp-{}-{}-{}",
+        file_name,
+        std::process::id(),
+        seq
+    ));
+    let bak_path = parent.join(format!(
+        ".bak-{}-{}-{}",
+        file_name,
+        std::process::id(),
+        seq
+    ));
+
+    let write_res: Result<SkinManifest, String> = (|| {
+        {
+            let out = File::create(&tmp_path)
+                .map_err(|e| format!("Create temporary .startskin archive: {e}"))?;
+            let mut writer = ZipWriter::new(out);
+            let opts = SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .last_modified_time(zip::DateTime::default());
+
+            writer
+                .start_file("manifest.json", opts)
+                .map_err(|e| format!("Write manifest entry: {e}"))?;
+            writer
+                .write_all(&canonical_manifest)
+                .map_err(|e| format!("Write manifest data: {e}"))?;
+
+            let mut sorted_assets: Vec<&(String, Vec<u8>)> = assets.iter().collect();
+            sorted_assets.sort_by(|a, b| a.0.cmp(&b.0));
+            for (rel, data) in sorted_assets {
+                let clean = manifest::validate_asset_path("asset", rel)?;
+                writer
+                    .start_file(&clean, opts)
+                    .map_err(|e| format!("Write asset entry '{clean}': {e}"))?;
+                writer
+                    .write_all(data)
+                    .map_err(|e| format!("Write asset data '{clean}': {e}"))?;
+            }
+
+            writer
+                .finish()
+                .map_err(|e| format!("Finalize .startskin archive: {e}"))?;
+        }
+
+        // Strict round-trip self-check before finalizing atomically.
+        let checked = validate_archive(&tmp_path)?;
+        atomic_replace_file(&tmp_path, output_zip, &bak_path)?;
+        Ok(checked)
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
+/// Strips built-in-only fields and ensures a non-builtin export ID so exported
+/// built-in showcase packs are 100% importable by `validate_and_install`.
+pub fn prepare_exportable_manifest(source: &SkinManifest) -> SkinManifest {
+    let mut m = source.clone();
+    if builtin::is_builtin(&m.id) {
+        m.id = format!("{}-pack", m.id);
+    }
+    if let Some(n) = &mut m.notch {
+        n.builtin_mascot = None;
+    }
+    if let Some(d) = &mut m.dock {
+        d.builtin_emblem = None;
+    }
+    if let Some(w) = &mut m.wallpaper {
+        w.builtin_preset = None;
+    }
+    m
+}
+
+/// Exports any installed built-in or user skin pack to `output_zip` with
+/// strict `validate_archive` self-check and atomic rename.
+pub fn export_installed_pack(
+    manifest: &SkinManifest,
+    source_dir: Option<&Path>,
+    output_zip: &Path,
+) -> Result<SkinManifest, String> {
+    let export_manifest = prepare_exportable_manifest(manifest);
+    let mut assets = Vec::new();
+    if let Some(dir) = source_dir {
+        for rel in export_manifest.referenced_assets() {
+            let clean = manifest::validate_asset_path("asset", rel)?;
+            let data = fs::read(dir.join(&clean))
+                .map_err(|e| format!("Read skin asset '{clean}': {e}"))?;
+            assets.push((clean, data));
+        }
+    }
+    write_and_validate_archive(&export_manifest, &assets, output_zip)
+}
+
+/// Atomically replaces `final_file` with `tmp_file` using a sibling backup `bak_file`.
+fn atomic_replace_file(tmp_file: &Path, final_file: &Path, bak_file: &Path) -> Result<(), String> {
+    let had_existing = final_file.exists();
+    if had_existing {
+        if bak_file.exists() {
+            let _ = fs::remove_file(bak_file);
+        }
+        fs::rename(final_file, bak_file)
+            .map_err(|e| format!("Backup existing export file: {e}"))?;
+    }
+    if let Err(e) = fs::rename(tmp_file, final_file) {
+        if had_existing {
+            let _ = fs::rename(bak_file, final_file);
+        }
+        return Err(format!("Finalize .startskin export: {e}"));
+    }
+    if had_existing {
+        let _ = fs::remove_file(bak_file);
+    }
+    Ok(())
+}
+
 /// Packs a validated skin directory into a `.startskin` ZIP archive.
 #[allow(dead_code)]
 pub fn pack_skin_dir(source_dir: &Path, output_zip: &Path) -> Result<(), String> {
@@ -397,33 +557,7 @@ pub fn pack_skin_dir(source_dir: &Path, output_zip: &Path) -> Result<(), String>
     let manifest_bytes =
         fs::read(&manifest_path).map_err(|e| format!("Read manifest.json: {e}"))?;
     let manifest = manifest::parse_and_validate(&manifest_bytes, false)?;
-
-    let out = File::create(output_zip).map_err(|e| format!("Create archive: {e}"))?;
-    let mut writer = ZipWriter::new(out);
-    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-
-    writer
-        .start_file("manifest.json", opts)
-        .map_err(|e| format!("Write manifest entry: {e}"))?;
-    writer
-        .write_all(&manifest_bytes)
-        .map_err(|e| format!("Write manifest data: {e}"))?;
-
-    for asset in manifest.referenced_assets() {
-        let full = source_dir.join(asset);
-        let data = fs::read(&full).map_err(|e| format!("Read asset '{asset}': {e}"))?;
-        writer
-            .start_file(asset, opts)
-            .map_err(|e| format!("Write asset entry '{asset}': {e}"))?;
-        writer
-            .write_all(&data)
-            .map_err(|e| format!("Write asset data '{asset}': {e}"))?;
-    }
-
-    writer
-        .finish()
-        .map_err(|e| format!("Finalize .startskin archive: {e}"))?;
-    Ok(())
+    export_installed_pack(&manifest, Some(source_dir), output_zip).map(|_| ())
 }
 
 /// Atomically replaces `final_dir` with `tmp_dir` using a sibling backup `bak_dir`.

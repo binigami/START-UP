@@ -126,6 +126,8 @@ pub fn run() {
             phone_bridge::phone_bridge_qr_svg,
             skins::skins_list,
             skins::skins_import_pick,
+            skins::skins_export_pack,
+            skins::skins_export_mix,
             skins::skins_delete,
             skins::skins_apply_slot,
             skins::skins_apply_pack,

@@ -58,12 +58,52 @@ const MOCK_PACKS = [
     notch: { label: 'Reactor Core', builtin_mascot: 'chrono-core' },
     dock: { wheel_style: 'chrono-dial', rim_accent: '#3df58a', builtin_emblem: 'chrono-core' },
     settings: { card_tint: 'rgba(61, 245, 138, 0.08)', backdrop_style: 'emerald-lab' }
+  },
+  {
+    id: 'neon-cyber', name: 'Neon Cyber', author: 'Start Up Studio', version: '1.0.0',
+    category: 'Synthwave', description: 'Electric cyan and hot magenta synthwave glass, neon horizon grid, and geometric cyber-visor notch.',
+    surfaces: ['notch', 'dock', 'settings', 'wallpaper', 'widgets', 'taskbar'], builtin: true,
+    tokens: { accent: '#00f0ff', accent_soft: 'rgba(0, 240, 255, 0.24)', surface_bg: '#0b0818', surface_border: 'rgba(255, 43, 214, 0.42)', glow: 'rgba(0, 240, 255, 0.52)', radius_scale: 0.96 },
+    notch: { label: 'Cyber Visor', builtin_mascot: 'neon-cyber' },
+    dock: { wheel_style: 'synth-grid', rim_accent: '#ff2bd6', builtin_emblem: 'neon-cyber' },
+    settings: { card_tint: 'rgba(255, 43, 214, 0.08)', backdrop_style: 'neon-synthwave' }
+  },
+  {
+    id: 'nord-frost', name: 'Nord Frost', author: 'Start Up Studio', version: '1.0.0',
+    category: 'Arctic Minimal', description: 'Minimalist arctic studio glass in frost-ice blue and slate-obsidian with aurora mist and crystalline diamond notch.',
+    surfaces: ['notch', 'dock', 'settings', 'wallpaper', 'widgets', 'taskbar'], builtin: true,
+    tokens: { accent: '#88c0d0', accent_soft: 'rgba(136, 192, 208, 0.22)', surface_bg: '#141923', surface_border: 'rgba(136, 192, 208, 0.34)', glow: 'rgba(129, 161, 193, 0.42)', radius_scale: 1.04 },
+    notch: { label: 'Frost Crystal', builtin_mascot: 'nord-frost' },
+    dock: { wheel_style: 'arctic-ring', rim_accent: '#88c0d0', builtin_emblem: 'nord-frost' },
+    settings: { card_tint: 'rgba(136, 192, 208, 0.07)', backdrop_style: 'arctic-studio' }
   }
 ];
 const handleSkinsMock = async (cmd, args = {}, fallback) => {
   if (cmd === 'skins_list') return structuredClone(MOCK_PACKS);
   if (cmd === 'skins_import_pick') {
     throw new Error('Blocked executable or active content assets/payload.js inside .startskin archive.');
+  }
+  if (cmd === 'skins_export_pack') {
+    window.skinOps.push({ cmd, ...args });
+    const id = args.skinId || 'default';
+    return {
+      path: `C:\\\\Users\\\\Demo\\\\${id}.startskin`,
+      filename: `${id}.startskin`,
+      id: `${id}-pack`,
+      name: id,
+      bytes: 1420
+    };
+  }
+  if (cmd === 'skins_export_mix') {
+    window.skinOps.push({ cmd, ...args });
+    const slug = String(args.name || 'my-mix').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'my-mix';
+    return {
+      path: `C:\\\\Users\\\\Demo\\\\${slug}.startskin`,
+      filename: `${slug}.startskin`,
+      id: slug,
+      name: args.name || 'My Mix',
+      bytes: 1680
+    };
   }
   if (cmd === 'skins_apply_slot') {
     window.skinOps.push({ cmd, ...args });
@@ -125,8 +165,8 @@ def test_settings_skins_studio_mix_and_match_and_import_error(page):
     studio = page.locator("[data-testid='skins-studio']")
     expect(studio).to_be_visible()
 
-    # All 4 built-in packs are rendered
-    for pack_id in ("default", "apex-gt", "solar-ki", "chrono-core"):
+    # All 6 built-in packs are rendered
+    for pack_id in ("default", "apex-gt", "solar-ki", "chrono-core", "neon-cyber", "nord-frost"):
         expect(page.locator(f"[data-skin-card='{pack_id}']")).to_be_visible()
 
     # All 6 surface slots are unlocked (zero Coming Soon placeholders remain)
@@ -134,18 +174,50 @@ def test_settings_skins_studio_mix_and_match_and_import_error(page):
         expect(page.locator(f"[data-surface-slot='{slot_id}']")).to_be_visible()
     expect(page.get_by_text("Coming Soon")).to_have_count(0)
 
-    # Mix & Match: Notch = solar-ki, Dock = chrono-core, Settings = apex-gt
+    # Mix & Match: Notch = solar-ki, Dock = chrono-core, Settings = apex-gt, Wallpaper = neon-cyber, Widgets = nord-frost
     page.locator("[data-apply-surface='solar-ki:notch']").click()
     page.locator("[data-apply-surface='chrono-core:dock']").click()
     page.locator("[data-apply-surface='apex-gt:settings']").click()
+    page.locator("[data-apply-surface='neon-cyber:wallpaper']").click()
+    page.locator("[data-apply-surface='nord-frost:widgets']").click()
 
     summary = page.locator("[data-testid='skins-mix-summary']")
     expect(summary).to_contain_text("Notch: Solar Ki")
     expect(summary).to_contain_text("Dock: Chrono Core")
     expect(summary).to_contain_text("Settings: Apex GT")
+    expect(summary).to_contain_text("Wallpaper: Neon Cyber")
+    expect(summary).to_contain_text("Widgets: Nord Frost")
 
     # Settings shell independently wears apex-gt
     expect(page.locator(".shell.studio")).to_have_attribute("data-skin-pack", "apex-gt")
+
+    # Export My Mix inline flow (zero window.prompt)
+    page.locator("[data-testid='skins-export-mix-toggle']").click()
+    expect(page.locator("[data-testid='skins-mix-export-form']")).to_be_visible()
+    page.locator("[data-testid='skins-mix-name']").fill("Synth Frost Loadout")
+    page.locator("[data-testid='skins-mix-author']").fill("QA Designer")
+    page.locator("[data-testid='skins-mix-submit']").click()
+
+    status = page.locator("[data-testid='skins-status']")
+    expect(status).to_be_visible()
+    expect(status).to_contain_text("Exported synth-frost-loadout.startskin")
+    expect(page.locator("[data-testid='skins-mix-export-form']")).to_have_count(0)
+
+    # Per-pack 1-click Export invokes skins_export_pack cleanly
+    page.locator("[data-export-pack='neon-cyber']").click()
+    expect(status).to_contain_text("Exported neon-cyber.startskin")
+
+    ops = page.evaluate("window.skinOps")
+    assert any(
+        op.get("cmd") == "skins_export_mix"
+        and op.get("name") == "Synth Frost Loadout"
+        and op.get("author") == "QA Designer"
+        for op in ops
+    ), f"missing skins_export_mix op: {ops}"
+    assert any(
+        op.get("cmd") == "skins_export_pack" and op.get("skinId") == "neon-cyber"
+        for op in ops
+    ), f"missing skins_export_pack op: {ops}"
 
     # Import error feedback shown cleanly inline
     page.get_by_role("button", name="Import .startskin").click()
@@ -267,9 +339,12 @@ def main():
                 ctx.add_init_script(desktop.SHELL + MOCK_SKINS)
                 page = ctx.new_page()
                 errors = []
+                console_errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
+                page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
                 fn(page)
                 assert not errors, f"{name} page errors: {errors}"
+                assert not console_errors, f"{name} console errors: {console_errors}"
                 ctx.close()
                 print(f"PASS {name}")
         finally:

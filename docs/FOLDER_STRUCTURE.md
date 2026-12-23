@@ -74,7 +74,8 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 ├─ docs/                      project documentation (single home for all docs)
 │  ├─ FOLDER_STRUCTURE.md     this file — layout + rationale + where-X-goes cheat sheet
 │  ├─ PHONE_BRIDGE_PROTOCOL.md v3 OTP enrollment, v2 AES-GCM sessions, byte vectors and 3-tier failover
-│  ├─ STARTSKIN_SPEC.md       declarative `.startskin` archive format, security limits & mix-and-match spec
+│  ├─ STARTSKIN_SPEC.md       declarative `.startskin` archive format, security limits, exporter & mix-and-match spec
+│  ├─ COMMUNITY_SKINS_MANIFEST.json  catalog of the 5 curated community `.startskin` packs (id, palette, filename, SHA-256)
 │  ├─ PROGRESS.md             dated changelog — append an entry after every step/fix
 │  ├─ RUN_STEPS.md            step-by-step build/patch instructions
 │  ├─ Work.md                 intended team layout / responsibilities (reference)
@@ -180,7 +181,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ├─ media.rs       live video / album-art source commands
 ├─ media_hud/     native GSMTC media HUD and cross-surface IPC (mod.rs, controller.rs, labels.rs, types.rs)
 ├─ shells.rs      Bar + Dock desktop windows + placement + lifecycle
-├─ skins/         declarative `.startskin` skin engine (manifest.rs, archive.rs, builtin.rs, mod.rs)
+├─ skins/         declarative `.startskin` skin engine (manifest.rs, archive.rs, builtin.rs, pack_gen.rs, mod.rs)
 ├─ wallpaper.rs   lazy Live Wallpaper engine, narrow asset scoping, auto-pause policy & commands
 ├─ widgets.rs     lazy single-WebView Desktop Widgets engine, hit-testing, scratchpad & commands
 ├─ taskbar.rs     Floating/Docked Island, Auto-Slim hit testing, ordered pins, window groups, recovery and Start Drawer

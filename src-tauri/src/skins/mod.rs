@@ -2,6 +2,7 @@
 pub mod archive;
 pub mod builtin;
 pub mod manifest;
+pub mod pack_gen;
 
 use crate::{
     platform::dialog,
@@ -19,6 +20,9 @@ use std::{
     path::{Path, PathBuf},
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+
+pub type SkinAssetBytes = (String, Vec<u8>);
+pub type ComposedSkinPack = (SkinManifest, Vec<SkinAssetBytes>);
 
 pub struct SkinStore {
     pub root: PathBuf,
@@ -236,6 +240,283 @@ impl SkinStore {
 
         resolved
     }
+
+    /// Exports any installed built-in or user skin pack to `output_zip`,
+    /// running strict `validate_archive` self-check before atomic finalization.
+    pub fn export_pack_to(
+        &self,
+        skin_id: &str,
+        output_zip: &Path,
+    ) -> Result<ExportedSkinResult, String> {
+        let (manifest, _, dir) = self
+            .find(skin_id)
+            .ok_or_else(|| format!("Skin pack '{skin_id}' is not installed."))?;
+        let validated = archive::export_installed_pack(&manifest, dir.as_deref(), output_zip)?;
+        let bytes = fs::metadata(output_zip).map(|m| m.len()).unwrap_or(0);
+        let filename = output_zip
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("pack.startskin")
+            .to_string();
+        Ok(ExportedSkinResult {
+            path: output_zip.to_string_lossy().into_owned(),
+            filename,
+            id: validated.id,
+            name: validated.name,
+            bytes,
+        })
+    }
+
+    /// Composes the user's current 6-surface Mix & Match loadout into a standalone
+    /// schema-v1 `SkinManifest` + collision-free asset table.
+    pub fn compose_mix_pack(
+        &self,
+        slots: &SkinSlots,
+        raw_name: &str,
+        raw_author: &str,
+    ) -> Result<ComposedSkinPack, String> {
+        let name = sanitize_mix_text("name", raw_name, 64, false)?;
+        let author = sanitize_mix_text("author", raw_author, 64, true)?;
+        let id = derive_mix_skin_id(&name);
+
+        let default_pack = || {
+            (
+                builtin::find_builtin("default").expect("default skin"),
+                true,
+                None,
+            )
+        };
+        let load_slot = |surface: &str| {
+            let sid = slots.get(surface).unwrap_or("default");
+            self.find(sid)
+                .filter(|(m, _, _)| m.surfaces.iter().any(|s| s == surface))
+                .unwrap_or_else(default_pack)
+        };
+
+        let (notch_m, _, notch_dir) = load_slot("notch");
+        let (dock_m, _, dock_dir) = load_slot("dock");
+        let (settings_m, _, settings_dir) = load_slot("settings");
+        let (wallpaper_m, _, wallpaper_dir) = load_slot("wallpaper");
+        let (widgets_m, _, _) = load_slot("widgets");
+        let (taskbar_m, _, _) = load_slot("taskbar");
+
+        // Primary palette tokens come from Settings if customized, else first customized surface.
+        let primary_tokens = if settings_m.id != "default" {
+            settings_m.tokens.clone()
+        } else if notch_m.id != "default" {
+            notch_m.tokens.clone()
+        } else if dock_m.id != "default" {
+            dock_m.tokens.clone()
+        } else if wallpaper_m.id != "default" {
+            wallpaper_m.tokens.clone()
+        } else if widgets_m.id != "default" {
+            widgets_m.tokens.clone()
+        } else if taskbar_m.id != "default" {
+            taskbar_m.tokens.clone()
+        } else {
+            settings_m.tokens.clone()
+        };
+
+        let mut used_assets: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut merged_assets: Vec<(String, Vec<u8>)> = Vec::new();
+
+        let mut import_asset = |surface: &str,
+                                dir: Option<&Path>,
+                                asset_opt: &mut Option<String>|
+         -> Result<(), String> {
+            let Some(rel) = asset_opt.clone() else {
+                return Ok(());
+            };
+            let Some(base) = dir else {
+                *asset_opt = None;
+                return Ok(());
+            };
+            let clean = manifest::validate_asset_path("asset", &rel)?;
+            let data = fs::read(base.join(&clean))
+                .map_err(|e| format!("Read {surface} asset '{clean}': {e}"))?;
+            let orig_name = clean.strip_prefix("assets/").unwrap_or("asset.bin");
+            let mut candidate = format!("assets/{surface}-{orig_name}");
+            let mut n = 1usize;
+            while used_assets.contains(&candidate.to_ascii_lowercase()) || candidate.len() > 120 {
+                let (stem, ext) = orig_name.rsplit_once('.').unwrap_or((orig_name, "bin"));
+                let short_stem: String = stem.chars().take(32).collect();
+                candidate = format!("assets/{surface}-{n}-{short_stem}.{ext}");
+                n += 1;
+            }
+            let checked = manifest::validate_asset_path("asset", &candidate)?;
+            used_assets.insert(checked.to_ascii_lowercase());
+            merged_assets.push((checked.clone(), data));
+            *asset_opt = Some(checked);
+            Ok(())
+        };
+
+        let mut notch_cfg = notch_m.notch.clone().unwrap_or_default();
+        notch_cfg.builtin_mascot = None;
+        import_asset("notch", notch_dir.as_deref(), &mut notch_cfg.mascot_asset)?;
+        import_asset("notch", notch_dir.as_deref(), &mut notch_cfg.backdrop_asset)?;
+
+        let mut dock_cfg = dock_m.dock.clone().unwrap_or_default();
+        dock_cfg.builtin_emblem = None;
+        import_asset("dock", dock_dir.as_deref(), &mut dock_cfg.center_asset)?;
+        import_asset("dock", dock_dir.as_deref(), &mut dock_cfg.backdrop_asset)?;
+
+        let mut settings_cfg = settings_m.settings.clone().unwrap_or_default();
+        import_asset(
+            "settings",
+            settings_dir.as_deref(),
+            &mut settings_cfg.backdrop_asset,
+        )?;
+
+        let mut wallpaper_cfg = wallpaper_m.wallpaper.clone().unwrap_or_default();
+        wallpaper_cfg.builtin_preset = None;
+        import_asset(
+            "wallpaper",
+            wallpaper_dir.as_deref(),
+            &mut wallpaper_cfg.media_asset,
+        )?;
+
+        let widgets_cfg = widgets_m.widgets.clone().unwrap_or_default();
+        let taskbar_cfg = taskbar_m.taskbar.clone().unwrap_or_default();
+
+        let mut desc = format!(
+            "Mixed 6-surface pack: Notch ({}), Dock ({}), Settings ({}), Wallpaper ({}), Widgets ({}), Taskbar ({}).",
+            notch_m.name,
+            dock_m.name,
+            settings_m.name,
+            wallpaper_m.name,
+            widgets_m.name,
+            taskbar_m.name
+        );
+        if desc.len() > 240 {
+            desc.truncate(237);
+            desc.push_str("...");
+        }
+
+        let manifest = SkinManifest {
+            schema: manifest::SUPPORTED_SCHEMA,
+            id,
+            name,
+            author,
+            version: "1.0.0".into(),
+            category: "Custom Mix".into(),
+            description: desc,
+            surfaces: vec![
+                "notch".into(),
+                "dock".into(),
+                "settings".into(),
+                "wallpaper".into(),
+                "widgets".into(),
+                "taskbar".into(),
+            ],
+            tokens: primary_tokens,
+            notch: Some(notch_cfg),
+            dock: Some(dock_cfg),
+            settings: Some(settings_cfg),
+            wallpaper: Some(wallpaper_cfg),
+            widgets: Some(widgets_cfg),
+            taskbar: Some(taskbar_cfg),
+        };
+
+        Ok((manifest, merged_assets))
+    }
+
+    /// Exports the user's current 6-surface Mix & Match loadout to `output_zip`.
+    pub fn export_mix_to(
+        &self,
+        slots: &SkinSlots,
+        name: &str,
+        author: &str,
+        output_zip: &Path,
+    ) -> Result<ExportedSkinResult, String> {
+        let (manifest, assets) = self.compose_mix_pack(slots, name, author)?;
+        let validated = archive::write_and_validate_archive(&manifest, &assets, output_zip)?;
+        let bytes = fs::metadata(output_zip).map(|m| m.len()).unwrap_or(0);
+        let filename = output_zip
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("mix.startskin")
+            .to_string();
+        Ok(ExportedSkinResult {
+            path: output_zip.to_string_lossy().into_owned(),
+            filename,
+            id: validated.id,
+            name: validated.name,
+            bytes,
+        })
+    }
+}
+
+fn sanitize_mix_text(
+    field: &str,
+    raw: &str,
+    max_len: usize,
+    allow_default_author: bool,
+) -> Result<String, String> {
+    let cleaned: String = raw
+        .replace("..", " ")
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+        .collect();
+    let collapsed: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        if allow_default_author {
+            return Ok("Start Up Creator".into());
+        }
+        return Err(format!("Pack {field} cannot be empty."));
+    }
+    let truncated: String = collapsed.chars().take(max_len).collect();
+    let final_val = truncated.trim().to_string();
+    if final_val.is_empty() {
+        if allow_default_author {
+            return Ok("Start Up Creator".into());
+        }
+        return Err(format!("Pack {field} cannot be empty."));
+    }
+    Ok(final_val)
+}
+
+pub fn derive_mix_skin_id(name: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() {
+            slug.push((b as char).to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty()
+        || !slug
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    {
+        slug = format!("mix-{slug}");
+        while slug.ends_with('-') {
+            slug.pop();
+        }
+        if slug == "mix" {
+            slug = "mix-pack".into();
+        }
+    }
+    if slug.len() > 42 {
+        slug.truncate(42);
+        while slug.ends_with('-') {
+            slug.pop();
+        }
+    }
+    if builtin::is_builtin(&slug) || matches!(slug.as_str(), "con" | "prn" | "aux" | "nul") {
+        slug = format!("mix-{slug}");
+    }
+    if slug.len() > 48 {
+        slug.truncate(48);
+    }
+    slug
 }
 
 fn read_safe_image_data_url(base: &Path, rel: &str) -> Option<String> {
@@ -265,6 +546,15 @@ fn read_safe_json_asset(base: &Path, rel: &str) -> Option<serde_json::Value> {
         return None;
     }
     serde_json::from_slice(&bytes).ok()
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportedSkinResult {
+    pub path: String,
+    pub filename: String,
+    pub id: String,
+    pub name: String,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -523,6 +813,63 @@ pub fn skins_resolved_surface(
     Ok(store.resolve_surface(&surface_norm, &slots))
 }
 
+#[tauri::command]
+pub fn skins_export_pack(
+    app: AppHandle,
+    window: WebviewWindow,
+    store: tauri::State<'_, SkinStore>,
+    skin_id: String,
+) -> Result<Option<ExportedSkinResult>, String> {
+    settings_only(&window)?;
+    let (manifest, _, _) = store
+        .find(&skin_id)
+        .ok_or_else(|| format!("Skin pack '{skin_id}' is not installed."))?;
+    let suggested = format!("{}.startskin", manifest.id);
+    let chosen = preferences::on_main(&app, move |a| {
+        let win = a
+            .get_webview_window("settings")
+            .ok_or_else(|| "Settings window unavailable.".to_string())?;
+        dialog::save_startskin(&win, &suggested)
+    })?;
+    let Some(path) = chosen else {
+        return Ok(None);
+    };
+    let exported = store.export_pack_to(&skin_id, &path)?;
+    Ok(Some(exported))
+}
+
+#[tauri::command]
+pub fn skins_export_mix(
+    app: AppHandle,
+    window: WebviewWindow,
+    store: tauri::State<'_, SkinStore>,
+    settings_store: tauri::State<'_, settings::Store>,
+    name: String,
+    author: String,
+) -> Result<Option<ExportedSkinResult>, String> {
+    settings_only(&window)?;
+    let clean_name = sanitize_mix_text("name", &name, 64, false)?;
+    let clean_author = sanitize_mix_text("author", &author, 64, true)?;
+    let suggested = format!("{}.startskin", derive_mix_skin_id(&clean_name));
+    let chosen = preferences::on_main(&app, move |a| {
+        let win = a
+            .get_webview_window("settings")
+            .ok_or_else(|| "Settings window unavailable.".to_string())?;
+        dialog::save_startskin(&win, &suggested)
+    })?;
+    let Some(path) = chosen else {
+        return Ok(None);
+    };
+    let slots = settings_store
+        .current
+        .lock()
+        .map_err(|_| "settings lock unavailable".to_string())?
+        .skin_slots
+        .clone();
+    let exported = store.export_mix_to(&slots, &clean_name, &clean_author, &path)?;
+    Ok(Some(exported))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -605,7 +952,7 @@ mod tests {
         assert!(installed.manifest.wallpaper.is_some());
 
         let all = store.list_all();
-        assert_eq!(all.len(), 5); // 4 built-ins + 1 imported
+        assert_eq!(all.len(), 7); // 6 built-ins + 1 imported
         assert!(all.iter().any(|s| s.id == "neon-pulse" && !s.builtin));
 
         let mut slots = SkinSlots::default();
@@ -845,5 +1192,168 @@ mod tests {
         );
         let err = archive::validate_and_install(&bad_js, &store.root).unwrap_err();
         assert!(err.to_lowercase().contains("forbidden") || err.to_lowercase().contains("blocked"));
+    }
+
+    #[test]
+    fn curated_packs_export_validate_reimport_and_resolve_all_six_surfaces() {
+        let out_dir = tempfile::tempdir().unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = SkinStore::new(store_dir.path());
+
+        let catalog = pack_gen::export_curated_packs(out_dir.path()).unwrap();
+        assert_eq!(catalog.schema, 1);
+        assert_eq!(catalog.packs.len(), 5);
+
+        for entry in &catalog.packs {
+            assert_eq!(entry.sha256.len(), 64);
+            assert!(entry.bytes > 0 && entry.bytes < 50 * 1024);
+            assert_eq!(entry.surfaces.len(), 6);
+
+            let archive_path = out_dir.path().join(&entry.filename);
+            assert!(archive_path.is_file(), "missing {}", entry.filename);
+
+            // 1. Strict security validate
+            let validated = archive::validate_archive(&archive_path).unwrap();
+            assert_eq!(validated.id, entry.id);
+
+            // 2. Full atomic re-import
+            let installed = archive::validate_and_install(&archive_path, &store.root).unwrap();
+            assert_eq!(installed.manifest.id, entry.id);
+
+            // 3. Resolve all 6 surfaces
+            let mut slots = SkinSlots::default();
+            for surface in ["notch", "dock", "settings", "wallpaper", "widgets", "taskbar"] {
+                slots.set(surface, entry.id.clone());
+            }
+            for surface in ["notch", "dock", "settings", "wallpaper", "widgets", "taskbar"] {
+                let resolved = store.resolve_surface(surface, &slots);
+                assert_eq!(resolved.skin_id, entry.id);
+                assert_eq!(resolved.tokens.accent, entry.palette.accent);
+                assert!(!resolved.builtin);
+            }
+        }
+    }
+
+    #[test]
+    fn export_mix_composes_six_surfaces_validates_reimports_and_resolves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SkinStore::new(tmp.path());
+
+        // Mix 6 different built-in skins across all 6 surfaces
+        let mut slots = SkinSlots::default();
+        slots.set("notch", "solar-ki".into());
+        slots.set("dock", "chrono-core".into());
+        slots.set("taskbar", "apex-gt".into());
+        slots.set("wallpaper", "neon-cyber".into());
+        slots.set("widgets", "nord-frost".into());
+        slots.set("settings", "default".into());
+
+        let mix_zip = tmp.path().join("my-custom-mix.startskin");
+        let exported = store
+            .export_mix_to(&slots, "Solar Chrono Apex Mix", "Studio Tester", &mix_zip)
+            .unwrap();
+        assert_eq!(exported.id, "solar-chrono-apex-mix");
+        assert!(exported.bytes > 0);
+        assert!(mix_zip.is_file());
+
+        // Validate & re-import into a fresh store
+        let validated = archive::validate_archive(&mix_zip).unwrap();
+        assert_eq!(validated.id, "solar-chrono-apex-mix");
+        let fresh_dir = tempfile::tempdir().unwrap();
+        let fresh_store = SkinStore::new(fresh_dir.path());
+        let installed = archive::validate_and_install(&mix_zip, &fresh_store.root).unwrap();
+        assert_eq!(installed.manifest.id, "solar-chrono-apex-mix");
+
+        // Equip the re-imported mix across all 6 surfaces and verify each surface kept its mixed config
+        let mut mixed_slots = SkinSlots::default();
+        for surface in ["notch", "dock", "settings", "wallpaper", "widgets", "taskbar"] {
+            mixed_slots.set(surface, installed.manifest.id.clone());
+        }
+        let notch = fresh_store.resolve_surface("notch", &mixed_slots);
+        assert_eq!(notch.label.as_deref(), Some("Ki Energy Orb"));
+        let dock = fresh_store.resolve_surface("dock", &mixed_slots);
+        assert_eq!(dock.wheel_style.as_deref(), Some("chrono-dial"));
+        assert_eq!(dock.rim_accent.as_deref(), Some("#3df58a"));
+        let taskbar = fresh_store.resolve_surface("taskbar", &mixed_slots);
+        assert_eq!(taskbar.taskbar_tint_hex.as_deref(), Some("#1c0c12"));
+        assert_eq!(taskbar.taskbar_rim_accent.as_deref(), Some("#ff3b4e"));
+        let wallpaper = fresh_store.resolve_surface("wallpaper", &mixed_slots);
+        assert_eq!(wallpaper.label.as_deref(), Some("Neon Synthwave Grid"));
+        let widgets = fresh_store.resolve_surface("widgets", &mixed_slots);
+        assert_eq!(widgets.widgets_accent.as_deref(), Some("#88c0d0"));
+        assert_eq!(widgets.widgets_clock_style.as_deref(), Some("arctic-minimal"));
+
+        // Also test collision-free asset merging when two user skins share "assets/mascot.png"
+        let png = sample_png_bytes();
+        let user_zip = tmp.path().join("user-a.startskin");
+        write_zip(
+            &user_zip,
+            &[
+                ("manifest.json", valid_manifest_json("user-a").as_bytes()),
+                ("assets/mascot.png", &png),
+            ],
+        );
+        archive::validate_and_install(&user_zip, &store.root).unwrap();
+
+        let mut asset_slots = SkinSlots::default();
+        asset_slots.set("notch", "user-a".into());
+        asset_slots.set("dock", "user-a".into());
+        let merged_zip = tmp.path().join("asset-mix.startskin");
+        store
+            .export_mix_to(&asset_slots, "Asset Collision Test", "QA", &merged_zip)
+            .unwrap();
+        let checked = archive::validate_archive(&merged_zip).unwrap();
+        assert_eq!(
+            checked.notch.as_ref().and_then(|n| n.mascot_asset.as_deref()),
+            Some("assets/notch-mascot.png")
+        );
+        assert_eq!(
+            checked.dock.as_ref().and_then(|d| d.center_asset.as_deref()),
+            Some("assets/dock-mascot.png")
+        );
+    }
+
+    #[test]
+    fn export_mix_sanitizes_malicious_names_and_authors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SkinStore::new(tmp.path());
+        let slots = SkinSlots::default();
+
+        // Empty or traversal-only names rejected
+        for bad in ["", "   ", "../../../", "\\\\://*?<>|"] {
+            let err = store.compose_mix_pack(&slots, bad, "Author").unwrap_err();
+            assert!(err.to_lowercase().contains("empty"), "expected empty error for {bad:?}, got {err}");
+        }
+
+        // Path traversal characters stripped, oversized strings clamped, empty author defaulted
+        let huge_name = format!("../../Evil:Name/{}", "x".repeat(120));
+        let (manifest, _) = store.compose_mix_pack(&slots, &huge_name, "   ").unwrap();
+        assert!(manifest.name.len() <= 64);
+        assert!(!manifest.name.contains(".."));
+        assert!(!manifest.name.contains('/'));
+        assert!(!manifest.name.contains(':'));
+        assert_eq!(manifest.author, "Start Up Creator");
+        assert!(manifest.id.len() <= 48);
+        assert!(manifest::validate_skin_id(&manifest.id).is_ok());
+
+        // Built-in / reserved names get safe non-colliding mix- prefix
+        for reserved in ["apex-gt", "neon-cyber", "nord-frost", "con", "nul"] {
+            let id = derive_mix_skin_id(reserved);
+            assert!(
+                id.starts_with("mix-") && !builtin::is_builtin(&id),
+                "expected safe prefixed id for {reserved}, got {id}"
+            );
+            assert!(manifest::validate_skin_id(&id).is_ok());
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn generate_repo_curated_packs_and_manifest() {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let dist_dir = repo_root.join("dist-skins");
+        let manifest_path = repo_root.join("docs").join("COMMUNITY_SKINS_MANIFEST.json");
+        let catalog = pack_gen::write_curated_packs_and_manifest(&dist_dir, &manifest_path).unwrap();
+        assert_eq!(catalog.packs.len(), 5);
     }
 }

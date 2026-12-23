@@ -77,6 +77,24 @@ body {
   --skin-glow: rgba(61, 245, 138, 0.48);
 }
 
+.ti-island[data-skin="neon-cyber"],
+.ti-stage[data-skin="neon-cyber"] {
+  --skin-accent: #00f0ff;
+  --skin-accent-soft: rgba(0, 240, 255, 0.24);
+  --skin-surface-bg: #120a24;
+  --skin-surface-border: rgba(255, 43, 214, 0.44);
+  --skin-glow: rgba(0, 240, 255, 0.52);
+}
+
+.ti-island[data-skin="nord-frost"],
+.ti-stage[data-skin="nord-frost"] {
+  --skin-accent: #88c0d0;
+  --skin-accent-soft: rgba(136, 192, 208, 0.22);
+  --skin-surface-bg: #161c26;
+  --skin-surface-border: rgba(136, 192, 208, 0.36);
+  --skin-glow: rgba(136, 192, 208, 0.4);
+}
+
 .ti-island {
   position: relative;
   display: inline-flex;

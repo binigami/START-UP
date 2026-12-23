@@ -16,3 +16,6 @@ src-tauri/target/
 
 # Diagnostics (local-only screenshots; never committed)
 diag-*.png
+
+# Generated community .startskin archives (reproducible via Rust pack_gen)
+dist-skins/
