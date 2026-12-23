@@ -92,24 +92,33 @@ fn request(app: &AppHandle, route: Option<&str>) -> Result<(), String> {
 fn open_or_focus(app: &AppHandle) -> Result<(), String> {
     let win = match app.get_webview_window("settings") {
         Some(w) => w,
-        None => tauri::WebviewWindowBuilder::new(
-            app,
-            "settings",
-            tauri::WebviewUrl::App("settings.html".into()),
-        )
-        .title("Notch Settings")
-        .inner_size(960., 650.)
-        .min_inner_size(300., 220.)
-        .theme(Some(tauri::Theme::Dark))
-        .background_color(tauri::window::Color(6, 7, 11, 255))
-        .focusable(true)
-        .visible(false)
-        .center()
-        .build()
-        .map_err(|e| format!("Create Settings: {e}"))?,
+        None => {
+            #[allow(unused_mut)]
+            let mut builder = tauri::WebviewWindowBuilder::new(
+                app,
+                "settings",
+                tauri::WebviewUrl::App("settings.html".into()),
+            )
+            .title("Notch Settings")
+            .inner_size(960., 650.)
+            .min_inner_size(300., 220.)
+            .theme(Some(tauri::Theme::Dark))
+            .background_color(tauri::window::Color(6, 7, 11, 255))
+            .focusable(true)
+            .visible(false)
+            .center();
+            #[cfg(windows)]
+            {
+                builder = builder.additional_browser_args(WEBVIEW2_LOW_MEM_ARGS);
+            }
+            builder
+                .build()
+                .map_err(|e| format!("Create Settings: {e}"))?
+        }
     };
     win.unminimize().map_err(|e| e.to_string())?;
     positioning::clamp_studio(&win)?;
+    resume_webview(&win);
     memory_target(&win, false);
     win.show()
         .and_then(|_| win.set_focus())
@@ -138,9 +147,24 @@ pub fn studio_take_route(window: WebviewWindow, app: AppHandle) -> Result<Option
         .route
         .take())
 }
+/// Shared Chromium flags applied identically to `tauri.conf.json` and every dynamic
+/// `WebviewWindowBuilder` so all windows share a single low-memory WebView2 environment.
+#[cfg(windows)]
+pub use crate::platform::windows::health::WEBVIEW2_LOW_MEM_ARGS;
+#[cfg(all(test, not(windows)))]
+pub const WEBVIEW2_LOW_MEM_ARGS: &str = "--disable-gpu-shader-disk-cache --js-flags=--max-old-space-size=64 --disable-features=SkiaGraphite,msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints --disable-background-networking --disable-component-update --process-per-site --renderer-process-limit=1 --num-raster-threads=1 --force-gpu-mem-available-mb=64";
+
 pub fn memory_target(_win: &WebviewWindow, _low: bool) {
     #[cfg(windows)]
     crate::platform::windows::health::memory_target(_win, _low);
+}
+pub fn suspend_webview(_win: &WebviewWindow) {
+    #[cfg(windows)]
+    crate::platform::windows::health::suspend_webview(_win);
+}
+pub fn resume_webview(_win: &WebviewWindow) {
+    #[cfg(windows)]
+    crate::platform::windows::health::resume_webview(_win);
 }
 pub fn watch_power(_app: &AppHandle) {
     #[cfg(windows)]
@@ -183,7 +207,8 @@ pub fn window_event(win: &Window, event: &WindowEvent) {
             if !destroy && win.hide().is_ok() {
                 api.prevent_close();
                 if let Some(w) = app.get_webview_window("settings") {
-                    memory_target(&w, true)
+                    memory_target(&w, true);
+                    suspend_webview(&w);
                 }
             }
         }

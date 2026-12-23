@@ -2,6 +2,8 @@
 use crate::platform::power_tier::{tree_pids, Footprint, ProcessRow, Sample, Signals};
 use std::{mem::size_of, ptr::null_mut};
 use tauri::WebviewWindow;
+
+pub const WEBVIEW2_LOW_MEM_ARGS: &str = "--disable-gpu-shader-disk-cache --js-flags=--max-old-space-size=64 --disable-features=SkiaGraphite,msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints --disable-background-networking --disable-component-update --process-per-site --renderer-process-limit=1 --num-raster-threads=1 --force-gpu-mem-available-mb=64";
 use windows_sys::Win32::{
     Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, RECT},
     Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
@@ -236,6 +238,43 @@ pub fn memory_target(win: &WebviewWindow, low: bool) {
     });
 }
 
+// WebView2 requires controller invisibility for TrySuspend. Only a fully
+// covered wallpaper can relinquish its visible frame without a desktop gap.
+pub fn hide_covered_wallpaper(win: &WebviewWindow) {
+    let _ = win.with_webview(|w| unsafe { let _ = w.controller().SetIsVisible(false); });
+}
+
+/// Requests WebView2 to suspend a hidden/occluded renderer via `ICoreWebView2_3::TrySuspend`,
+/// Best effort only. A visible controller can refuse suspension.
+pub fn suspend_webview(win: &WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use webview2_com::TrySuspendCompletedHandler;
+    use windows_core::Interface;
+    let _ = win.with_webview(move |w| unsafe {
+        if let Ok(core) = w.controller().CoreWebView2() {
+            if let Ok(v) = core.cast::<ICoreWebView2_3>() {
+                let handler = TrySuspendCompletedHandler::create(Box::new(|_hr, _ok| Ok(())));
+                let _ = v.TrySuspend(&handler);
+            }
+        }
+    });
+}
+
+/// Resumes a previously suspended WebView2 renderer via `ICoreWebView2_3::Resume`.
+pub fn resume_webview(win: &WebviewWindow) {
+    let wallpaper = win.label() == "wallpaper";
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use windows_core::Interface;
+    let _ = win.with_webview(move |w| unsafe {
+        if let Ok(core) = w.controller().CoreWebView2() {
+            if let Ok(v) = core.cast::<ICoreWebView2_3>() {
+                let _ = v.Resume();
+            }
+        }
+        if wallpaper { let _ = w.controller().SetIsVisible(true); }
+    });
+}
+
 /// Attach a message-only observer to the existing top-level Notch HWND. A
 /// battery or power-source change wakes visible views once, never a timer.
 pub fn watch(app: &tauri::AppHandle) -> Result<(), String> {
@@ -353,4 +392,17 @@ pub fn watch(app: &tauri::AppHandle) -> Result<(), String> {
         return Err(std::io::Error::last_os_error().to_string());
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn shared_browser_budget() {
+    let cfg: serde_json::Value = serde_json::from_str(include_str!("../../../tauri.conf.json")).unwrap();
+    for win in cfg["app"]["windows"].as_array().unwrap() {
+        assert_eq!(win["additionalBrowserArgs"], WEBVIEW2_LOW_MEM_ARGS);
+    }
+    assert!(WEBVIEW2_LOW_MEM_ARGS.contains("--disable-features=SkiaGraphite,"));
+    for flag in "--js-flags=--max-old-space-size=64 --process-per-site --renderer-process-limit=1 --num-raster-threads=1 --force-gpu-mem-available-mb=64".split_whitespace() {
+        assert!(WEBVIEW2_LOW_MEM_ARGS.split_whitespace().any(|arg| arg == flag));
+    }
 }

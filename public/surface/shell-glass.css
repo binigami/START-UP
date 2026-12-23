@@ -22,8 +22,10 @@
 @keyframes shell-breathe { from{opacity:.35;scale:.88} to{opacity:.96;scale:1.06} }
 @keyframes shell-sweep { to{transform:rotate(360deg)} }
 [data-pulse="off"] .orb-aura,.orb-skin[data-pulse="off"] .orb-aura { animation:none;opacity:.38; }
-[data-quiet="true"] :is(.orb-aura,.orb-glint),[data-profile="battery"] :is(.orb-aura,.orb-glint) {animation:none}
+[data-quiet="true"] :is(.orb-aura,.orb-glint),[data-profile="battery"] :is(.orb-aura,.orb-glint),
+:root[data-tier="legacy"] :is(.orb-aura,.orb-glint),:root[data-tier="standard"] :is(.orb-aura,.orb-glint) {animation:none}
 [data-profile="balanced"] .orb-glint { animation:none; }
+:root[data-tier="legacy"] .orb-mark,:root[data-tier="standard"] .orb-mark { filter:none; }
 .shell-pop {
   box-sizing:border-box; width:200px;max-width:100%; padding:6px;
   font:500 12px/1.2 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;
@@ -60,3 +62,7 @@
 
 /* Work-area-sized native clients still need a reachable popup on short, high-DPI screens. */
 .live-shell-menu{max-inline-size:calc(100vw - 8px);max-block-size:calc(100vh - 8px);overflow-y:auto;overscroll-behavior:contain}
+
+:root:not([data-wheel-open="true"]) #orb:not(:hover,:focus-within,[data-over="true"],:has([data-track])) :is(.orb-aura,.orb-glint,.orb-skin,.skin-chrome-glass,.skin-wave,.skin-wave-second,.d81-dial,.d81-dial *) {
+  animation-play-state: paused !important;
+}

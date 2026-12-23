@@ -199,6 +199,14 @@ def test_widgets_surface_rendering_skins_scratchpad_drag_and_occlusion(page):
     for wid in ("clock", "system", "media", "scratchpad", "focus"):
         expect(page.locator(f"[data-widget-id='{wid}']")).to_be_visible()
 
+    clock = page.locator("[data-widget-id='clock']")
+    before = clock.bounding_box()
+    page.evaluate("window.__WIDGETS_SURFACE__.applyState({viewport:[16,24,1920,1032]})")
+    shifted = clock.bounding_box()
+    assert abs(before["x"] - shifted["x"] - 16) < 1
+    assert abs(before["y"] - shifted["y"] - 24) < 1
+    page.evaluate("window.__WIDGETS_SURFACE__.applyState({viewport:[0,0,1920,1032]})")
+
     # System glance populates live CPU / RAM / Battery metrics
     expect(page.locator("[data-testid='widget-sys-cpu']")).to_have_text("24%")
     expect(page.locator("[data-testid='widget-sys-ram']")).to_contain_text("58%")

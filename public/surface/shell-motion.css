@@ -13,7 +13,8 @@
 [data-shell-bar-motion][data-bar-speed=instant] { --bar-factor:0 }
 #island[data-shell-bar-motion],.studio .bar-v2[data-shell-bar-motion] {
   --bar-ms:calc(var(--bar-clock) * var(--bar-factor));
-  transition-property:width,height,top,left;
+  transform-origin:50% 0;
+  transition-property:transform,opacity;
   transition-duration:var(--bar-ms);
   transition-timing-function:var(--shell-spring);
 }
@@ -51,3 +52,8 @@
 /* The menu already provides the specimen's own tab reveal. Do not layer a
    second clock zoom or delayed heading fade on the live shell. */
 [data-quiet=false] #island[data-shell-bar-motion] .ly {transform:none;transition:none}
+
+#island[data-closing="1"] {
+  transform-origin:50% 0%;
+  transition:none;
+}

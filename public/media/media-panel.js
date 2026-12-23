@@ -263,10 +263,13 @@
  function settle(now){amplitude=Math.max(0,1-(now-start)/230);paint(true);if(amplitude)frame=requestAnimationFrame(settle)}
  frame=requestAnimationFrame(settle)
  }
- if(style==='wave'&&t.playing&&t.duration_ms&&s.media_progress_wave_animate!==false&&root.dataset.quiet==='false'&&!document.hidden){
+ const waveVisible=()=>active && t.playing && !document.hidden && !root.hidden &&
+   !root.closest('#island[data-s="idle"],#island[data-closing], [data-quiet=true]') &&
+   document.documentElement.dataset.shown!=='false';
+ if(style==='wave'&&waveVisible()&&t.duration_ms&&s.media_progress_wave_animate!==false&&root.dataset.quiet==='false'&&!document.hidden){
  function stepWave(){
  waveTimer=null;
- if(!active||document.hidden||!root.isConnected||root.closest('[data-quiet=true]')||document.documentElement.dataset.shown==='false')return;
+ if(!waveVisible()||!root.isConnected)return;
  if(root.getClientRects().length&&document.documentElement.dataset.quiet!=='true'&&document.documentElement.dataset.coreReduced!=='true'){phase=performance.now()/480;paint(true)}
  waveTimer=setTimeout(stepWave,90)
  }

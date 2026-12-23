@@ -76,7 +76,8 @@
   from {background-position:12% 20%,32% 38%,50% 50%}
   to {background-position:88% 65%,75% 58%,50% 50%}
 }
-/* Keep the same painted material when quiet; stop rather than switching to a blank surface. */
-:is([data-s8-quiet="true"],[data-quiet="true"],[data-profile="battery"],[data-shown="false"]) .s8-surface,
+/* Keep the same painted material when quiet, standard/legacy tier, or collapsed-idle. */
+:is([data-s8-quiet="true"],[data-quiet="true"],[data-profile="battery"],[data-shown="false"],[data-tier="standard"],[data-tier="legacy"]) .s8-surface,
+.island[data-s="idle"] .s8-surface,
 .s8-surface[data-s8-quiet="true"] { animation-play-state:paused!important; }
 @media (prefers-reduced-motion:reduce) { .s8-surface[data-surface] { animation-play-state:paused!important; } }

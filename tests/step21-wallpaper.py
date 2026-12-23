@@ -357,6 +357,7 @@ def test_rapid_skin_hot_swap_and_custom_video_roundtrip(page):
               return { muted: v.muted, loop: v.loop, playsInline: v.playsInline, src: v.getAttribute('src') || '' };
             }"""
         )
+        assert video.evaluate("v => v.preload === 'metadata' && v.disablePictureInPicture && v.disableRemotePlayback && !v.autoplay")
         assert v_props["muted"] is True, f"cycle {cycle}: video must be muted"
         assert v_props["loop"] is True, f"cycle {cycle}: video must loop"
         assert v_props["playsInline"] is True, f"cycle {cycle}: video must be playsInline"
@@ -384,8 +385,47 @@ def test_rapid_skin_hot_swap_and_custom_video_roundtrip(page):
         assert not has_src, f"cycle {cycle}: video src must be removed when switching back to skin"
 
 
+def serve_video(route):
+    # Seekable, like the native asset protocol.
+    data = (here / "fixtures" / "black-then-green.webm").read_bytes()
+    request = route.request.headers.get("range", "")
+    headers = {"Accept-Ranges": "bytes"}
+    if request.startswith("bytes="):
+        start, end = request[6:].split("-", 1)
+        first, last = int(start or 0), min(int(end or len(data)-1), len(data)-1)
+        headers["Content-Range"] = f"bytes {first}-{last}/{len(data)}"
+        route.fulfill(status=206, headers=headers, body=data[first:last+1], content_type="video/webm")
+    else:
+        route.fulfill(headers=headers, body=data, content_type="video/webm")
+
+
+def test_decoder_release_and_restore(page):
+    page.goto(f"{url}/wallpaper.html", wait_until="load")
+    page.evaluate("""() => {
+      const v = document.querySelector('#wp-video');
+      v.addEventListener('playing',()=>v.dataset.plays=String(Number(v.dataset.plays||0)+1));
+      qa.emit('wallpaper:updated',{enabled:true,source_kind:'video',media_path:'local.webm',
+        muted:true, power_state:{paused:false,reason:'active'}});
+    }""")
+    video = page.locator('#wp-video')
+    expect(video).to_have_attribute("data-plays","1")
+    page.wait_for_timeout(500)
+    saved = page.evaluate("""() => {
+      qa.emit('wallpaper:power_state',{paused:true,reason:'maximized'});
+      return document.querySelector('#wp-video').currentTime;
+    }""")
+    expect(page.locator('canvas.wp-media')).to_be_visible(timeout=9000)
+    assert video.evaluate("v => v.paused && !v.hasAttribute('src')")
+    page.evaluate("qa.emit('wallpaper:power_state',{paused:false,reason:'active'})")
+    expect(video).to_have_attribute("data-plays","2")
+    expect(page.locator('canvas.wp-media')).to_have_count(0)
+    restored = video.evaluate("v => v.currentTime")
+    assert restored >= saved - .1, (saved, restored)
+
+
 def main():
     tests = [
+        ("decoder_release_and_restore", test_decoder_release_and_restore),
         ("wallpaper_page_presets_fit_dim_and_pause", test_wallpaper_page_presets_fit_dim_and_pause),
         ("skins_studio_unlocks_wallpaper_slot_mix_and_match", test_skins_studio_unlocks_wallpaper_slot_mix_and_match),
         ("wallpaper_studio_controls_and_live_status", test_wallpaper_studio_controls_and_live_status),
@@ -399,7 +439,9 @@ def main():
                 ctx = browser.new_context(viewport={"width": 1120, "height": 760})
                 ctx.add_init_script(desktop.SHELL + MOCK_WALLPAPER)
                 page = ctx.new_page()
+                page.route("http://asset.localhost/**", serve_video)
                 errors = []
+                page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
                 page.on("pageerror", lambda e: errors.append(str(e)))
                 fn(page)
                 assert not errors, f"{name} page errors: {errors}"

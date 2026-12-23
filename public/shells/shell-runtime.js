@@ -26,7 +26,7 @@
   };
   function create(kind,hooks) {
     let settings={...base},layout=null,shown=!native,menu=null,menuPoint=null,menuSignature='';
-    let geometryCache='',sending=false,changed=false,geomTimer=null,until=0,dragging=false;
+    let geometryCache='',sending=false,changed=false,geomTimer=null,settleTimer=null,until=0,dragging=false;
     let settingsRev=0,layoutRev=0,visibilityRev=0,knownSettings=false;
     let nativeMenuQueue=Promise.resolve(),nativeMenuRev=0;
     const effects=window.DesktopEffects?.make(kind,()=>apply(settings,false));
@@ -98,10 +98,7 @@
     }
     function geometry(duration=0){
       hud();if(!native)return;
-      until=Math.max(until,performance.now()+duration);
-      if(geomTimer!==null)return;
-      const sample=()=>{
-        geomTimer=null;
+      const emit=()=>{
         const editor=document.querySelector('.sc-panel,.sc-inline');
         const rect=editor?.getBoundingClientRect(),box=rect&&rect.width&&rect.height?rect:null;
         const corners=box?getComputedStyle(editor):null;
@@ -117,12 +114,21 @@
         if(sending){changed=true;} else if(key!==geometryCache){
           sending=true;geometryCache=key;
           invoke('shell_geometry',data).catch(e=>{geometryCache='';warn('shell_geometry',e)}).finally(()=>{
-            sending=false;if(changed){changed=false;geometry()}
+            sending=false;if(changed){changed=false;geometry(0)}
           });
         }
-        if(performance.now()<until)geomTimer=setTimeout(sample,40);
       };
-      geomTimer=setTimeout(sample,0);
+      if(geomTimer===null){
+        geomTimer=setTimeout(()=>{geomTimer=null;emit()},0);
+      }
+      if(duration>0){
+        const target=performance.now()+duration;
+        if(target>until){
+          until=target;
+          clearTimeout(settleTimer);
+          settleTimer=setTimeout(()=>{settleTimer=null;until=0;emit()},Math.min(duration,420));
+        }
+      }
     }
     // The attached editor owns a rectangular context host, not radial wedges.
     // Phase changes run through the same ordered HWND queue as all other menus.
@@ -236,7 +242,7 @@
         timers.add(id);return id;
       };
       addEventListener('pagehide',()=>{
-        disposed=true;for(const t of timers)clearTimeout(t);
+        disposed=true;clearTimeout(geomTimer);clearTimeout(settleTimer);for(const t of timers)clearTimeout(t);
         for(const stop of stops)Promise.resolve().then(stop).catch(()=>{});
       },{once:true});
       // Retry only the failed operation. Healthy listeners never get installed twice.

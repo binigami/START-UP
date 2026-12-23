@@ -53,31 +53,71 @@ impl Tier {
     fn interval(self) -> u64 {
         match self {
             Self::Modern => 1000,
-            Self::Standard => 2000,
+            Self::Standard => 4000,
             Self::Legacy => 4000,
         }
     }
 }
+const RAM_1_GIB: u64 = 1_u64 << 30;
+const RAM_2_GIB: u64 = 2_u64 << 30;
+const RAM_4_GIB: u64 = 4_u64 << 30;
+const RAM_8_GIB: u64 = 8_u64 << 30;
+const RAM_HYSTERESIS: u64 = 256_u64 << 20;
+
+#[cfg(test)]
 fn choose(setting: &str, s: Signals, quiet: bool, cpu: Option<f64>) -> Tier {
+    choose_with_hysteresis(setting, s, quiet, cpu, None)
+}
+fn choose_with_hysteresis(
+    setting: &str,
+    s: Signals,
+    quiet: bool,
+    cpu: Option<f64>,
+    prev: Option<Tier>,
+) -> Tier {
     match setting {
         "legacy" => Tier::Legacy,
         "standard" => Tier::Standard,
         "modern" => Tier::Modern,
         _ => {
-            // AC state or a fullscreen application alone says nothing about pressure.
-            // Available physical RAM includes reclaimable standby memory. Require both
-            // a low fraction and a low absolute amount; ignore an invalid/unknown sample.
-            let tight = s.ram.is_some_and(|(available, total)| {
-                total > 0 && available < (768 << 20) && available < total / 12
-            });
-            let cpu_ceiling = if s.fullscreen || s.on_ac == Some(false) {
-                85.
+            if quiet || s.saver {
+                return Tier::Legacy;
+            }
+            let base_cpu = if s.fullscreen || s.on_ac == Some(false) {
+                75.0
             } else {
-                90.
+                80.0
             };
-            if quiet {
-                Tier::Legacy
-            } else if s.saver || tight || cpu.is_some_and(|c| c >= cpu_ceiling) {
+            let cpu_ceiling = if prev == Some(Tier::Standard) {
+                base_cpu - 8.0
+            } else {
+                base_cpu
+            };
+            if let Some((available, total)) = s.ram.filter(|&(_, t)| t > 0) {
+                if total <= RAM_4_GIB {
+                    return Tier::Legacy;
+                }
+                let legacy_avail = if prev == Some(Tier::Legacy) {
+                    RAM_1_GIB + RAM_HYSTERESIS
+                } else {
+                    RAM_1_GIB
+                };
+                if available < legacy_avail {
+                    return Tier::Legacy;
+                }
+                if total <= RAM_8_GIB {
+                    return Tier::Standard;
+                }
+                let std_avail = if prev == Some(Tier::Standard) {
+                    RAM_2_GIB + RAM_HYSTERESIS
+                } else {
+                    RAM_2_GIB
+                };
+                if available < std_avail || cpu.is_some_and(|c| c >= cpu_ceiling) {
+                    return Tier::Standard;
+                }
+                Tier::Modern
+            } else if cpu.is_some_and(|c| c >= cpu_ceiling) {
                 Tier::Standard
             } else {
                 Tier::Modern
@@ -87,6 +127,7 @@ fn choose(setting: &str, s: Signals, quiet: bool, cpu: Option<f64>) -> Tier {
 }
 #[derive(Serialize)]
 pub struct Choice {
+    pause_ambient: bool,
     tier: Tier,
     interval_ms: u64,
 }
@@ -114,6 +155,7 @@ pub struct Snapshot {
 struct Baselines {
     previous: HashMap<String, (Instant, Sample)>,
     generations: HashMap<String, u64>,
+    last_auto_tier: Option<Tier>,
 }
 impl Baselines {
     fn generation(&self, label: &str) -> u64 {
@@ -159,7 +201,10 @@ fn generation(app: &AppHandle, label: &str) -> u64 {
         .generation(label)
 }
 fn allowed(label: &str) -> bool {
-    matches!(label, "notch" | "dock" | "settings")
+    matches!(
+        label,
+        "notch" | "dock" | "settings" | "wallpaper" | "widgets" | "taskbar-island" | "start-drawer"
+    )
 }
 fn open(window: &WebviewWindow) -> Result<(), String> {
     if allowed(window.label())
@@ -255,8 +300,22 @@ pub async fn performance_tier(
                 cpu = cpu_delta(s.signals.cpu, os::read(false).signals.cpu);
             }
         }
-        let tier = choose(&mode, s.signals, quiet, cpu);
+        let prev_tier = app
+            .state::<Meter>()
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_auto_tier;
+        let tier = choose_with_hysteresis(&mode, s.signals, quiet, cpu, prev_tier);
+        if mode == "auto" {
+            app.state::<Meter>()
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .last_auto_tier = Some(tier);
+        }
         Choice {
+            pause_ambient: s.signals.fullscreen || s.signals.saver || s.signals.on_ac == Some(false),
             tier,
             interval_ms: tier.interval(),
         }
@@ -284,7 +343,20 @@ pub async fn performance_snapshot(
         let old=previous(&app,&label,epoch,label.clone(),at,&s);
         let cpu_pct=old.as_ref().and_then(|(_,x)|cpu_delta(x.signals.cpu,s.signals.cpu));
         let net=old.as_ref().and_then(|(dt,x)|net_delta(x,&s,dt.as_secs_f64()));
-        let tier=choose(&mode,s.signals,quiet,cpu_pct);
+        let prev_tier = app
+            .state::<Meter>()
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_auto_tier;
+        let tier=choose_with_hysteresis(&mode,s.signals,quiet,cpu_pct,prev_tier);
+        if mode == "auto" {
+            app.state::<Meter>()
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .last_auto_tier = Some(tier);
+        }
         let mem=s.signals.ram.filter(|(a,t)|*t>0&&a<=t);
         let f=if detail {os::footprint()}else{Footprint::default()};
         let total=f.host.zip(f.webview).zip(f.other).map(|((h,w),o)|h.saturating_add(w).saturating_add(o));
@@ -335,19 +407,25 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(choose("auto", s, false, Some(1.)), Tier::Modern);
-        assert_eq!(choose("auto", s, false, Some(93.)), Tier::Standard);
+        assert_eq!(choose("auto", s, false, Some(80.)), Tier::Standard);
         s.fullscreen = true;
         assert_eq!(choose("auto", s, false, None), Tier::Modern);
-        assert_eq!(choose("auto", s, false, Some(86.)), Tier::Standard);
+        assert_eq!(choose("auto", s, false, Some(85.)), Tier::Standard);
         s.fullscreen = false;
         s.on_ac = Some(false);
         assert_eq!(choose("auto", s, false, None), Tier::Modern);
         assert_eq!(choose("auto", s, true, None), Tier::Legacy);
+        // Battery Saver active -> Legacy
         s.saver = true;
-        assert_eq!(choose("auto", s, false, None), Tier::Standard);
+        assert_eq!(choose("auto", s, false, None), Tier::Legacy);
         s.saver = false;
-        s.ram = Some((500 << 20, 8 << 30));
+        // Available RAM < 1 GiB -> Legacy
+        s.ram = Some((500 << 20, 16 << 30));
+        assert_eq!(choose("auto", s, false, None), Tier::Legacy);
+        // Available RAM < 2 GiB (but >= 1 GiB) on 16 GB -> Standard
+        s.ram = Some((1500 << 20, 16 << 30));
         assert_eq!(choose("auto", s, false, None), Tier::Standard);
+        // Manual overrides always win regardless of RAM / saver
         for (id, t) in [
             ("modern", Tier::Modern),
             ("standard", Tier::Standard),
@@ -357,21 +435,75 @@ mod tests {
         }
     }
     #[test]
-    fn ordinary_eight_gb_laptop_keeps_core_motion_on_or_off_ac() {
+    fn capacity_aware_ram_tiers_and_hysteresis() {
+        // 4 GiB total -> Legacy
+        let ram4 = Signals {
+            on_ac: Some(true),
+            ram: Some((2 << 30, 4 << 30)),
+            ..Default::default()
+        };
+        assert_eq!(choose("auto", ram4, false, Some(15.)), Tier::Legacy);
+
+        // 8 GiB total with >= 1 GiB available -> Standard (balanced low-end mode)
         for on_ac in [None, Some(true), Some(false)] {
-            for available in [800 << 20, 1700 << 20, 3 << 30] {
+            for available in [1200 << 20, 3 << 30] {
                 let s = Signals {
                     on_ac,
                     ram: Some((available, 8 << 30)),
                     ..Default::default()
                 };
-                assert_eq!(choose("auto", s, false, Some(55.)), Tier::Modern);
+                assert_eq!(choose("auto", s, false, Some(30.)), Tier::Standard);
                 assert_eq!(
                     choose("auto", Signals { saver: true, ..s }, false, None),
-                    Tier::Standard
+                    Tier::Legacy
                 );
             }
         }
+
+        // 16 GiB with headroom -> Modern
+        let ram16 = Signals {
+            on_ac: Some(true),
+            ram: Some((6 << 30, 16 << 30)),
+            ..Default::default()
+        };
+        assert_eq!(choose("auto", ram16, false, Some(25.)), Tier::Modern);
+
+        // Hysteresis near 2 GiB free RAM: stays Standard at 2.1 GiB, promotes at 2.3 GiB
+        let near_2g = Signals {
+            ram: Some(((2 << 30) + (100 << 20), 16 << 30)),
+            ..Default::default()
+        };
+        assert_eq!(
+            choose_with_hysteresis("auto", near_2g, false, Some(20.), Some(Tier::Standard)),
+            Tier::Standard
+        );
+        let clear_2g = Signals {
+            ram: Some(((2 << 30) + (300 << 20), 16 << 30)),
+            ..Default::default()
+        };
+        assert_eq!(
+            choose_with_hysteresis("auto", clear_2g, false, Some(20.), Some(Tier::Standard)),
+            Tier::Modern
+        );
+
+        // Hysteresis near 1 GiB free RAM: stays Legacy at 1.1 GiB, promotes at 1.3 GiB
+        let near_1g = Signals {
+            ram: Some(((1 << 30) + (100 << 20), 16 << 30)),
+            ..Default::default()
+        };
+        assert_eq!(
+            choose_with_hysteresis("auto", near_1g, false, Some(20.), Some(Tier::Legacy)),
+            Tier::Legacy
+        );
+        let clear_1g = Signals {
+            ram: Some(((1 << 30) + (300 << 20), 16 << 30)),
+            ..Default::default()
+        };
+        assert_eq!(
+            choose_with_hysteresis("auto", clear_1g, false, Some(20.), Some(Tier::Legacy)),
+            Tier::Standard
+        );
+
         assert_eq!(
             choose("auto", Signals::default(), false, None),
             Tier::Modern

@@ -245,7 +245,8 @@ pub fn open_tool(app: &AppHandle, mode: &str) -> Result<(), String> {
             g.active_session = Some(session.clone());
         }
 
-        let win = tauri::WebviewWindowBuilder::new(
+        #[allow(unused_mut)]
+        let mut builder = tauri::WebviewWindowBuilder::new(
             app,
             "screen-tools",
             tauri::WebviewUrl::App("screen-tools.html".into()),
@@ -258,9 +259,14 @@ pub fn open_tool(app: &AppHandle, mode: &str) -> Result<(), String> {
         .focusable(true)
         .resizable(false)
         .shadow(false)
-        .visible(false)
-        .build()
-        .map_err(|e| format!("Create screen-tools overlay failed: {e}"))?;
+        .visible(false);
+        #[cfg(windows)]
+        {
+            builder = builder.additional_browser_args(crate::studio::WEBVIEW2_LOW_MEM_ARGS);
+        }
+        let win = builder
+            .build()
+            .map_err(|e| format!("Create screen-tools overlay failed: {e}"))?;
 
         let still_current = {
             let mgr = app.state::<ScreenToolsManager>();

@@ -15,6 +15,8 @@ mod settings;
 mod shells;
 mod skins;
 mod studio;
+#[cfg(windows)]
+pub use studio::WEBVIEW2_LOW_MEM_ARGS;
 mod taskbar;
 mod wallpaper;
 mod widgets;

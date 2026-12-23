@@ -583,6 +583,21 @@
     void refreshShelf();
   });
 
+  function syncPerformanceTier() {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const call = tauriInvoke("performance_tier", { reduced });
+    if (call && typeof call.then === "function") {
+      call.then(function (res) {
+        if (res && typeof res.tier === "string") {
+          document.documentElement.dataset.tier = res.tier;
+        }
+      }).catch(function () {});
+    }
+  }
+  tauriListen("performance:changed", syncPerformanceTier);
+  tauriListen("settings:updated", syncPerformanceTier);
+  syncPerformanceTier();
+
   drawer.setAttribute("data-open", "true");
   void refreshState();
   void refreshApps();

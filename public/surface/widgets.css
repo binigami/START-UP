@@ -503,6 +503,28 @@ body {
   gap: 6px;
 }
 
+/* Standard / Legacy tiers: tinted glass without expensive per-second backdrop re-blur */
+:root[data-tier="standard"] .wg-card,
+:root[data-tier="legacy"] .wg-card {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background:
+    radial-gradient(
+      240px circle at var(--mx, 50%) var(--my, 0%),
+      color-mix(in srgb, var(--skin-accent) 16%, transparent),
+      transparent 72%
+    ),
+    linear-gradient(
+      160deg,
+      rgba(16, 20, 30, 0.92),
+      rgba(10, 12, 19, 0.94)
+    );
+}
+:root[data-tier="standard"] .wg-ring-arc,
+:root[data-tier="legacy"] .wg-ring-arc {
+  transition: none;
+}
+
 /* Pause / Reduced Motion */
 .widgets-stage[data-occluded="true"] *,
 .widgets-stage[data-occluded="true"] *::before,

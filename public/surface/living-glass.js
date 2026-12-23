@@ -7,6 +7,10 @@
   const ac = new AbortController();
   const signal = ac.signal;
   let sheenTimer = null;
+  let sheenRaf1 = 0;
+  let sheenRaf2 = 0;
+  let moveRaf = 0;
+  let lastPointer = null;
 
   const isQuiet = () => {
     const mode = document.documentElement.dataset.motionMode;
@@ -23,12 +27,20 @@
       if (isQuiet() || document.hidden) return;
       const target = e.target?.closest?.(SELECTOR);
       if (!target) return;
-      const rect = target.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
-      const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
-      target.style.setProperty('--mx', x.toFixed(1) + 'px');
-      target.style.setProperty('--my', y.toFixed(1) + 'px');
+      lastPointer = { target, x: e.clientX, y: e.clientY };
+      if (moveRaf) return;
+      moveRaf = requestAnimationFrame(() => {
+        moveRaf = 0;
+        const p = lastPointer;
+        lastPointer = null;
+        if (!p || !p.target.isConnected) return;
+        const rect = p.target.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const x = Math.max(0, Math.min(rect.width, p.x - rect.left));
+        const y = Math.max(0, Math.min(rect.height, p.y - rect.top));
+        p.target.style.setProperty('--mx', x.toFixed(1) + 'px');
+        p.target.style.setProperty('--my', y.toFixed(1) + 'px');
+      });
     },
     { passive: true, signal }
   );
@@ -38,13 +50,21 @@
     const sheen = island.querySelector('.bar-sheen');
     if (!sheen) return;
     clearTimeout(sheenTimer);
+    cancelAnimationFrame(sheenRaf1);
+    cancelAnimationFrame(sheenRaf2);
     delete sheen.dataset.sheen;
-    void sheen.offsetWidth;
-    sheen.dataset.sheen = 'go';
-    sheenTimer = setTimeout(() => {
-      delete sheen.dataset.sheen;
-      sheenTimer = null;
-    }, 760);
+    sheenRaf1 = requestAnimationFrame(() => {
+      sheenRaf1 = 0;
+      sheenRaf2 = requestAnimationFrame(() => {
+        sheenRaf2 = 0;
+        if (!sheen.isConnected || isQuiet() || document.hidden) return;
+        sheen.dataset.sheen = 'go';
+        sheenTimer = setTimeout(() => {
+          delete sheen.dataset.sheen;
+          sheenTimer = null;
+        }, 760);
+      });
+    });
   }
 
   addEventListener(
@@ -52,6 +72,9 @@
     () => {
       ac.abort();
       clearTimeout(sheenTimer);
+      cancelAnimationFrame(sheenRaf1);
+      cancelAnimationFrame(sheenRaf2);
+      cancelAnimationFrame(moveRaf);
       sheenTimer = null;
     },
     { once: true }

@@ -80,6 +80,7 @@ pub struct WidgetsState {
     pub opacity: f32,
     pub monitor: String,
     pub edit_mode: bool,
+    pub viewport: [f64; 4],
     pub occluded: bool,
     pub reduce_motion: bool,
     pub items: Vec<WidgetPlacement>,
@@ -117,6 +118,7 @@ struct Inner {
     last_positioned_rect: Option<[i32; 4]>,
     hit_rects: Vec<ScreenRect>,
     edit_mode: bool,
+    dragging: bool,
     last_power_state: WidgetsPowerState,
     spawning: bool,
     watcher_stop: Option<Arc<AtomicBool>>,
@@ -185,11 +187,51 @@ fn compute_hit_rects(items: &[WidgetPlacement], work_area: [i32; 4], scale: f64)
         .collect()
 }
 
+impl Inner {
+    fn bounds(&self) -> [i32; 4] {
+        let [x,y,w,h] = self.work_area;
+        if self.edit_mode || self.dragging || self.hit_rects.is_empty() || w <= 0 || h <= 0 {
+            return self.work_area;
+        }
+        let pad = (16.0*self.scale).ceil() as i32;
+        let (mut l,mut t,mut r,mut b) = (x+w,y+h,x,y);
+        for card in &self.hit_rects {
+            l = l.min(card.x.saturating_sub(pad)).max(x);
+            t = t.min(card.y.saturating_sub(pad)).max(y);
+            r = r.max(card.x.saturating_add(card.w).saturating_add(pad)).min(x+w);
+            b = b.max(card.y.saturating_add(card.h).saturating_add(pad)).min(y+h);
+        }
+        if r <= l || b <= t { self.work_area } else { [l,t,r-l,b-t] }
+    }
+
+    fn viewport(&self) -> [f64;4] {
+        let [x,y,w,h] = self.work_area;
+        let [l,t,_,_] = self.bounds();
+        [l-x,t-y,w,h].map(|v| f64::from(v)/self.scale.max(0.25))
+    }
+}
+
+#[test]
+fn tight_viewport_preserves_desktop_coordinates() {
+    let mut g = Inner {
+        work_area: [-1920,40,1920,1000], scale: 1.5,
+        hit_rects: vec![ScreenRect{x:-1890,y:50,w:300,h:200},ScreenRect{x:-1400,y:500,w:200,h:300}],
+        ..Default::default()
+    };
+    assert_eq!(g.bounds(),[-1914,40,738,784]);
+    assert_eq!(g.viewport()[0],4.0);
+    g.dragging = true;
+    assert_eq!(g.bounds(),g.work_area);
+    g.dragging = false;
+    g.edit_mode = true;
+    assert_eq!(g.bounds(),g.work_area);
+}
+
 pub fn build_state(app: &AppHandle, s: &Settings) -> WidgetsState {
     let manager = app.state::<WidgetsManager>();
-    let (edit_mode, power_state) = {
+    let (edit_mode, power_state, viewport) = {
         let g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-        (g.edit_mode, g.last_power_state.clone())
+        (g.edit_mode, g.last_power_state.clone(), g.viewport())
     };
 
     let skin_store = app.state::<SkinStore>();
@@ -225,6 +267,7 @@ pub fn build_state(app: &AppHandle, s: &Settings) -> WidgetsState {
         opacity: clamp_widget_opacity(s.widgets_opacity),
         monitor: s.widgets_monitor.clone(),
         edit_mode,
+        viewport,
         occluded: power_state.occluded,
         reduce_motion: s.reduce_motion_mode == Reduce::On,
         items: s.widgets_items.clone(),
@@ -243,6 +286,10 @@ pub fn build_state(app: &AppHandle, s: &Settings) -> WidgetsState {
     }
 }
 
+pub(crate) fn adaptive_widgets_poll_ms(occluded: bool) -> u64 {
+    if occluded { 500 } else { 120 }
+}
+
 fn ensure_watcher(app: &AppHandle) {
     let manager = app.state::<WidgetsManager>();
     let mut g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -256,16 +303,29 @@ fn ensure_watcher(app: &AppHandle) {
         .name("widgets-host-watcher".into())
         .spawn(move || {
             let mut tick: u32 = 0;
+            #[cfg(windows)]
+            let mut last_click_through: Option<bool> = None;
+            #[cfg(windows)]
+            let mut last_occluded: Option<bool> = None;
             while !stop_flag.load(Ordering::Acquire) {
+                #[cfg(windows)]
+                let occluded = poll_host_once(
+                    &app_handle,
+                    tick,
+                    &mut last_click_through,
+                    &mut last_occluded,
+                );
+                #[cfg(not(windows))]
                 let occluded = poll_host_once(&app_handle, tick);
                 tick = tick.wrapping_add(1);
-                let sleep_ms = if occluded { 350 } else { 45 };
-                let steps = (sleep_ms / 15).max(1);
+                let sleep_ms = adaptive_widgets_poll_ms(occluded);
+                let slice_ms = 40u64;
+                let steps = (sleep_ms / slice_ms).max(1);
                 for _ in 0..steps {
                     if stop_flag.load(Ordering::Acquire) {
                         break;
                     }
-                    thread::sleep(Duration::from_millis(15));
+                    thread::sleep(Duration::from_millis(slice_ms));
                 }
             }
         }) {
@@ -292,35 +352,43 @@ fn stop_watcher(manager: &WidgetsManager) {
     }
 }
 
-fn poll_host_once(app: &AppHandle, tick: u32) -> bool {
+#[cfg(windows)]
+fn poll_host_once(
+    app: &AppHandle,
+    tick: u32,
+    last_click_through: &mut Option<bool>,
+    last_occluded: &mut Option<bool>,
+) -> bool {
     let Some(manager) = app.try_state::<WidgetsManager>() else {
         return false;
     };
-    let (hwnd, work_area, hit_rects, edit_mode, prev_power) = {
+    let (hwnd, work_area, bounds, hit_rects, edit_mode, prev_power) = {
         let g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
         (
             g.active_hwnd,
             g.work_area,
+            g.bounds(),
             g.hit_rects.clone(),
-            g.edit_mode,
+            g.edit_mode || g.dragging,
             g.last_power_state.clone(),
         )
     };
     if hwnd == 0 {
+        *last_click_through = None;
+        *last_occluded = None;
         return false;
     }
 
-    // Check foreground occlusion every ~6th tick (~270ms when visible, every tick when occluded).
-    let power_state = if tick.is_multiple_of(6) || prev_power.occluded {
-        #[cfg(windows)]
-        let (is_fs, is_max) =
+    // Check foreground occlusion every ~4th tick (~480ms when visible, every tick when occluded).
+    let power_state = if tick.is_multiple_of(4) || prev_power.occluded {
+        let (is_fs, is_max, covered) =
             crate::platform::windows::wallpaper_host::foreground_occlusion(work_area);
-        #[cfg(not(windows))]
-        let (is_fs, is_max) = {
-            let _ = work_area;
-            (false, false)
+        // Pause rendering under large normal windows but retain input on exposed cards.
+        let next = if covered && !edit_mode {
+            WidgetsPowerState { occluded: true, reason: "covered".into() }
+        } else {
+            evaluate_widgets_occlusion(is_fs, is_max)
         };
-        let next = evaluate_widgets_occlusion(is_fs, is_max);
         let changed = {
             let mut g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
             if g.last_power_state != next {
@@ -332,35 +400,61 @@ fn poll_host_once(app: &AppHandle, tick: u32) -> bool {
         };
         if changed {
             let _ = app.emit("widgets:power_state", &next);
+            if let Some(win) = app.get_webview_window("widgets") {
+                if next.occluded && next.reason != "covered" {
+                    crate::studio::memory_target(&win, true);
+                    crate::studio::suspend_webview(&win);
+                } else {
+                    crate::studio::resume_webview(&win);
+                    crate::studio::memory_target(&win, false);
+                }
+            }
         }
         next
     } else {
         prev_power
     };
 
-    #[cfg(windows)]
-    {
-        if power_state.occluded {
-            crate::platform::windows::widgets_host::set_click_through(hwnd, true);
-            return true;
-        }
-        let cursor_over_widget = edit_mode
-            || crate::platform::windows::widgets_host::cursor_pos().is_some_and(|(px, py)| {
-                crate::platform::windows::widgets_host::point_in_any_widget_rect(
-                    px, py, &hit_rects,
-                )
-            });
-        crate::platform::windows::widgets_host::set_click_through(hwnd, !cursor_over_widget);
-        if tick.is_multiple_of(6) {
-            crate::platform::windows::widgets_host::ensure_visible_on_desktop(hwnd, work_area);
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (hit_rects, edit_mode);
-    }
+    let occlusion_changed = *last_occluded != Some(power_state.occluded);
+    *last_occluded = Some(power_state.occluded);
 
-    power_state.occluded
+    if power_state.occluded && power_state.reason != "covered" {
+        if *last_click_through != Some(true) {
+            crate::platform::windows::widgets_host::set_click_through(hwnd, true);
+            *last_click_through = Some(true);
+        }
+        return true;
+    }
+    let cursor_over_widget = edit_mode
+        || crate::platform::windows::widgets_host::cursor_pos().is_some_and(|(px, py)| {
+            crate::platform::windows::widgets_host::point_in_any_widget_rect(px, py, &hit_rects)
+        });
+    let want_click_through = !cursor_over_widget;
+    if *last_click_through != Some(want_click_through) {
+        crate::platform::windows::widgets_host::set_click_through(hwnd, want_click_through);
+        *last_click_through = Some(want_click_through);
+    }
+    // Repair desktop Z-order strictly on occlusion exit / initial attach, never every 270 ms.
+    if occlusion_changed {
+        crate::platform::windows::widgets_host::ensure_visible_on_desktop(hwnd, bounds);
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn poll_host_once(app: &AppHandle, tick: u32) -> bool {
+    let Some(manager) = app.try_state::<WidgetsManager>() else {
+        return false;
+    };
+    let (hwnd, prev_power) = {
+        let g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (g.active_hwnd, g.last_power_state.clone())
+    };
+    if hwnd == 0 {
+        return false;
+    }
+    let _ = tick;
+    prev_power.occluded
 }
 
 fn teardown(app: &AppHandle) {
@@ -374,6 +468,7 @@ fn teardown(app: &AppHandle) {
         g.last_positioned_rect = None;
         g.hit_rects.clear();
         g.edit_mode = false;
+        g.dragging = false;
         std::mem::take(&mut g.active_hwnd)
     };
     #[cfg(windows)]
@@ -421,7 +516,8 @@ pub fn configure(app: &AppHandle, s: &Settings) {
         let _ = thread::Builder::new()
             .name("widgets-spawn".into())
             .spawn(move || {
-                let res = tauri::WebviewWindowBuilder::new(
+                #[allow(unused_mut)]
+                let mut builder = tauri::WebviewWindowBuilder::new(
                     &app_clone,
                     "widgets",
                     tauri::WebviewUrl::App("widgets.html".into()),
@@ -433,8 +529,12 @@ pub fn configure(app: &AppHandle, s: &Settings) {
                 .focusable(true)
                 .resizable(false)
                 .shadow(false)
-                .visible(false)
-                .build();
+                .visible(false);
+                #[cfg(windows)]
+                {
+                    builder = builder.additional_browser_args(crate::studio::WEBVIEW2_LOW_MEM_ARGS);
+                }
+                let res = builder.build();
 
                 let mgr = app_clone.state::<WidgetsManager>();
                 match res {
@@ -454,7 +554,7 @@ pub fn configure(app: &AppHandle, s: &Settings) {
                             .inner
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .work_area;
+                            .bounds();
                         #[cfg(windows)]
                         if let Ok(raw_hwnd) = win.hwnd() {
                             let hwnd = raw_hwnd.0 as usize;
@@ -499,9 +599,9 @@ pub fn configure(app: &AppHandle, s: &Settings) {
     } else {
         #[cfg(windows)]
         {
-            let (hwnd, needs_pos) = {
+            let (hwnd, needs_pos, work_area) = {
                 let g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-                (g.active_hwnd, g.last_positioned_rect != Some(work_area))
+                (g.active_hwnd, g.last_positioned_rect != Some(g.bounds()), g.bounds())
             };
             if hwnd != 0
                 && needs_pos
@@ -676,12 +776,13 @@ pub fn widgets_set_edit_mode(
     app: AppHandle,
     window: WebviewWindow,
     edit_mode: bool,
+    dragging: Option<bool>,
 ) -> Result<bool, String> {
     widgets_or_settings(&window)?;
     let mgr = app.state::<WidgetsManager>();
     {
         let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.edit_mode = edit_mode;
+        if let Some(active) = dragging { g.dragging = active; } else { g.edit_mode = edit_mode; }
         #[cfg(windows)]
         if g.active_hwnd != 0 && edit_mode {
             crate::platform::windows::widgets_host::set_click_through(g.active_hwnd, false);
@@ -693,8 +794,7 @@ pub fn widgets_set_edit_mode(
         .lock()
         .map_err(|_| "Settings unavailable.")?
         .clone();
-    let state = build_state(&app, &s);
-    for label in ["widgets","settings"] {let _ = app.emit_to(label,"widgets:updated", &state);}
+    configure(&app, &s);
     Ok(edit_mode)
 }
 
@@ -881,5 +981,11 @@ mod tests {
 
         let resolved_n = store.resolve_surface("notch", &patched.skin_slots);
         assert_eq!(resolved_n.skin_id, "solar-ki");
+    }
+
+    #[test]
+    fn adaptive_widgets_polling_relaxes_when_visible_and_occluded() {
+        assert_eq!(adaptive_widgets_poll_ms(false), 120);
+        assert_eq!(adaptive_widgets_poll_ms(true), 500);
     }
 }

@@ -10,6 +10,54 @@
 
   let currentVideoKey = "";
   let isPaused = false;
+  let releaseTimer, still, savedTime = 0, savedSrc = "";
+  // Keep one bounded still while releasing the decoder and its reference frames.
+  function clearStill() {
+    clearTimeout(releaseTimer);
+    releaseTimer = null;
+    videoEl.onloadedmetadata = null;
+    savedSrc = "";
+    still?.remove();
+    still = null;
+  }
+  function syncDecoder() {
+    if (!isPaused) {
+      clearTimeout(releaseTimer);
+      releaseTimer = null;
+      if (still && savedSrc && savedSrc === currentVideoKey && !videoEl.hasAttribute("src")) {
+        const src = savedSrc;
+        videoEl.onloadedmetadata = () => {
+          videoEl.onloadedmetadata = null;
+          if (currentVideoKey !== src || !still) return;
+          videoEl.currentTime = savedTime;
+          if (!isPaused) playVideoSafely();
+        };
+        videoEl.src = src;
+      }
+      return;
+    }
+    if (releaseTimer || videoEl.hidden || !currentVideoKey || !videoEl.hasAttribute("src")) return;
+    releaseTimer = setTimeout(() => {
+      releaseTimer = null;
+      if (!isPaused || videoEl.hidden || videoEl.readyState < 2) return;
+      const frame = document.createElement("canvas");
+      const ratio = Math.min(1,1920/videoEl.videoWidth,1080/videoEl.videoHeight);
+      frame.width = Math.max(1, Math.round(videoEl.videoWidth*ratio));
+      frame.height = Math.max(1, Math.round(videoEl.videoHeight*ratio));
+      const ctx = frame.getContext("2d", {alpha:false});
+      if (!ctx) return;
+      try { ctx.drawImage(videoEl,0,0,frame.width,frame.height); } catch { return; }
+      clearStill();
+      still = frame;
+      frame.className = "wp-media";
+      videoEl.after(frame);
+      savedTime = videoEl.currentTime;
+      savedSrc = currentVideoKey;
+      videoEl.pause();
+      videoEl.removeAttribute("src");
+      videoEl.load();
+    },6000);
+  }
   let lastReportedError = null;
 
   function reportError(message) {
@@ -53,6 +101,7 @@
   }
 
   function teardownVideo() {
+    clearStill();
     videoEl.onerror = null;
     videoEl.onloadeddata = null;
     videoEl.onplaying = null;
@@ -74,12 +123,13 @@
   }
 
   function playVideoSafely() {
-    if (isPaused || videoEl.hidden || !videoEl.getAttribute("src")) return;
+    if (isPaused || videoEl.onloadedmetadata || videoEl.hidden || !videoEl.getAttribute("src")) return;
     try {
       const p = videoEl.play();
       if (p && typeof p.catch === "function") {
         p.catch(function (err) {
           if (err && err.name === "AbortError") return;
+          if (isPaused || err?.name === "AbortError") return;
           if (!videoEl.muted && err && err.name === "NotAllowedError") {
             videoEl.muted = true;
             videoEl.defaultMuted = true;
@@ -106,6 +156,7 @@
     const paused = Boolean(power && power.paused);
     const reason = (power && typeof power.reason === "string" && power.reason) || (paused ? "manual" : "active");
     isPaused = paused;
+    syncDecoder();
     stage.dataset.paused = paused ? "true" : "false";
     stage.dataset.pauseReason = reason;
 
@@ -180,12 +231,19 @@
       videoEl.muted = muted;
       videoEl.defaultMuted = muted;
       videoEl.volume = muted ? 0 : 1;
+      videoEl.autoplay = false;
+      videoEl.preload = "metadata";
+      videoEl.disablePictureInPicture = true;
+      videoEl.disableRemotePlayback = true;
       videoEl.loop = true;
       videoEl.playsInline = true;
       videoEl.onloadeddata = function () {
+        if (isPaused) syncDecoder();
         reportError(null);
       };
       videoEl.onplaying = function () {
+        clearStill();
+        if (isPaused) { videoEl.pause(); syncDecoder(); }
         reportError(null);
       };
       videoEl.onerror = function () {
@@ -199,6 +257,7 @@
         reportError(msg);
       };
       if (currentVideoKey !== nextUrl) {
+        clearStill();
         currentVideoKey = nextUrl;
         videoEl.src = nextUrl;
         try {
@@ -207,6 +266,7 @@
           /* ignore */
         }
       }
+      syncDecoder();
       if (isPaused) {
         try {
           videoEl.pause();
@@ -251,12 +311,27 @@
     }
   }
 
+  async function syncPerformanceTier() {
+    const tauri = window.__TAURI__;
+    if (!tauri || !tauri.core || typeof tauri.core.invoke !== "function") return;
+    try {
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const res = await tauri.core.invoke("performance_tier", { reduced });
+      if (res && typeof res.tier === "string") {
+        document.documentElement.dataset.tier = res.tier;
+      }
+    } catch {
+      /* ignore when mocked */
+    }
+  }
+
   async function init() {
     const tauri = window.__TAURI__;
     if (!tauri || !tauri.core || typeof tauri.core.invoke !== "function") {
       return;
     }
     await refreshFromHost();
+    void syncPerformanceTier();
     if (tauri.event && typeof tauri.event.listen === "function") {
       try {
         await tauri.event.listen("wallpaper:updated", function (ev) {
@@ -267,6 +342,12 @@
         });
         await tauri.event.listen("skins:updated", function () {
           void refreshFromHost();
+        });
+        await tauri.event.listen("performance:changed", function () {
+          void syncPerformanceTier();
+        });
+        await tauri.event.listen("settings:updated", function () {
+          void syncPerformanceTier();
         });
       } catch (err) {
         console.error("[wallpaper] event listen failed:", err);

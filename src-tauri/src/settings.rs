@@ -904,6 +904,7 @@ mod tests {
     use serde_json::json;
     #[test]
     fn default_json_covers_the_step101_contract_and_migrates_step9() {
+        assert_eq!(Settings::default().performance_tier, "auto");
         // Parse a JSON literal so this checks every externally visible key and value.
         let mut expected:serde_json::Value=serde_json::from_str(r#"{
           "bar_enabled":true,"bar_shape":"notch","bar_monitor":"primary","bar_position":"center",

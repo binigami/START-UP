@@ -24,22 +24,8 @@
         "focusable": false,
         "resizable": false,
         "shadow": false,
-        "visible": false
-      },
-      {
-        "label": "dock",
-        "title": "Start Up Dock",
-        "width": 320,
-        "height": 300,
-        "decorations": false,
-        "transparent": true,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "focusable": false,
-        "resizable": false,
-        "shadow": false,
         "visible": false,
-        "url": "dock.html"
+        "additionalBrowserArgs": "--disable-gpu-shader-disk-cache --js-flags=--max-old-space-size=64 --disable-features=SkiaGraphite,msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints --disable-background-networking --disable-component-update --process-per-site --renderer-process-limit=1 --num-raster-threads=1 --force-gpu-mem-available-mb=64"
       }
     ],
     "security": {

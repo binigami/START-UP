@@ -51,12 +51,39 @@ def run(browser,w,h,url,shots):
             expect(preview).to_have_attribute('data-shell-bar-motion', mode)
             expect(live).to_have_attribute('data-shell-bar-motion', mode)
             a,b=preview.evaluate(STYLE),live.evaluate(STYLE);assert a==b,(a,b)
-            assert a==['width, height, top, left',f'{ms/1000:g}s','cubic-bezier(0.34, 1.32, 0.5, 1)'],a
+            assert a==['transform, opacity',f'{ms/1000:g}s','cubic-bezier(0.34, 1.32, 0.5, 1)'],a
         bar.evaluate("qa.emit('shell:hover',{inside:true})");expect(live).to_have_attribute('data-s','expanded')
         preview.hover();expect(preview).to_have_class(__import__('re').compile(r'\bopen\b'))
         if shots:
             shots.mkdir(exist_ok=True,parents=True);bar.screenshot(path=str(shots/f'{w}-{h}-{shape}.png'))
-        settings.mouse.move(1,h-1);bar.evaluate("qa.emit('shell:hover',{inside:false})")
+        # Sample the real retract halfway, then re-enter before its finish callback.
+        settings.mouse.move(1,h-1)
+        bar.evaluate("""async () => {
+          const el=document.querySelector('#island');
+          await Promise.all(el.getAnimations().map(a=>a.finished.catch(()=>{})));
+          el.removeAttribute('data-probed');
+          const observer=new MutationObserver(()=>{
+            if(el.dataset.closing!=='1')return;
+            observer.disconnect();
+            el.dataset.probed="1";
+            const anim=el.getAnimations().find(a=>a.effect.getTiming().duration===200);
+            if(!anim){window.foldProbe={missing:true};return}
+            anim.pause();anim.currentTime=100;
+            const mid=el.getBoundingClientRect().width,full=el.offsetWidth;
+            qa.emit('shell:hover',{inside:true});
+            window.foldProbe={mid,full,after:el.getBoundingClientRect().width,
+              reopened:!el.dataset.closing && el.dataset.s==='expanded'};
+          });
+          observer.observe(el,{attributes:true,attributeFilter:['data-closing']});
+          qa.emit('shell:hover',{inside:false});
+        }""")
+        expect(live).to_have_attribute("data-probed","1")
+        probe=bar.evaluate("window.foldProbe")
+        assert probe.get("reopened") and 150 < probe["mid"] < probe["full"],probe
+        assert abs(probe["after"]-probe["mid"])<2,probe
+        live.evaluate("el=>Promise.all(el.getAnimations().map(a=>a.finished.then(()=>true)))")
+        expect(live).to_have_attribute('data-s','expanded')
+        bar.evaluate("qa.emit('shell:hover',{inside:false})")
         expect(live).to_have_attribute('data-s','idle')
         expect(preview).not_to_have_class(__import__('re').compile(r'\bopen\b'))
         assert bar.evaluate('resizes')==0

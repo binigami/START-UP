@@ -259,20 +259,31 @@ pub fn is_on_battery() -> bool {
 /// covering the target monitor `[x, y, width, height]`.
 /// Ignores desktop shell windows (`Progman`, `WorkerW`, `Shell_TrayWnd`, etc.)
 /// and our own process windows (Notch, Dock, Settings, Wallpaper).
-pub fn foreground_occlusion(monitor_rect: [i32; 4]) -> (bool, bool) {
+pub fn wallpaper_occlusion(rect: [i32; 4]) -> (bool, bool) {
+    let (full, maximized, covered) = foreground_occlusion(rect);
+    (full, maximized || covered)
+}
+
+fn covers_work_area([x,y,w,h]: [i32;4], [l,t,r,b]: [i32;4]) -> bool {
+    let width = x.saturating_add(w).min(r).saturating_sub(x.max(l)).max(0);
+    let height = y.saturating_add(h).min(b).saturating_sub(y.max(t)).max(0);
+    w > 0 && h > 0 && i128::from(width)*i128::from(height)*100 >= i128::from(w)*i128::from(h)*65
+}
+
+pub fn foreground_occlusion(monitor_rect: [i32;4]) -> (bool, bool, bool) {
     let [mx, my, mw, mh] = monitor_rect;
     if mw <= 0 || mh <= 0 {
-        return (false, false);
+        return (false, false, false);
     }
     unsafe {
         let fg = GetForegroundWindow();
         if fg.is_null() || IsWindowVisible(fg) == 0 || IsIconic(fg) != 0 {
-            return (false, false);
+            return (false, false, false);
         }
 
         let mut pid = 0u32;
         if GetWindowThreadProcessId(fg, &mut pid) == 0 || pid == std::process::id() {
-            return (false, false);
+            return (false, false, false);
         }
 
         let mut cls_buf = [0u16; 64];
@@ -287,13 +298,13 @@ pub fn foreground_occlusion(monitor_rect: [i32; 4]) -> (bool, bool) {
                     | "Shell_SecondaryTrayWnd"
                     | "NotifyIconOverflowWindow"
             ) {
-                return (false, false);
+                return (false, false, false);
             }
         }
 
         let mut r = RECT::default();
         if GetWindowRect(fg, &mut r) == 0 {
-            return (false, false);
+            return (false, false, false);
         }
 
         let m_right = mx.saturating_add(mw);
@@ -305,7 +316,7 @@ pub fn foreground_occlusion(monitor_rect: [i32; 4]) -> (bool, bool) {
         let ix2 = r.right.min(m_right);
         let iy2 = r.bottom.min(m_bottom);
         if ix2 <= ix1 || iy2 <= iy1 {
-            return (false, false);
+            return (false, false, false);
         }
 
         let covers_full = r.left <= mx + 2
@@ -315,13 +326,22 @@ pub fn foreground_occlusion(monitor_rect: [i32; 4]) -> (bool, bool) {
         let zoomed = IsZoomed(fg) != 0;
 
         if covers_full && !zoomed {
-            (true, false)
+            (true, false, false)
         } else if zoomed {
             let overlap = i64::from(ix2 - ix1) * i64::from(iy2 - iy1);
             let mon_area = i64::from(mw) * i64::from(mh);
-            (false, overlap * 2 >= mon_area)
+            (false, overlap * 2 >= mon_area, false)
         } else {
-            (false, false)
+            let work = super::widgets_host::monitor_work_area(mx + mw/2, my + mh/2);
+            (false, false, covers_work_area(work, [r.left,r.top,r.right,r.bottom]))
         }
     }
+}
+
+#[test]
+fn coverage_clips_to_target_work_area() {
+    let work = [-1000, 40, 1000, 800];
+    assert!(covers_work_area(work, [-1100,0,-350,840]));
+    assert!(!covers_work_area(work, [-1100,0,-351,840]));
+    assert!(!covers_work_area(work, [0,0,1000,840]));
 }

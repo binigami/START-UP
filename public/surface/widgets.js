@@ -127,8 +127,8 @@
   }
 
   function clampBounds(x, y, w, h) {
-    const maxX = Math.max(0, window.innerWidth - w);
-    const maxY = Math.max(0, window.innerHeight - h);
+    const maxX = Math.max(0, (state.viewport?.[2] || window.innerWidth) - w);
+    const maxY = Math.max(0, (state.viewport?.[3] || window.innerHeight) - h);
     return {
       x: Math.max(0, Math.min(maxX, x)),
       y: Math.max(0, Math.min(maxY, y)),
@@ -181,7 +181,7 @@
     refs.clockTime = timeEl;
     refs.clockDate = dateEl;
     refs.clockArc = arc;
-    refs.clockSec = secTxt;
+    refs.clockMinute = secTxt;
     refs.clockCirc = circ;
   }
 
@@ -491,7 +491,9 @@
       if (!item) return;
 
       ev.preventDefault();
+      if (draggingId) return;
       draggingId = itemId;
+      const expand = invoke("widgets_set_edit_mode", {editMode: state.edit_mode, dragging:true}).catch(()=>{});
       card.classList.add("dragging");
       try {
         handle.setPointerCapture(ev.pointerId);
@@ -499,33 +501,38 @@
         /* ignore */
       }
 
-      const startX = ev.clientX;
-      const startY = ev.clientY;
+      const startX = ev.screenX;
+      const startY = ev.screenY;
       const origX = item.x;
       const origY = item.y;
 
       function onMove(moveEv) {
-        const dx = moveEv.clientX - startX;
-        const dy = moveEv.clientY - startY;
+        const dx = moveEv.screenX - startX;
+        const dy = moveEv.screenY - startY;
         const snappedX = snapValue(origX + dx, state.snap_grid);
         const snappedY = snapValue(origY + dy, state.snap_grid);
         const clamped = clampBounds(snappedX, snappedY, item.w, item.h);
         item.x = clamped.x;
         item.y = clamped.y;
-        card.style.left = item.x + "px";
-        card.style.top = item.y + "px";
+        card.style.left = "calc("+item.x+"px - var(--wg-origin-x, 0px))";
+        card.style.top = "calc("+item.y+"px - var(--wg-origin-y, 0px))";
       }
 
       function onUp() {
+        handle.removeEventListener("lostpointercapture", onUp);
         handle.removeEventListener("pointermove", onMove);
         handle.removeEventListener("pointerup", onUp);
         handle.removeEventListener("pointercancel", onUp);
         card.classList.remove("dragging");
         draggingId = null;
-        void invoke("widgets_update_layout", { items: state.items }).catch(() => {});
+        const items = state.items;
+        void expand.then(()=>invoke("widgets_update_layout", {items})).catch(()=>{}).finally(()=>{
+          if (!draggingId) void invoke("widgets_set_edit_mode",{editMode:state.edit_mode,dragging:false}).catch(()=>{});
+        });
       }
 
       handle.addEventListener("pointermove", onMove);
+      handle.addEventListener("lostpointercapture", onUp);
       handle.addEventListener("pointerup", onUp);
       handle.addEventListener("pointercancel", onUp);
     });
@@ -561,8 +568,8 @@
 
     card.hidden = !item.enabled;
     if (draggingId !== item.id) {
-      card.style.left = item.x + "px";
-      card.style.top = item.y + "px";
+      card.style.left = "calc("+item.x+"px - var(--wg-origin-x, 0px))";
+      card.style.top = "calc("+item.y+"px - var(--wg-origin-y, 0px))";
     }
     card.style.width = item.w + "px";
     card.style.height = item.h + "px";
@@ -579,15 +586,16 @@
     const now = new Date();
     const hh = String(now.getHours()).padStart(2, "0");
     const mm = String(now.getMinutes()).padStart(2, "0");
-    const ss = now.getSeconds();
+    if (refs.clockTime.dataset.minute === hh + mm) return;
+    refs.clockTime.dataset.minute = hh + mm;
     refs.clockTime.textContent = hh + ":" + mm;
     refs.clockDate.textContent = now.toLocaleDateString(undefined, {
       weekday: "short",
       month: "short",
       day: "numeric",
     });
-    refs.clockSec.textContent = String(ss).padStart(2, "0");
-    const offset = refs.clockCirc * (1 - ss / 60);
+    refs.clockMinute.textContent = mm;
+    const offset = refs.clockCirc * (1 - Number(mm) / 60);
     refs.clockArc.setAttribute("stroke-dashoffset", offset.toFixed(2));
   }
 
@@ -676,32 +684,35 @@
     refs.focusToggle.textContent = focusState.phase === "running" ? "Pause" : "Start";
   }
 
+  let hostVisible = true;
+  const dormant = () => !hostVisible || document.hidden || state.occluded;
+  document.addEventListener("visibilitychange", syncTimers);
   function syncTimers() {
     window.clearInterval(clockTimer);
     window.clearInterval(glanceTimer);
     clockTimer = 0;
     glanceTimer = 0;
-    if (state.occluded) return;
+    if (dormant()) return;
 
     const clockEnabled = state.items.some((w) => w.kind === "clock" && w.enabled);
     const systemEnabled = state.items.some((w) => w.kind === "system" && w.enabled);
 
     if (clockEnabled) {
       updateClock();
-      clockTimer = window.setInterval(updateClock, 1000);
+      clockTimer = window.setInterval(updateClock, 5000);
     }
 
     if (systemEnabled) {
       const pollGlance = () => {
-        if (state.occluded) return;
+        if (dormant()) return;
         void invoke("widgets_system_glance")
           .then((g) => {
-            if (g) applyGlance(g);
+            if (g && !dormant()) applyGlance(g);
           })
           .catch(() => {});
       };
       pollGlance();
-      glanceTimer = window.setInterval(pollGlance, 2500);
+      glanceTimer = window.setInterval(pollGlance, 5000);
     }
   }
 
@@ -713,7 +724,7 @@
     state = {
       ...state,
       ...next,
-      items: Array.isArray(next.items) && next.items.length ? next.items : state.items,
+      items: draggingId ? state.items : Array.isArray(next.items) && next.items.length ? next.items : state.items,
       pinned_snippets: Array.isArray(next.pinned_snippets)
         ? next.pinned_snippets
         : state.pinned_snippets,
@@ -726,6 +737,8 @@
       state.occluded = next.power_state.occluded;
     }
 
+    stage.style.setProperty("--wg-origin-x", (state.viewport?.[0] || 0)+"px");
+    stage.style.setProperty("--wg-origin-y", (state.viewport?.[1] || 0)+"px");
     applyThemeTokens();
     renderLayout();
 
@@ -774,7 +787,21 @@
     }
   });
 
+  async function syncPerformanceTier() {
+    try {
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const res = await invoke("performance_tier", { reduced });
+      if (res && typeof res.tier === "string") {
+        document.documentElement.dataset.tier = res.tier;
+      }
+    } catch {
+      /* ignore when mocked */
+    }
+  }
+
   async function boot() {
+    stage.style.setProperty("--wg-origin-x", (state.viewport?.[0] || 0)+"px");
+    stage.style.setProperty("--wg-origin-y", (state.viewport?.[1] || 0)+"px");
     applyThemeTokens();
     renderLayout();
     syncTimers();
@@ -782,6 +809,10 @@
     await Promise.all([
       listen("widgets:updated", applyState),
       listen("widgets:power_state", applyPowerState),
+      listen("widgets:visibility", value => {
+        hostVisible = typeof value === "boolean" ? value : value?.visible !== false && !value?.occluded;
+        syncTimers();
+      }),
       listen("skins:updated", () => {
         void invoke("widgets_state").then((st) => {
           if (st) applyState(st);
@@ -789,6 +820,12 @@
       }),
       listen("media:state", applyMediaState),
       listen("focus:updated", applyFocusState),
+      listen("performance:changed", () => {
+        void syncPerformanceTier();
+      }),
+      listen("settings:updated", () => {
+        void syncPerformanceTier();
+      }),
     ]).catch(() => {});
 
     try {
@@ -797,6 +834,7 @@
     } catch {
       /* ignore */
     }
+    void syncPerformanceTier();
     try {
       const focusSnap = await invoke("focus_action", { action: "snapshot" });
       if (focusSnap) applyFocusState(focusSnap);

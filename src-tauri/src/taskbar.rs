@@ -430,10 +430,12 @@ struct Inner {
     island_spawning: bool,
     island_gen: u64,
     island_slim: bool,
+    island_popover_open: bool,
     surfaces: Vec<[f64; 5]>,
     drawer_open: bool,
     drawer_spawning: bool,
     drawer_gen: u64,
+    drawer_hide_gen: u64,
     drawer_hwnd: usize,
     last_blur_hide_at: Option<Instant>,
     watcher_stop: Option<Arc<AtomicBool>>,
@@ -906,7 +908,8 @@ fn ensure_taskbar_island(app: &AppHandle, s: &Settings) {
             #[cfg(not(windows))]
             let logical_h = 160.0;
 
-            let res = tauri::WebviewWindowBuilder::new(
+            #[allow(unused_mut)]
+            let mut builder = tauri::WebviewWindowBuilder::new(
                 &app_clone,
                 "taskbar-island",
                 tauri::WebviewUrl::App("taskbar-island.html".into()),
@@ -919,8 +922,12 @@ fn ensure_taskbar_island(app: &AppHandle, s: &Settings) {
             .resizable(false)
             .shadow(false)
             .visible(false)
-            .inner_size(1040.0, logical_h)
-            .build();
+            .inner_size(1040.0, logical_h);
+            #[cfg(windows)]
+            {
+                builder = builder.additional_browser_args(crate::studio::WEBVIEW2_LOW_MEM_ARGS);
+            }
+            let res = builder.build();
 
             let mgr = app_clone.state::<TaskbarManager>();
             let current_settings = app_clone.try_state::<Store>().map(|store| {
@@ -1143,14 +1150,27 @@ fn read_system_status_platform() -> SystemStatus {
     }
 }
 
+pub(crate) fn adaptive_taskbar_pointer_poll_ms(
+    near_bottom_edge: bool,
+    hovering_island: bool,
+    menu_open: bool,
+) -> u64 {
+    if near_bottom_edge || hovering_island || menu_open {
+        16
+    } else {
+        55
+    }
+}
+
 // Sample independently of icon extraction, COM and audio polling. Only the HWND
 // owner thread changes styles, and it rechecks the pointer before accepting hits.
 #[cfg(windows)]
 fn track_island_pointer(app: AppHandle, stop: Arc<AtomicBool>) {
     let pending = Arc::new(AtomicBool::new(false));
     let mut pressed = false;
+    let mut next_sleep_ms = 55u64;
     while !stop.load(Ordering::Acquire) {
-        thread::sleep(Duration::from_millis(8));
+        thread::sleep(Duration::from_millis(next_sleep_ms));
         let mgr = app.state::<TaskbarManager>();
         let (hwnd, slim, menu, hit) = {
             let g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -1164,8 +1184,11 @@ fn track_island_pointer(app: AppHandle, stop: Arc<AtomicBool>) {
             )
         };
         if hwnd == 0 {
+            next_sleep_ms = 55;
             continue;
         }
+        let near_bottom = host::is_cursor_near_bottom_edge(hwnd, 48);
+        next_sleep_ms = adaptive_taskbar_pointer_poll_ms(near_bottom, hit, menu);
         let down = menu && host::pointer_pressed();
         if down && !pressed && !hit {
             let _ = app.emit_to("taskbar-island", "taskbar:dismiss", ());
@@ -1297,7 +1320,8 @@ fn ensure_taskbar_watcher(app: &AppHandle) {
                         }
                     }
                 }
-                for _ in 0..20 {
+                // Steady-state refresh every 2.5 s (50 * 50 ms) to minimize idle CPU.
+                for _ in 0..50 {
                     if stop_flag.load(Ordering::Acquire) {
                         break;
                     }
@@ -1416,6 +1440,7 @@ fn destroy_start_drawer(app: &AppHandle) {
         let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.drawer_gen = g.drawer_gen.wrapping_add(1);
         g.drawer_open = false;
+        crate::wallpaper::set_interaction_pause(app, "start-drawer", false);
         g.drawer_spawning = false;
         g.last_blur_hide_at = None;
         std::mem::take(&mut g.drawer_hwnd)
@@ -1512,18 +1537,20 @@ pub fn restore_native_taskbar_action(app: &AppHandle) -> Result<(), String> {
 
 fn hide_start_drawer_internal(app: &AppHandle, from_blur: bool) {
     let mgr = app.state::<TaskbarManager>();
-    let hwnd = {
+    let (hwnd, hide_gen) = {
         let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
         if from_blur && !g.drawer_open {
             return;
         }
         g.drawer_open = false;
+        crate::wallpaper::set_interaction_pause(app, "start-drawer", false);
+        g.drawer_hide_gen = g.drawer_hide_gen.wrapping_add(1);
         if from_blur {
             g.last_blur_hide_at = Some(Instant::now());
         } else {
             g.last_blur_hide_at = None;
         }
-        g.drawer_hwnd
+        (g.drawer_hwnd, g.drawer_hide_gen)
     };
     #[cfg(windows)]
     if hwnd != 0 {
@@ -1534,6 +1561,39 @@ fn hide_start_drawer_internal(app: &AppHandle, from_blur: bool) {
 
     if let Some(win) = app.get_webview_window("start-drawer") {
         let _ = win.hide();
+        crate::studio::memory_target(&win, true);
+        crate::studio::suspend_webview(&win);
+        // Destroy the hidden Start Drawer WebView after 45 s of continuous inactivity.
+        let app_clone = app.clone();
+        let _ = thread::Builder::new()
+            .name("start-drawer-idle-reap".into())
+            .spawn(move || {
+                for _ in 0..45 {
+                    thread::sleep(Duration::from_secs(1));
+                    let still_idle = app_clone.try_state::<TaskbarManager>().is_some_and(|m| {
+                        let g = m.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        !g.drawer_open && g.drawer_hide_gen == hide_gen
+                    });
+                    if !still_idle {
+                        return;
+                    }
+                }
+                let should_destroy = app_clone.try_state::<TaskbarManager>().is_some_and(|m| {
+                    let mut g = m.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if !g.drawer_open && g.drawer_hide_gen == hide_gen {
+                        g.drawer_hwnd = 0;
+                        g.drawer_gen = g.drawer_gen.wrapping_add(1);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if should_destroy {
+                    if let Some(w) = app_clone.get_webview_window("start-drawer") {
+                        let _ = w.destroy();
+                    }
+                }
+            });
     }
     if let Some(store) = app.try_state::<Store>() {
         let s = store
@@ -1595,6 +1655,8 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
     };
 
     if let Some(win) = app.get_webview_window("start-drawer") {
+        crate::studio::resume_webview(&win);
+        crate::studio::memory_target(&win, false);
         #[cfg(windows)]
         if let Ok(raw_hwnd) = win.hwnd() {
             let hwnd = raw_hwnd.0 as usize;
@@ -1602,6 +1664,8 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
                 let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
                 g.drawer_hwnd = hwnd;
                 g.drawer_open = true;
+                crate::wallpaper::set_interaction_pause(app, "start-drawer", true);
+                g.drawer_hide_gen = g.drawer_hide_gen.wrapping_add(1);
             }
             crate::platform::windows::taskbar_host::position_and_show_start_drawer(
                 hwnd,
@@ -1647,7 +1711,8 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
     let _ = thread::Builder::new()
         .name("start-drawer-spawn".into())
         .spawn(move || {
-            let res = tauri::WebviewWindowBuilder::new(
+            #[allow(unused_mut)]
+            let mut builder = tauri::WebviewWindowBuilder::new(
                 &app_clone,
                 "start-drawer",
                 tauri::WebviewUrl::App("start-drawer.html".into()),
@@ -1663,8 +1728,12 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
             .inner_size(
                 f64::from(START_DRAWER_WIDTH),
                 f64::from(START_DRAWER_HEIGHT),
-            )
-            .build();
+            );
+            #[cfg(windows)]
+            {
+                builder = builder.additional_browser_args(crate::studio::WEBVIEW2_LOW_MEM_ARGS);
+            }
+            let res = builder.build();
 
             let mgr = app_clone.state::<TaskbarManager>();
             let current_settings = app_clone.try_state::<Store>().map(|store| {
@@ -1697,6 +1766,7 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
                             let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
                             g.drawer_hwnd = hwnd;
                             g.drawer_open = true;
+                            crate::wallpaper::set_interaction_pause(&app_clone, "start-drawer", true);
                         }
                         crate::platform::windows::taskbar_host::position_and_show_start_drawer(
                             hwnd,
@@ -1711,6 +1781,7 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
                     {
                         let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
                         g.drawer_open = true;
+                        crate::wallpaper::set_interaction_pause(&app_clone, "start-drawer", true);
                         let _ = win.show();
                         let _ = win.set_focus();
                     }
@@ -1956,26 +2027,39 @@ pub fn taskbar_set_slim(
     if window.label() != "taskbar-island" {
         return Err("Island Taskbar required.".into());
     }
-    let allow_slim = app.try_state::<Store>().is_some_and(|st| {
-        let s = st.current.lock().unwrap_or_else(|e| e.into_inner());
-        s.taskbar_enabled
-            && normalize_taskbar_mode(&s.taskbar_mode) == "floating"
-            && s.taskbar_auto_slim
-    });
+    let (allow_slim, shape) = app
+        .try_state::<Store>()
+        .map(|st| {
+            let s = st.current.lock().unwrap_or_else(|e| e.into_inner());
+            let allow = s.taskbar_enabled
+                && normalize_taskbar_mode(&s.taskbar_mode) == "floating"
+                && s.taskbar_auto_slim;
+            (allow, effective_shape(&s))
+        })
+        .unwrap_or((false, "island".to_string()));
     let next_slim = slim && allow_slim;
-    let hwnd = {
+    let next_surfaces: Vec<[f64; 5]> = surfaces.unwrap_or_default().into_iter().take(3).collect();
+    let popover_open = next_surfaces.len() > 1;
+    let (hwnd, popover_changed) = {
         let mgr = app.state::<TaskbarManager>();
         let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.island_slim = next_slim;
-        g.surfaces = surfaces.unwrap_or_default().into_iter().take(3).collect();
-        g.island_hwnd
+        g.surfaces = next_surfaces;
+        let changed = g.island_popover_open != popover_open;
+        g.island_popover_open = popover_open;
+        (g.island_hwnd, changed)
     };
     #[cfg(windows)]
-    if hwnd != 0 && next_slim {
-        host::set_island_click_through(hwnd, true);
+    if hwnd != 0 {
+        if popover_changed {
+            host::set_taskbar_island_popover_height(hwnd, &shape, popover_open);
+        }
+        if next_slim {
+            host::set_island_click_through(hwnd, true);
+        }
     }
     #[cfg(not(windows))]
-    let _ = hwnd;
+    let _ = (hwnd, shape, popover_changed);
     Ok(())
 }
 
@@ -2558,5 +2642,27 @@ mod tests {
         assert_eq!(tb.skin_id, "apex-gt");
         assert_eq!(tb.taskbar_tint_hex.as_deref(), Some("#1c0c12"));
         assert_eq!(tb.taskbar_rim_accent.as_deref(), Some("#ff3b4e"));
+    }
+
+    #[test]
+    fn adaptive_taskbar_pointer_polling_and_webview2_args_consistency() {
+        // Away from bottom edge and not hovering -> 55 ms low-CPU poll
+        assert_eq!(adaptive_taskbar_pointer_poll_ms(false, false, false), 55);
+        // Near bottom wake zone, hovering island, or menu open -> 16 ms responsive poll
+        assert_eq!(adaptive_taskbar_pointer_poll_ms(true, false, false), 16);
+        assert_eq!(adaptive_taskbar_pointer_poll_ms(false, true, false), 16);
+        assert_eq!(adaptive_taskbar_pointer_poll_ms(false, false, true), 16);
+
+        // Verify tauri.conf.json static notch window matches WEBVIEW2_LOW_MEM_ARGS
+        // and has no eager static dock window.
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let windows = conf["app"]["windows"].as_array().unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0]["label"].as_str(), Some("notch"));
+        assert_eq!(
+            windows[0]["additionalBrowserArgs"].as_str(),
+            Some(crate::studio::WEBVIEW2_LOW_MEM_ARGS)
+        );
     }
 }

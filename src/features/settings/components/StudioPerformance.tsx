@@ -36,7 +36,7 @@ export function PerformanceControls({s,change}:Props){
   <GlassToggle label="Destroy Settings WebView on close" hint="Release the Studio view when closed. Off keeps it warm for faster reopening. Shared WebView2 processes can remain." on={s.destroy_settings_on_close} change={v=>change({destroy_settings_on_close:v})}/>
  </section>
 }
-export function Footprint({s,visible}:{s:Settings;visible:boolean}){
+export function Footprint({s,visible,change}:Props & {visible:boolean}){
  const present=useIsPresent();
  const [data,set]=useState<Sample|null>(null),[eng,setEng]=useState<ManagerState|null>(null),[err,msg]=useState(""),[copy,copied]=useState("");
  useEffect(()=>{
@@ -57,9 +57,15 @@ export function Footprint({s,visible}:{s:Settings;visible:boolean}){
    return()=>{live=false;document.removeEventListener("visibilitychange",start);pause()};
  },[visible,present,s.performance_tier]);
  const mem=eng?.media?.bytes,doc=eng?.document?.bytes;
+ const active=[s.wallpaper_enabled&&"Wallpaper",s.widgets_enabled&&"Widgets",s.dock_enabled&&"Dock",s.taskbar_enabled&&"Taskbar"].filter(Boolean);
  const lines:[string,string][]=[["Process tree",readableBytes(data?.process_tree_bytes)],["App",readableBytes(data?.host_bytes)],["WebView2 children",readableBytes(data?.webview_bytes)],["Other children",readableBytes(data?.other_child_bytes)],["CPU (system)",percentage(data?.cpu_pct)],["RAM (system)",percentage(data?.ram_pct)+" · "+readableBytes(data?.ram_used)+" / "+readableBytes(data?.ram_total)],["GPU",percentage(data?.gpu_pct)],["Network",data?"↓ "+readableBytes(data.net_down_bps)+"/s · ↑ "+readableBytes(data.net_up_bps)+"/s":"—"],["Active tier",data?.tier||"—"],["Engine disk use","Media "+readableBytes(mem)+" · Documents "+readableBytes(doc)],["Studio",data?.studio_active?"Active · "+(s.destroy_settings_on_close?"destroy on close":"kept warm"):"—"]];
  const card=async()=>{try{await navigator.clipboard.writeText(["START-UP · local benchmark",new Date().toISOString(),...lines.map(([k,v])=>k+": "+v),data?.scope||"", "Offline desktop · No account required · Local engines optional"].join("\n"));copied("Copied benchmark card.")}catch{copied("Clipboard unavailable.")}};
  return <section className="cv-section s101-footprint"><div className="cv-kicker">ABOUT / LIVE FOOTPRINT</div><h3>What’s running now</h3><p>Local measurements. Destroying Studio leaves no Settings WebView instance; shared browser processes may still use RAM. Unavailable counters show a dash.</p>
+ {data?.ram_total && data.ram_total<=8*2**30 && s.performance_tier==="modern" ?
+ <div><small>{data.ram_total<=4*2**30?"4 GB or less detected ? switch to Auto (Legacy)":"8 GB system detected ? switch to Auto (Standard)"} to lower RAM and smooth animations.</small>
+ <GlassButton onClick={()=>change({performance_tier:"auto"})}>Switch to Auto</GlassButton></div>:null}
+ <small>Enabled surfaces: {active.join(", ")||"none"}. Each can add a desktop view. Essentials switches to Auto and turns off Wallpaper, Widgets, Dock and Taskbar. Your layouts are saved.</small>
+ <GlassButton onClick={()=>change({performance_tier:"auto",wallpaper_enabled:false,widgets_enabled:false,dock_enabled:false,taskbar_enabled:false})}>Low-RAM Essentials</GlassButton>
  <dl>{lines.map(([k,v])=><div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>{data&&<small>{data.scope}</small>}{err&&<small role="status">{err}</small>}
  <p>Offline desktop · No account required · Local engines optional</p><small>Gyan’s FFmpeg essentials build is GPLv3. LibreOffice is MPL 2.0, with individual licenses for bundled components. Both are optional downloads and neither ships with this app.</small>
  <GlassButton disabled={!data} onClick={()=>void card()}>Copy Benchmark Card</GlassButton><small aria-live="polite">{copy}</small></section>

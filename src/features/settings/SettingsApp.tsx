@@ -88,6 +88,7 @@ export default function SettingsApp() {
     const un=subscribeNative("performance:changed",check).catch(()=>()=>{});
     check();document.addEventListener("visibilitychange",check);return()=>{live=false;void un.then(f=>f());document.removeEventListener("visibilitychange",check)};
   },[s.performance_tier,s.reduce_motion_mode,sys,studioShown]);
+  useEffect(()=>{document.documentElement.dataset.tier=adaptive;},[adaptive]);
   const quiet = adaptive==="legacy" ||
     s.reduce_motion_mode === "on" ||
     s.motion_profile === "battery" ||
@@ -277,7 +278,7 @@ export default function SettingsApp() {
                     ) : tab==="taskbar" ? (
                       <TaskbarStudio s={s} change={p.update} sync={p.sync}/>
                     ) : tab==="features" ? (conversion==="screen_tools"?<ScreenToolsFeatures s={s} change={p.update} sync={p.sync} back={()=>showConversion(false)}/>:conversion==="shelf"?<ShelfFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="clipboard"?<ClipboardFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="focus"?<FocusFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="phone"?<PhoneFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="media"?<MediaFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="compression"?<CompressionFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion?<ConversionFeatures route={route} s={s} applied={p.applied} change={p.update} back={()=>showConversion(false)}/>:<FeaturesIndex screenTools={()=>showConversion("screen_tools")} shelf={()=>showConversion("shelf")} clipboard={()=>showConversion("clipboard")} focus={()=>showConversion("focus")} phone={()=>showConversion("phone")} media={()=>showConversion("media")} open={()=>showConversion("conversion")} compression={()=>showConversion("compression")}/>)
-                    : tab==="about" ? <><Footprint s={s} visible={studioShown}/><Details tab="about" s={p.applied} path={p.path} action={p.action}/></>
+                    : tab==="about" ? <><Footprint change={p.update} s={s} visible={studioShown}/><Details tab="about" s={p.applied} path={p.path} action={p.action}/></>
                     : (
                       <>
                         <section className="cv-section">
@@ -294,7 +295,7 @@ export default function SettingsApp() {
                           <SegmentedPill label="Chrome intensity" options={[{id:"minimal",label:"Minimal hairline"},{id:"crisp",label:"Crisp"},{id:"off",label:"Off"}]} value={s.chrome_intensity} change={v=>p.update({chrome_intensity:v})}/>
                           <small>Adjust surface edges across Settings, the bar and the Dock. Keyboard focus stays visible.</small>
                         </section>
-                        <Accordion title="About" detail="Live footprint, release and local storage" onToggle={setAbout}><Footprint s={s} visible={studioShown&&about&&tab==="system"}/><Details tab="about" s={p.applied} path={p.path} action={p.action}/></Accordion>
+                        <Accordion title="About" detail="Live footprint, release and local storage" onToggle={setAbout}><Footprint change={p.update} s={s} visible={studioShown&&about&&tab==="system"}/><Details tab="about" s={p.applied} path={p.path} action={p.action}/></Accordion>
                         <Accordion title="Shortcuts" detail="Keyboard controls and what is planned"><Details tab="shortcuts" s={p.applied} path={p.path} action={p.action}/></Accordion>
                       </>
                     )}

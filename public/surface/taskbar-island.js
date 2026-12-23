@@ -473,10 +473,13 @@
     updateClockText();
   }
 
+  function writeClock(node, value) {
+    if (node.textContent !== value) node.textContent = value;
+  }
   function updateClockText() {
     if (state.status.time_label && state.status.date_label) {
-      timeEl.textContent = state.status.time_label;
-      dateEl.textContent = state.status.date_label;
+      writeClock(timeEl, state.status.time_label);
+      writeClock(dateEl, state.status.date_label);
       return;
     }
     const now = new Date();
@@ -484,10 +487,10 @@
     const ampm = h >= 12 ? "pm" : "am";
     h = h % 12 || 12;
     const min = String(now.getMinutes()).padStart(2, "0");
-    timeEl.textContent = h + ":" + min + " " + ampm;
+    writeClock(timeEl, h + ":" + min + " " + ampm);
     const dd = String(now.getDate()).padStart(2, "0");
     const mm = String(now.getMonth() + 1).padStart(2, "0");
-    dateEl.textContent = dd + "/" + mm + "/" + now.getFullYear();
+    writeClock(dateEl, dd + "/" + mm + "/" + now.getFullYear());
   }
 
   function buildWaveSvgPaths(w, h, topBase, radius, cx, amp) {
@@ -567,6 +570,7 @@
   }
 
   function scheduleWave() {
+    if (!state.pointerInside) { wave.currentAmp = wave.targetAmp = 0; drawWaveSvg(); return; }
     if (!wave.rafId) {
       wave.rafId = window.requestAnimationFrame(stepWave);
     }
@@ -725,9 +729,12 @@
   island.addEventListener("pointerleave", function () {
     state.pointerInside = false;
     wave.active = false;
-    wave.targetAmp = 0;
+    if (wave.rafId) window.cancelAnimationFrame(wave.rafId);
+    wave.rafId = 0;
+    wave.currentAmp = wave.targetAmp = 0;
+    wave.currentX = wave.targetX;
     hideTooltip();
-    scheduleWave();
+    drawWaveSvg();
     scheduleAutoSlim(2000);
   });
 
@@ -839,11 +846,11 @@
     if (e.target !== island || e.propertyName !== "transform" || state.slimmed) return;
     const track = () => {
       reportSurfaces();
-      if (!state.slimmed && island.getAnimations().some(a => a.transitionProperty === "transform")) {
+      if (state.pointerInside && !state.slimmed && island.getAnimations().some(a => a.transitionProperty === "transform")) {
         requestAnimationFrame(track);
       }
     };
-    requestAnimationFrame(track);
+    if (state.pointerInside) requestAnimationFrame(track);
   });
   island.addEventListener("transitionend", e => {
     if (e.target === island && e.propertyName === "transform") reportSurfaces();
@@ -977,6 +984,29 @@
     renderNotifBadge();
   });
 
-  window.setInterval(updateClockText, 15000);
+  function syncPerformanceTier() {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const call = tauriInvoke("performance_tier", { reduced });
+    if (call && typeof call.then === "function") {
+      call.then(function (res) {
+        if (res && typeof res.tier === "string") {
+          document.documentElement.dataset.tier = res.tier;
+        }
+      }).catch(function () {});
+    }
+  }
+  tauriListen("performance:changed", syncPerformanceTier);
+  tauriListen("settings:updated", syncPerformanceTier);
+  syncPerformanceTier();
+
+  let clockTimer;
+  function scheduleClock() {
+    clearTimeout(clockTimer);
+    if (document.hidden) return;
+    updateClockText();
+    clockTimer = setTimeout(scheduleClock, 60000 - Date.now() % 60000 + 10);
+  }
+  document.addEventListener("visibilitychange", scheduleClock);
+  scheduleClock();
   void bootstrap();
 })();

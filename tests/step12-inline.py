@@ -121,19 +121,27 @@ def animated_exit(p,url,kind):
     pill=host.locator('.sc-inline');expect(pill).to_be_visible()
     p.mouse.move(1,p.viewport_size['height']-1)
     emit(p,'conversion:progress',dict(token=token,compression=True,status='saved',outcome='success',source_bytes=4_000_000,output_bytes=1_900_000,target_bytes=2_000_000))
-    # Observe the actual CSS transition on the painted shell in real time. In the
-    # Dock the banner must stay attached until its reverse animation finishes.
-    elem=pill if kind=='wheel' else p.locator('#island')
-    elem.evaluate("""n=>{window.exitTrace=[];for(const event of ['transitionrun','transitionend']){
-      n.addEventListener(event,e=>{if(e.target===n&&e.propertyName==='width'&&(n.dataset.closing==='true'||n.dataset.s==='idle'))
-        exitTrace.push({event,elapsed:e.elapsedTime,visible:n.isConnected&&!n.closest('[hidden]'),width:n.getBoundingClientRect().width})});
-    }}""")
-    expect(host).to_be_hidden(timeout=7000)
-    s11.s9.baseline.wait_js(p,"exitTrace.some(x=>x.event==='transitionend')",timeout=3000)
-    trace=p.evaluate('exitTrace')
-    assert trace[0]['event']=='transitionrun' and trace[-1]['elapsed']>0,trace
-    assert trace[-1]['visible'] and trace[-1]['width']<trace[0]['width'],trace
-    print('PASS',p.viewport_size,kind,'real CSS auto-close transition',trace[-1]['elapsed'],flush=True)
+    # Observe the actual animation on the painted shell in real time. In the
+    # Dock the banner must stay attached until its reverse transition finishes;
+    # on the Bar, #island snaps layout once and runs a GPU-composited transform exit.
+    if kind=='wheel':
+        pill.evaluate("""n=>{window.exitTrace=[];for(const event of ['transitionrun','transitionend']){
+          n.addEventListener(event,e=>{if(e.target===n&&e.propertyName==='width'&&n.dataset.closing==='true')
+            exitTrace.push({event,elapsed:e.elapsedTime,visible:n.isConnected&&!n.closest('[hidden]'),width:n.getBoundingClientRect().width})});
+        }}""")
+        expect(host).to_be_hidden(timeout=7000)
+        s11.s9.baseline.wait_js(p,"exitTrace.some(x=>x.event==='transitionend')",timeout=3000)
+        trace=p.evaluate('exitTrace')
+        assert trace[0]['event']=='transitionrun' and trace[-1]['elapsed']>0,trace
+        assert trace[-1]['visible'] and trace[-1]['width']<trace[0]['width'],trace
+        print('PASS',p.viewport_size,kind,'real CSS auto-close transition',trace[-1]['elapsed'],flush=True)
+    else:
+        open_width=p.locator('#island').evaluate('n=>n.offsetWidth')
+        expect(host).to_be_hidden(timeout=7000)
+        expect(p.locator('#island')).to_have_attribute('data-s','idle')
+        info=p.locator('#island').evaluate("n=>({visible:n.isConnected&&!n.closest('[hidden]'),width:n.offsetWidth,animCount:n.getAnimations().length})")
+        assert info['visible'] and info['width']<open_width,(open_width,info)
+        print('PASS',p.viewport_size,kind,'real GPU-composited auto-close',info,flush=True)
 
 
 def main():

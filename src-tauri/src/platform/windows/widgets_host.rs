@@ -172,7 +172,7 @@ pub fn monitor_work_area(anchor_x: i32, anchor_y: i32) -> [i32; 4] {
 
 /// Configures the widgets window as a bottom-layer desktop tool window (`WS_EX_TOOLWINDOW |
 /// WS_EX_NOACTIVATE | WS_EX_TRANSPARENT`, removing `WS_EX_APPWINDOW`) pinned at `HWND_BOTTOM`
-/// across the target monitor work area `[x, y, width, height]`.
+/// within the target monitor work area `[x, y, width, height]`.
 /// Never uses `SetWindowRgn`.
 pub fn position_bottom_layer(
     hwnd: usize,
@@ -187,6 +187,14 @@ pub fn position_bottom_layer(
     let h = hwnd as HWND;
     unsafe {
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        // Resize an existing host without changing input ownership mid-drag.
+        if IsWindowVisible(h) != 0 {
+            return if SetWindowPos(h, HWND_BOTTOM, x, y, width.max(1), height.max(1), SWP_NOACTIVATE) != 0 {
+                Ok(())
+            } else {
+                Err("Could not resize widgets.".into())
+            };
+        }
         let next_ex =
             (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) & !WS_EX_APPWINDOW;
         SetWindowLongPtrW(h, GWL_EXSTYLE, next_ex as isize);

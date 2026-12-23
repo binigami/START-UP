@@ -539,7 +539,9 @@
       opts.onApplied?.(resolved);
     }
 
+    let revision=0;
     async function refresh(skinIdHint) {
+      const request=++revision;
       if (dead) return;
       if (typeof skinIdHint === 'string' && skinIdHint.trim()) {
         lastRequestedId = skinIdHint.trim();
@@ -548,14 +550,18 @@
         try {
           const resolved = await window.__TAURI__.core.invoke('skins_resolved_surface', { surface });
           if (!dead && resolved && typeof resolved === 'object' && resolved.skin_id) {
-            render(resolved);
+            if (request !== revision) return;
+            if (surface === 'notch' && resolved.mascot_kind === 'lottie' && resolved.mascot_lottie && !window.lottie) {
+              await window.NotchPets.loadPlayer();
+            }
+            if (!dead && request === revision) render(resolved);
             return;
           }
         } catch {
           // Fall back to built-in resolver if mock/preview host doesn't implement skins_resolved_surface
         }
       }
-      render(resolveFallback(surface, lastRequestedId));
+      if (!dead && request === revision) render(resolveFallback(surface, lastRequestedId));
     }
 
     function syncFromSettings(settings, isQuiet = false) {

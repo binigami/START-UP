@@ -109,12 +109,23 @@ const VK_SPACE_KEY: u32 = 0x20;
 const INPUT_TAG: usize = 0x5354574e;
 const MAX_ICON_CACHE: usize = 512;
 
-/// Height (in logical DIPs) of the Floating Island Taskbar window including top transparent
-/// headroom for the liquid-glass cursor wave crest, floating hover tooltip pill, and context menu.
-pub const ISLAND_WINDOW_HEIGHT: i32 = 268;
-pub const DOCKED_WINDOW_HEIGHT: i32 = 268;
+/// Resting height (in logical DIPs) of the Floating/Docked Island Taskbar window (96 DIP cuts
+/// transparent swapchain pixels by ~64% vs 268 DIP; expands to `ISLAND_POPOVER_HEIGHT` only
+/// while a context menu, grouped-window list, or `^` tray popover is open).
+pub const ISLAND_WINDOW_HEIGHT: i32 = 96;
+pub const DOCKED_WINDOW_HEIGHT: i32 = 96;
+pub const ISLAND_POPOVER_HEIGHT: i32 = 268;
 pub const ISLAND_BOTTOM_MARGIN: i32 = 0;
 pub const ISLAND_PILL_HEIGHT: i32 = 58;
+
+/// Returns the logical DIP height for the Island Taskbar HWND based on whether a popover/menu is open.
+pub fn taskbar_window_height(popover_open: bool) -> i32 {
+    if popover_open {
+        ISLAND_POPOVER_HEIGHT
+    } else {
+        ISLAND_WINDOW_HEIGHT
+    }
+}
 
 #[repr(C)]
 struct AccentPolicy {
@@ -811,6 +822,22 @@ pub fn is_cursor_in_slim_trigger(hwnd: usize) -> bool {
     island_slim_trigger_hit(cx, cy, mon, dpi)
 }
 
+/// Returns true when the cursor is within `band_dip` logical pixels of the primary monitor's bottom edge.
+pub fn is_cursor_near_bottom_edge(hwnd: usize, band_dip: i32) -> bool {
+    let mut pt = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut pt) } == 0 {
+        return false;
+    }
+    let dpi = if hwnd != 0 {
+        window_dpi(hwnd as HWND)
+    } else {
+        96
+    };
+    let mon = primary_monitor_rect();
+    let band_px = scale_dip(band_dip.max(16), dpi);
+    pt.y >= mon[1] + mon[3] - band_px
+}
+
 /// Converts a logical DIP measurement to physical pixels for a given Win32 DPI (`96..=384`).
 pub fn scale_dip(dip: i32, dpi: u32) -> i32 {
     let safe_dpi = dpi.clamp(96, 384);
@@ -826,8 +853,20 @@ fn window_dpi(hwnd: HWND) -> u32 {
     }
 }
 
-/// Pure DIP-aware geometry solver for the Floating Island Taskbar window `[x, y, width, height]`.
+/// Pure DIP-aware geometry solver for the Floating Island Taskbar window `[x, y, width, height]`
+/// at its resting height (`96 DIP`).
 pub fn compute_island_rect(mon: [i32; 4], shape: &str, dpi: u32) -> [i32; 4] {
+    compute_island_rect_for_popover(mon, shape, dpi, false)
+}
+
+/// Pure DIP-aware geometry solver for the Island Taskbar window `[x, y, width, height]`,
+/// expanding from `96 DIP` (resting) to `268 DIP` only while a popover or context menu is open.
+pub fn compute_island_rect_for_popover(
+    mon: [i32; 4],
+    shape: &str,
+    dpi: u32,
+    popover_open: bool,
+) -> [i32; 4] {
     let max_w = mon[2].max(1);
     let max_h = mon[3].max(1);
     let (width, bottom_margin) = match shape {
@@ -853,11 +892,8 @@ pub fn compute_island_rect(mon: [i32; 4], shape: &str, dpi: u32) -> [i32; 4] {
             )
         }
     };
-    let height = if shape == "docked" {
-        scale_dip(DOCKED_WINDOW_HEIGHT, dpi).min(max_h)
-    } else {
-        scale_dip(ISLAND_WINDOW_HEIGHT, dpi).min(max_h)
-    };
+    let logical_h = taskbar_window_height(popover_open);
+    let height = scale_dip(logical_h, dpi).min(max_h);
     let x = mon[0] + ((max_w - width) / 2).max(0);
     let y = mon[1] + (max_h - height - bottom_margin).max(0);
     [x, y, width, height]
@@ -941,6 +977,32 @@ pub fn position_and_show_taskbar_island(hwnd: usize, shape: &str) -> bool {
         ) != 0;
         ShowWindow(h, SW_SHOWNA);
         positioned && IsWindowVisible(h) != 0
+    }
+}
+
+/// Dynamically resizes the Island Taskbar HWND between `96 DIP` (resting) and `268 DIP`
+/// (popover/context-menu open) without stealing focus.
+pub fn set_taskbar_island_popover_height(hwnd: usize, shape: &str, popover_open: bool) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let h = hwnd as HWND;
+    let dpi = window_dpi(h);
+    let mon = primary_monitor_rect();
+    let [x, y, width, height] = compute_island_rect_for_popover(mon, shape, dpi, popover_open);
+    unsafe {
+        if IsWindow(h) == 0 {
+            return false;
+        }
+        SetWindowPos(
+            h,
+            HWND_TOPMOST,
+            x,
+            y,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        ) != 0
     }
 }
 
@@ -2529,6 +2591,13 @@ mod tests {
         assert_eq!(r200[2], 3840);
         assert_eq!(r200[3], scale_dip(DOCKED_WINDOW_HEIGHT, 192));
         assert_eq!(r200[1], 2160 - scale_dip(DOCKED_WINDOW_HEIGHT, 192));
+
+        // Resting 96 DIP vs Popover 268 DIP height math
+        assert_eq!(taskbar_window_height(false), 96);
+        assert_eq!(taskbar_window_height(true), 268);
+        let pop100 = compute_island_rect_for_popover([0, 0, 1920, 1080], "island", 96, true);
+        assert_eq!(pop100[3], 268);
+        assert_eq!(pop100[1], 1080 - 268 - ISLAND_BOTTOM_MARGIN);
     }
 
     #[test]

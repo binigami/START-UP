@@ -25,7 +25,7 @@ use std::{
         Arc, Mutex,
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
@@ -115,6 +115,10 @@ pub struct WallpaperState {
 
 #[derive(Default)]
 struct Inner {
+    interactions: u8,
+    resume_after: Option<Instant>,
+    paused_since: Option<Instant>,
+    suspend_requested: bool,
     manual_paused: bool,
     last_power_state: WallpaperPowerState,
     active_hwnd: usize,
@@ -391,6 +395,39 @@ pub fn build_state(app: &AppHandle, s: &Settings) -> WallpaperState {
     }
 }
 
+// Independent owners prevent one closing surface from resuming under another.
+pub fn set_interaction_pause(app: &AppHandle, owner: &str, open: bool) {
+    let Some(manager) = app.try_state::<WallpaperManager>() else { return };
+    let mut g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+    g.interaction(owner, open, Instant::now());
+}
+
+impl Inner {
+    fn interaction(&mut self, owner: &str, open: bool, now: Instant) {
+        let bit = match owner { "notch" => 1, "dock" => 2, "start-drawer" => 4, _ => return };
+        let before = self.interactions;
+        if open { self.interactions |= bit; } else { self.interactions &= !bit; }
+        if before == self.interactions { return; }
+        self.resume_after = (self.interactions == 0).then(|| now + Duration::from_millis(400));
+        if let Some(h) = &self.watcher_thread { h.thread().unpark(); }
+    }
+}
+
+#[test]
+fn overlapping_interactions_hold_until_last_close() {
+    let mut g = Inner::default();
+    let now = Instant::now();
+    g.interaction("dock", true, now);
+    g.interaction("notch", true, now);
+    g.interaction("dock", false, now);
+    assert_ne!(g.interactions, 0);
+    assert!(g.resume_after.is_none());
+    g.interaction("notch", false, now);
+    assert_eq!(g.resume_after, Some(now + Duration::from_millis(400)));
+    g.interaction("start-drawer", true, now);
+    assert!(g.resume_after.is_none());
+}
+
 fn ensure_watcher(app: &AppHandle) {
     let manager = app.state::<WallpaperManager>();
     let mut g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -405,12 +442,10 @@ fn ensure_watcher(app: &AppHandle) {
         .spawn(move || {
             while !stop_flag.load(Ordering::Acquire) {
                 poll_power_once(&app_handle);
-                for _ in 0..15 {
-                    if stop_flag.load(Ordering::Acquire) {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(50));
-                }
+                let manager = app_handle.state::<WallpaperManager>();
+                let deadline = manager.inner.lock().unwrap_or_else(|e| e.into_inner()).resume_after;
+                let wait = deadline.map_or(Duration::from_millis(750), |d| d.saturating_duration_since(Instant::now()));
+                thread::park_timeout(wait);
             }
         }) {
         Ok(handle) => {
@@ -432,6 +467,7 @@ fn stop_watcher(manager: &WallpaperManager) {
         flag.store(true, Ordering::Release);
     }
     if let Some(h) = handle {
+        h.thread().unpark();
         let _ = h.join();
     }
 }
@@ -451,14 +487,14 @@ fn poll_power_once(app: &AppHandle) {
     let Some(manager) = app.try_state::<WallpaperManager>() else {
         return;
     };
-    let (manual_paused, rect) = {
+    let rect = {
         let g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-        (g.manual_paused, g.monitor_rect)
+        g.monitor_rect
     };
 
     #[cfg(windows)]
     let (is_fullscreen, is_maximized) =
-        crate::platform::windows::wallpaper_host::foreground_occlusion(rect);
+        crate::platform::windows::wallpaper_host::wallpaper_occlusion(rect);
     #[cfg(not(windows))]
     let (is_fullscreen, is_maximized) = {
         let _ = rect;
@@ -470,28 +506,52 @@ fn poll_power_once(app: &AppHandle) {
     #[cfg(not(windows))]
     let on_battery = false;
 
-    let next = evaluate_pause_policy(PausePolicyInput {
-        manual_paused,
-        pause_fullscreen: s.wallpaper_pause_fullscreen,
-        pause_maximized: s.wallpaper_pause_maximized,
-        pause_battery: s.wallpaper_pause_battery,
-        is_fullscreen,
-        is_maximized,
-        on_battery,
-    });
-
-    let changed = {
+    let (next, changed, suspend) = {
         let mut g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if g.last_power_state != next {
-            g.last_power_state = next.clone();
-            true
-        } else {
-            false
+        let mut next = evaluate_pause_policy(PausePolicyInput {
+            manual_paused: g.manual_paused,
+            pause_fullscreen: s.wallpaper_pause_fullscreen,
+            pause_maximized: s.wallpaper_pause_maximized,
+            pause_battery: s.wallpaper_pause_battery,
+            is_fullscreen,
+            is_maximized,
+            on_battery,
+        });
+        let now = Instant::now();
+        g.resume_after = g.resume_after.filter(|d| *d > now);
+        if !next.paused && (g.interactions != 0 || g.resume_after.is_some()) {
+            next = WallpaperPowerState { paused: true, reason: "interaction".into() };
         }
+        let changed = g.last_power_state != next;
+        if changed {
+            g.last_power_state = next.clone();
+            g.suspend_requested = false;
+        }
+        let suspend = if next.paused {
+            now.duration_since(*g.paused_since.get_or_insert(now)) >= Duration::from_secs(10)
+                && !g.suspend_requested && g.active_hwnd != 0
+        } else {
+            g.paused_since = None;
+            g.suspend_requested = false;
+            false
+        };
+        g.suspend_requested |= suspend;
+        (next, changed, suspend)
     };
-
-    if changed {
-        let _ = app.emit("wallpaper:power_state", &next);
+    if changed || suspend {
+        if let Some(win) = app.get_webview_window("wallpaper") {
+            if changed { crate::studio::resume_webview(&win); }
+            crate::studio::memory_target(&win, next.paused);
+            if suspend {
+                // Keep the last frame visible for partial coverage and manual pauses.
+                #[cfg(windows)]
+                if next.reason == "fullscreen" {
+                    crate::platform::windows::health::hide_covered_wallpaper(&win);
+                }
+                crate::studio::suspend_webview(&win);
+            }
+        }
+        if changed { let _ = app.emit("wallpaper:power_state", &next); }
     }
 }
 
@@ -506,6 +566,8 @@ fn teardown(app: &AppHandle) {
         let mut g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.last_power_state = WallpaperPowerState::default();
         g.manual_paused = false;
+        g.paused_since = None;
+        g.suspend_requested = false;
         g.last_attached_rect = None;
         g.last_error = None;
         std::mem::take(&mut g.active_hwnd)
@@ -553,7 +615,8 @@ pub fn configure(app: &AppHandle, s: &Settings) {
         let _ = thread::Builder::new()
             .name("wallpaper-spawn".into())
             .spawn(move || {
-                let res = tauri::WebviewWindowBuilder::new(
+                #[allow(unused_mut)]
+                let mut builder = tauri::WebviewWindowBuilder::new(
                     &app_clone,
                     "wallpaper",
                     tauri::WebviewUrl::App("wallpaper.html".into()),
@@ -566,8 +629,12 @@ pub fn configure(app: &AppHandle, s: &Settings) {
                 .focusable(false)
                 .resizable(false)
                 .shadow(false)
-                .visible(false)
-                .build();
+                .visible(false);
+                #[cfg(windows)]
+                {
+                    builder = builder.additional_browser_args(crate::studio::WEBVIEW2_LOW_MEM_ARGS);
+                }
+                let res = builder.build();
 
                 let mgr = app_clone.state::<WallpaperManager>();
                 match res {
@@ -748,29 +815,10 @@ pub fn wallpaper_set_paused(
 ) -> Result<WallpaperPowerState, String> {
     settings_only(&window)?;
     let manager = app.state::<WallpaperManager>();
-    let s = app
-        .state::<Store>()
-        .current
-        .lock()
-        .map_err(|_| "Settings unavailable.")?
-        .clone();
-    let next = {
-        let mut g = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.manual_paused = paused;
-        let evaluated = evaluate_pause_policy(PausePolicyInput {
-            manual_paused: paused,
-            pause_fullscreen: s.wallpaper_pause_fullscreen,
-            pause_maximized: s.wallpaper_pause_maximized,
-            pause_battery: s.wallpaper_pause_battery,
-            is_fullscreen: false,
-            is_maximized: false,
-            on_battery: false,
-        });
-        g.last_power_state = evaluated.clone();
-        evaluated
-    };
-    let _ = app.emit("wallpaper:power_state", &next);
-    Ok(next)
+    manager.inner.lock().unwrap_or_else(|e| e.into_inner()).manual_paused = paused;
+    poll_power_once(&app);
+    let state = manager.inner.lock().unwrap_or_else(|e| e.into_inner()).last_power_state.clone();
+    Ok(state)
 }
 
 #[tauri::command]

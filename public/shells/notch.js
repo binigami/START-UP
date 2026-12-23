@@ -4,7 +4,7 @@
   'use strict';
   const island=document.getElementById('island'),material=island.querySelector('.bar-material');
   const film=window.LiveVideoSurface.mount(document.getElementById('bar-video'));
-  const pet=window.NotchPets.mount(document.getElementById('bar-pet'),{active:false});
+  const pet=window.NotchPets.mount(document.getElementById('bar-pet'),{active:false,enabled:false});
   const skinRuntime=window.SkinRuntime?.mount('notch',{
     root:island,
     tokenTargets:[document.documentElement,island],
@@ -12,7 +12,7 @@
     backdropHost:material,
     onApplied:()=>playback()
   });
-  let conversion=null,barShrink=null,contextWide=false,contextSeq=0;
+  let conversion=null,contextWide=false,contextSeq=0;
   let api=null,open=false,over=false,maximized=false,fold=null,dwell=null,clock=null;
   let visitedLaunch=false,suppressUntilLeave=false,wasPinned=false,focusedByInput=false,focusRequest=Promise.resolve();
   const opener=document.getElementById('bar-opener'),menuHost=document.getElementById('bar-menu');
@@ -97,19 +97,45 @@
   const clickAllowed=s=>s.bar_open_trigger!=='hover'&&(s.collapsed_click_through==='interactive'||(s.bar_open_trigger==='click'&&s.collapsed_click_through!=='passthrough_locked'));
   const hoverAllowed=s=>s.bar_open_trigger!=='click'&&s.collapsed_click_through!=='passthrough_locked';
   const speed=()=>({instant:0,fast:.70,slow:1.45})[api.settings.bar_anim_speed]??1;
-  let motionGeneration=0,pendingWhy=null,foldEnd=null;
-  const effectDuration=()=>Math.ceil((parseFloat(getComputedStyle(island).transitionDuration)||0)*1000);
-  function clearFoldEnd(){
-    clearTimeout(barShrink);if(foldEnd)island.removeEventListener('transitionend',foldEnd);foldEnd=null;
+  let motionGeneration=0,pendingWhy=null,islandAnim=null;
+  const effectDuration=()=>{
+    if(!api||api.coreReduced)return 0;
+    const s=api.settings;
+    const base=({quick:270,relaxed:780})[s.animation_speed]??560;
+    const ms=Math.round(base*speed());
+    return api.quiet?Math.min(150,ms):ms;
+  };
+  let restingBox=null,layerAnims=[];
+  function cancelIslandAnim(){
+    islandAnim?.cancel();islandAnim=null;
+    for(const anim of layerAnims)anim.cancel();
+    layerAnims=[];
+    delete island.dataset.closing;
   }
-  // Release keyboard ownership only when this fold reaches its resting size.
-  function releaseAfterFold(immediate=false){
-    clearFoldEnd();
-    const ticket=motionGeneration,ms=immediate?0:effectDuration();
-    const end=e=>{if(e&&(e.target!==island||e.propertyName!=='width'))return;
-      clearFoldEnd();if(ticket===motionGeneration&&!open&&!conversion?.active)void api.menuState(false);};
-    if(!ms){end();return;}
-    foldEnd=end;island.addEventListener('transitionend',end);barShrink=setTimeout(end,ms+65);
+  function canAnimate(){
+    return effectDuration()>0 && !api.coreReduced && typeof island.animate==='function';
+  }
+  function animateIslandGpu(from,alpha=1){
+    cancelIslandAnim();
+    if(!canAnimate())return;
+    const start=from||restTransform();
+    const anim=island.animate([{transform:start},{transform:'none'}],
+      {duration:Math.min(effectDuration(),380),easing:'cubic-bezier(0.22,1,0.36,1)'});
+    islandAnim=anim;
+    if(from)layerAnims.push(menuHost.animate([{opacity:alpha},{opacity:1}],{duration:120}));
+    anim.onfinish=()=>{if(islandAnim===anim)cancelIslandAnim()};
+  }
+  function restTransform(){
+    const w=island.offsetWidth||1,h=island.offsetHeight||1;
+    const box=restingBox||{x:island.offsetLeft+(w-150)/2,y:island.offsetTop,w:150,h:32};
+    const dx=box.x+box.w/2-island.offsetLeft-w/2,dy=box.y-island.offsetTop;
+    return `translate(${dx}px,${dy}px) scaleX(${box.w/w}) scaleY(${box.h/h})`;
+  }
+  function interruptClose(){
+    if(!island.dataset.closing)return;
+    const from=getComputedStyle(island).transform,alpha=getComputedStyle(menuHost).opacity;
+    ++motionGeneration;
+    animateIslandGpu(from,alpha);
   }
   function requestExplicitFocus(){
     if(!focusedByInput&&open){focusedByInput=true;focusRequest=api.menuState(true,true);}
@@ -133,7 +159,9 @@
     if(!api)return;
     const s=api.settings;
     film.update({path:s.live_video_path??null,enabled:s.glass_theme==='live_video',expanded:open||!!conversion?.active,active:api.shown&&!document.hidden,quiet:api.quiet});
-    pet.update({type:s.pet_type,behavior:s.pet_behavior,quiet:document.documentElement.dataset.s8Quiet==='true',travel:true,
+    const skinReady=!skinRuntime || skinRuntime.current()?.skin_id===(s.skin_slots?.notch||'default');
+    const enabled=api.settingsKnown && skinReady && s.resting_content==='pet' && island.dataset.skinMascot!=='true';
+    pet.update({enabled,type:s.pet_type,behavior:s.pet_behavior,quiet:document.documentElement.dataset.s8Quiet==='true',travel:true,
       active:api.shown&&!document.hidden&&!open&&!conversion?.active&&s.resting_content==='pet'&&island.dataset.skinMascot!=='true'&&!strip()&&!opener.hasAttribute('data-track')&&opener.dataset.focus!=='running'&&opener.dataset.phonePeek!=='true'&&opener.dataset.phoneCall!=='true'&&opener.dataset.phoneBeam!=='true'});
   }
   function strip(){return island.dataset.strip==='true'||island.dataset.slim==='true'}
@@ -153,29 +181,48 @@
     if(why==='hover'&&(suppressUntilLeave||!hoverAllowed(s)))return;
     if(why==='click'&&!clickAllowed(s))return;
     phoneHud.clearPeek();
-    clearFoldEnd();
-    if(open){if(focus){void requestExplicitFocus();menu.setOpen(true,true);}return;}
+
+    if(open){interruptClose();if(focus){void requestExplicitFocus();menu.setOpen(true,true);}return;}
     if(pendingWhy===why)return;
-    const generation=++motionGeneration;pendingWhy=why;focusRequest=api.menuState(true,focus);
-    const frame=await focusRequest;
-    if(generation!==motionGeneration)return;
-    pendingWhy=null;
-    if(api.native&&!frame)return;
+    const generation=++motionGeneration;pendingWhy=null;
+    // Optimistically expand on frame 0 without blocking on native IPC round-trip.
+    restingBox={x:island.offsetLeft,y:island.offsetTop,w:island.offsetWidth,h:island.offsetHeight};
     open=true;suppressUntilLeave=false;focusedByInput=focus;
     triggerHover(false);island.dataset.s='expanded';opener.inert=true;opener.setAttribute('aria-expanded','true');
-    menu.setOpen(true,focus);window.LivingGlass?.sweep?.(island);updateClock();playback();api.geometry(effectDuration()+60);
+    animateIslandGpu();
+    menu.setOpen(true,focus);window.LivingGlass?.sweep?.(island);updateClock();playback();api.geometry(0);
+    focusRequest=api.menuState(true,focus);
+    void focusRequest.then(frame=>{
+      if(generation!==motionGeneration)return;
+      if(api.native&&!frame&&open){collapse('rejected');}
+    });
   }
   function collapse(reason='auto'){
     focusHud.close();phoneHud.close();tools.close();hud.close();
     stopFold();stopDwell();
     if(pendingWhy){++motionGeneration;pendingWhy=null;if(!open)void api.menuState(false);}
     if(!open)return;
-    ++motionGeneration;
-    const returnFocus=reason==='escape'&&focusedByInput;open=false;focusedByInput=false;
-    island.dataset.s='idle';menu.setOpen(false);opener.inert=false;opener.setAttribute('aria-expanded','false');
-    if(returnFocus&&api.shown)opener.focus({preventScroll:true});
-    releaseAfterFold(reason==='hidden');
-    playback();updateClock();api.geometry(effectDuration()+60);
+    const instant=reason==='hidden'||reason==='rejected'||reason==='locked'||!canAnimate();
+    if(island.dataset.closing&&!instant)return;
+    const ticket=++motionGeneration,returnFocus=reason==='escape'&&focusedByInput;
+    const finish=()=>{
+      if(ticket!==motionGeneration)return;
+      cancelIslandAnim();
+      open=false;focusedByInput=false;
+      island.dataset.s='idle';menu.setOpen(false);opener.inert=false;opener.setAttribute('aria-expanded','false');
+      if(returnFocus&&api.shown)opener.focus({preventScroll:true});
+      void api.menuState(false);
+      playback();updateClock();api.geometry(0);
+    };
+    if(instant){finish();return;}
+    const from=getComputedStyle(island).transform,alpha=getComputedStyle(menuHost).opacity;
+    cancelIslandAnim();
+    island.dataset.closing='1';
+    layerAnims.push(menuHost.animate([{opacity:alpha},{opacity:0}],{duration:110,fill:'forwards'}));
+    layerAnims.push(opener.animate([{opacity:0},{opacity:1}],{delay:90,duration:110,fill:'both'}));
+    islandAnim=island.animate([{transform:from},{transform:restTransform()}],
+      {duration:200,easing:'cubic-bezier(.32,0,.2,1)',fill:'forwards'});
+    islandAnim.onfinish=finish;
   }
   function dismiss(reason){
     if(!open||api.settings.bar_pin_open)return;
@@ -188,7 +235,7 @@
   function hover(inside,ctx){
     api=ctx;over=inside;tools.hover(inside);stopDwell();if(conversion?.active)return;
     if(!open&&(island.dataset.phonePeek==='true'||island.dataset.phoneCall==='true'||island.dataset.phoneBeam==='true')){phoneHud.peekHover?.(inside);return;}
-    if(inside){stopFold();if(!hoverAllowed(ctx.settings)||suppressUntilLeave)return;
+    if(inside){stopFold();if(island.dataset.closing&&!suppressUntilLeave){interruptClose();return;}if(!hoverAllowed(ctx.settings)||suppressUntilLeave)return;
       if(ctx.native||!ctx.settings.hover_expand_delay_ms)expand('hover');
       else dwell=setTimeout(()=>expand('hover'),ctx.settings.hover_expand_delay_ms);
     }else{suppressUntilLeave=false;if(pendingWhy==='hover')collapse('left');scheduleFold();}
@@ -231,26 +278,34 @@
     visibility:(shown,ctx)=>{api=ctx;if(!shown){phoneHud.clearPeek();if(conversion?.active)void conversion.close(true);++contextSeq;over=false;suppressUntilLeave=false;triggerHover(false);collapse('hidden');stopDwell();stopFold()}else restoreRequested();playback();updateClock()},
     maximized:(v,ctx)=>{maximized=v;island.dataset.slim=String(v&&ctx.settings.slim_on_maximized);if(!strip())triggerHover(false);playback();ctx.geometry(950)},
     menu:on=>{stopFold();if(!on&&contextWide){contextWide=false;void api.menuState(false,false,true);}if(!on&&!over)scheduleFold()},
-    geometry:()=>{const b=island.getBoundingClientRect(),s=getComputedStyle(island),r=Math.min(parseFloat(s.borderBottomLeftRadius)||0,b.width/2,b.height/(island.dataset.shape==='island'?2:1));
-      return {x:b.x,y:b.y,w:b.width,h:b.height,r,topRadius:island.dataset.shape==='island'?r:0,ears:Math.min(parseFloat(s.getPropertyValue('--e'))||0,b.height)}}
+    geometry:()=>{
+      const w=island.offsetWidth,h=island.offsetHeight,x=island.offsetLeft,y=island.offsetTop;
+      const shape=island.dataset.shape;
+      const s=api.settings,restScale=(s.resting_scale_pct??100)/100,openScale=(s.open_scale_pct??100)/100;
+      const isExp=island.dataset.s==='expanded';
+      const rawR=isExp?(s.bar_corner_radius??22)*openScale:(({soft:7,balanced:15,pill:36})[s.corner_roundness]||15)*restScale;
+      const r=Math.min(rawR,w/2,h/(shape==='island'?2:1));
+      const rawE=shape==='island'||strip()?0:(isExp?22*openScale:10*restScale);
+      return {x,y,w,h,r,topRadius:shape==='island'?r:0,ears:Math.min(rawE,h)};
+    }
   });
   conversion=window.StartupConversion.connect('bar',document.getElementById('bar-conversion'),()=>api.settings,async()=>{
-    phoneHud.clearPeek();++motionGeneration;pendingWhy=null;clearFoldEnd();stopFold();stopDwell();++contextSeq;api.closeMenu();opener.inert=true;
+    phoneHud.clearPeek();cancelIslandAnim();++motionGeneration;pendingWhy=null;stopFold();stopDwell();++contextSeq;api.closeMenu();opener.inert=true;
     await api.menuState(true,false);if(!conversion.active)return;
     island.dataset.converting='true';island.dataset.s='expanded';menuHost.inert=true;api.geometry(effectDuration());playback();updateClock();
   },async(reason)=>{
     ++motionGeneration;
     if(reason?.compression&&!api.settings.bar_pin_open){open=false;focusedByInput=false;suppressUntilLeave=over;menu.setOpen(false);opener.setAttribute('aria-expanded','false');}
     delete island.dataset.converting;menuHost.inert=false;opener.inert=open;island.dataset.s=open?'expanded':'idle';
-    if(!open)releaseAfterFold();
-    api.geometry(effectDuration()+60);playback();updateClock();if(!open)restoreRequested();else if(!over)scheduleFold();
+    if(!open)void api.menuState(false);
+    api.geometry(0);playback();updateClock();if(!open)restoreRequested();else if(!over)scheduleFold();
   });
   const trackObserver=new MutationObserver(()=>playback());
   trackObserver.observe(opener,{attributes:true,attributeFilter:['data-track','data-focus','data-phone-peek','data-phone-call','data-phone-beam']});
-  const resizeObserver=new ResizeObserver(()=>api.geometry());
+  const resizeObserver=new ResizeObserver(()=>{if(!islandAnim)api.geometry(0)});
   resizeObserver.observe(island);
   document.addEventListener('visibilitychange',()=>{playback();updateClock()},{signal});
-  addEventListener('pagehide',()=>{clearTimeout(stToastTimer);stToastUnlisten?.();ac.abort();trackObserver.disconnect();resizeObserver.disconnect();stopFold();stopDwell();clearFoldEnd();conversion?.destroy();clearTimeout(clock);phoneHud.destroy();focusHud.destroy();tools.destroy();hud.destroy();menu.destroy();film.destroy();pet.destroy();skinRuntime?.destroy()},{once:true});
+  addEventListener('pagehide',()=>{cancelIslandAnim();clearTimeout(stToastTimer);stToastUnlisten?.();ac.abort();trackObserver.disconnect();resizeObserver.disconnect();stopFold();stopDwell();conversion?.destroy();clearTimeout(clock);phoneHud.destroy();focusHud.destroy();tools.destroy();hud.destroy();menu.destroy();film.destroy();pet.destroy();skinRuntime?.destroy()},{once:true});
   if(!api.native){
     // Demo only. Never add a transparent DOM catcher to the desktop overlay.
     let lastOver=false;

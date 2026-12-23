@@ -10,16 +10,16 @@
   // All windows resolve the same wall-clock phase, even after hide/show or remount.
   const cycle = [["sleep", 17000], ["sit", 14000], ["walk", 16000], ["eat", 13000]];
   const period = cycle.reduce((ms, [,duration]) => ms + duration, 0);
-  let catSource = null;
-  function catData() {
-    if (!catSource) {
-      // Keep just the source text shared. Lottie mutates the animation data it receives.
-      catSource = fetch("./cat_sleeping.json").then(r => {
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        return r.text();
-      }).catch(e => { catSource = null; throw e; });
-    }
-    return catSource.then(source => JSON.parse(source));
+  let playerReady;
+  function loadPlayer() {
+    if (window.lottie) return Promise.resolve(window.lottie);
+    return playerReady ??= new Promise((resolve,reject)=>{
+      const script=document.createElement("script");
+      script.src="./vendor/lottie.min.js";
+      script.onload=()=>resolve(window.lottie);
+      script.onerror=()=>{playerReady=null;reject(new Error("Local player unavailable"));};
+      document.head.append(script);
+    });
   }
   function svg(tag, attrs = {}, children = []) {
     const el = document.createElementNS(NS, tag);
@@ -150,24 +150,43 @@
     let opt={type:"cat",behavior:"auto",quiet:false,active:true,travel:true};
     let seen=!window.IntersectionObserver, dead=false, timer=0, outgoing=null, scene=null;
     const normal = v => ({type:types.includes(v.type)?v.type:"cat",behavior:poses.includes(v.behavior)?v.behavior:"auto",
-      quiet:Boolean(v.quiet),active:v.active!==false,travel:v.travel!==false});
-    const running = () => opt.active && seen && !document.hidden && !opt.quiet && !reduced.matches;
+      enabled:v.enabled!==false,quiet:Boolean(v.quiet),active:v.active!==false,travel:v.travel!==false});
+    const currentTier = () => document.documentElement.dataset.tier || "modern";
+    let idle=false, idleTimer;
+    const wake=()=>{
+      clearTimeout(idleTimer);
+      idleTimer=setTimeout(()=>{idle=true;sync()},8000);
+      idle=false;
+      sync();
+    };
+    const running = () => {
+      if(idle || document.documentElement.dataset.ambientPaused==="true")return false;
+      const tier = currentTier();
+      if (tier === "legacy" || tier === "standard") return false;
+      return opt.active && seen && !document.hidden && !opt.quiet && !reduced.matches;
+    };
     const dispose = s => {
       if (!s || s.dead) return;
-      s.dead=true; clearTimeout(s.remove); s.player?.destroy(); s.node.remove();
+      s.dead=true; clearTimeout(s.remove); s.abort?.abort(); s.player?.destroy(); s.player=null; s.node.remove();
     };
     function playback(s) {
       if (!s?.player || s.dead) return;
       if (running() && s===scene) s.player.play(); else s.player.pause();
     }
     function sleepCat(s) {
-      if (!window.lottie || s.loading || s.dead || !seen || !opt.active || document.hidden) return;
+      if (s.loading || s.dead || !seen || !opt.active || document.hidden) return;
       s.loading=true;
-      catData().then(data => {
-        if (dead || s.dead || s!==scene) return;
+      s.abort=new AbortController();
+      loadPlayer().then(async player => {
+        if (dead || s.dead || s!==scene || !opt.active) return;
+        const response=await fetch("./cat_sleeping.json",{signal:s.abort.signal});
+        if (!response.ok) throw new Error("HTTP "+response.status);
+        const source=await response.text();
+        if (dead || s.dead || s!==scene || !opt.active) return;
+        const data=JSON.parse(source);
         const holder=div("sp-lottie");
         s.node.append(holder);
-        s.player=window.lottie.loadAnimation({container:holder,renderer:"svg",loop:true,autoplay:false,
+        s.player=player.loadAnimation({container:holder,renderer:"svg",loop:true,autoplay:false,
           animationData:data,rendererSettings:{preserveAspectRatio:"xMidYMid meet",progressiveLoad:true}});
         const show=()=>{
           if (dead || s.dead || s!==scene) return;
@@ -180,7 +199,13 @@
     function sync() {
       if (dead) return;
       clearTimeout(timer);
-      const quiet=opt.quiet || reduced.matches, active=running();
+      if (!opt.enabled || (!opt.active && scene?.loading && !scene.player)) {
+        dispose(outgoing); dispose(scene); outgoing=scene=null;
+        return;
+      }
+      const tier = currentTier();
+      const quiet = opt.quiet || reduced.matches || tier === "legacy" || tier === "standard";
+      const active = running();
       const phase=autoPhase();
       const pose=opt.behavior==="auto" ? (quiet?"sleep":phase.pose) :opt.behavior;
       const key=opt.type+":"+pose;
@@ -190,7 +215,7 @@
         dispose(outgoing); outgoing=null;
         if (scene) {
           const old=scene;
-          if (active) {
+          if (active && !old.player && !old.loading) {
             outgoing=old; old.node.classList.add("sp-leaving"); old.player?.pause();
             old.remove=setTimeout(()=>{dispose(old); if(outgoing===old)outgoing=null;},180);
           } else dispose(old);
@@ -208,12 +233,21 @@
       seen=Boolean(entries[entries.length-1]?.isIntersecting); sync();
     }):null;
     obs?.observe(host);
-    reduced.addEventListener("change",sync); document.addEventListener("visibilitychange",sync);
+    const surface=host.closest("#island,#orb") || host;
+    surface.addEventListener("pointerenter",wake);
+    surface.addEventListener("focusin",wake);
+    document.addEventListener("ambientchange",wake);
+    idleTimer=setTimeout(()=>{idle=true;sync()},8000);
+    reduced.addEventListener("change",sync); document.addEventListener("visibilitychange",wake);
     const handle = {update(patch={}) {opt=normal({...opt,...patch});sync();},
       destroy() {if(dead)return;dead=true;clearTimeout(timer);obs?.disconnect();
-        reduced.removeEventListener("change",sync);document.removeEventListener("visibilitychange",sync);
+        reduced.removeEventListener("change",sync);document.removeEventListener("visibilitychange",wake);
+        clearTimeout(idleTimer);
+        surface.removeEventListener("pointerenter",wake);
+        surface.removeEventListener("focusin",wake);
+        document.removeEventListener("ambientchange",wake);
         dispose(scene);dispose(outgoing);root.remove();if(live.get(host)===handle)live.delete(host);}};
     live.set(host,handle); handle.update(initial); return handle;
   }
-  window.NotchPets=Object.freeze({mount});
+  window.NotchPets=Object.freeze({mount,loadPlayer});
 })();

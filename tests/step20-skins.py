@@ -286,6 +286,10 @@ def test_notch_skin_tokens_mascot_and_sleeping_cat_restore(page):
     expect(island).not_to_have_attribute("data-skin-mascot", "true")
     expect(page.locator("#bar-pet")).to_be_visible()
     expect(page.locator("#bar-skin-mascot svg")).to_have_count(0)
+    expect(page.locator("#bar-pet .sp-lottie svg").first).to_be_attached()
+    page.evaluate("qa.publish({resting_content:'clock'})")
+    expect(page.locator("#bar-pet .sp-lottie")).to_have_count(0)
+    assert page.evaluate("window.lottie.getRegisteredAnimations().length") == 0
 
 
 def test_dock_independent_skin_preserves_wheel_geometry(page):

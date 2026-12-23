@@ -1,11 +1,8 @@
 /* ========================================================
-   Start Up Notch — basic two-state notch (idle <-> expanded)
-   Exact notch silhouette, ears, mask, glass colors, and spring
-   transitions from Demo-UI/island.css.
+   Start Up Notch — two-state notch (idle <-> expanded)
+   GPU-composited obsidian living-glass silhouette with static
+   concave ear caps and zero per-frame layout/mask thrashing.
    ======================================================== */
-
-@property --r { syntax: '<length>'; inherits: true; initial-value: 15px; }
-@property --e { syntax: '<length>'; inherits: true; initial-value: 10px; }
 
 :root {
   --ui: 'Segoe UI Variable Text', 'Segoe UI', 'Pretendard', system-ui, -apple-system, sans-serif;
@@ -52,77 +49,20 @@ html, body {
   font-size: 13px;
   line-height: 1;
   pointer-events: auto;
-  transition: width 0.62s var(--spring), height 0.62s var(--spring), --r 0.45s ease, --e 0.62s var(--spring);
+  transform-origin: 50% 0;
+  transition: transform 0.56s var(--spring), opacity 0.12s ease;
   isolation: isolate;
 }
 
 .island[data-s="idle"]     { --w: 150px; --h: 32px; --r: 15px; --e: 10px; }
 .island[data-s="expanded"] { --w: 420px; --h: 140px; --r: 32px; --e: 22px; }
 
-/* Clip container (matches Demo-UI/island.css verbatim: NO overflow:hidden, 1px outward mask) */
+/* Lightweight clip container — zero 8-layer dynamic mask re-rasterization */
 .clip {
   position: absolute;
-  inset: 0 calc(-1 * var(--e));
-  border: solid transparent;
-  border-width: 0 var(--e);
-  border-radius: 0 0 var(--r) var(--r);
-  -webkit-mask-image:
-    linear-gradient(#000 0 0),
-    linear-gradient(#000 0 0),
-    linear-gradient(#000 0 0),
-    linear-gradient(#000 0 0),
-    radial-gradient(circle at 100% 0, #000 calc(calc(var(--r) + 1px) - 0.5px), transparent calc(calc(var(--r) + 1px) + 0.5px)),
-    radial-gradient(circle at 0 0, #000 calc(calc(var(--r) + 1px) - 0.5px), transparent calc(calc(var(--r) + 1px) + 0.5px)),
-    radial-gradient(circle at 0 100%, transparent calc(var(--e) - 1.5px), #000 calc(var(--e) - 0.5px)),
-    radial-gradient(circle at 100% 100%, transparent calc(var(--e) - 1.5px), #000 calc(var(--e) - 0.5px));
-  mask-image:
-    linear-gradient(#000 0 0),
-    linear-gradient(#000 0 0),
-    linear-gradient(#000 0 0),
-    linear-gradient(#000 0 0),
-    radial-gradient(circle at 100% 0, #000 calc(calc(var(--r) + 1px) - 0.5px), transparent calc(calc(var(--r) + 1px) + 0.5px)),
-    radial-gradient(circle at 0 0, #000 calc(calc(var(--r) + 1px) - 0.5px), transparent calc(calc(var(--r) + 1px) + 0.5px)),
-    radial-gradient(circle at 0 100%, transparent calc(var(--e) - 1.5px), #000 calc(var(--e) - 0.5px)),
-    radial-gradient(circle at 100% 100%, transparent calc(var(--e) - 1.5px), #000 calc(var(--e) - 0.5px));
-  -webkit-mask-size:
-    calc(50% + 1px + 1px) calc(100% - var(--r) + 1px),
-    calc(50% + 1px + 1px) calc(100% - var(--r) + 1px),
-    calc(50% - var(--r) + 2px) calc(100% + 1px),
-    calc(50% - var(--r) + 2px) calc(100% + 1px),
-    calc(var(--r) + 1px) calc(var(--r) + 1px),
-    calc(var(--r) + 1px) calc(var(--r) + 1px),
-    calc(var(--e) + 1px) var(--e),
-    calc(var(--e) + 1px) var(--e);
-  mask-size:
-    calc(50% + 1px + 1px) calc(100% - var(--r) + 1px),
-    calc(50% + 1px + 1px) calc(100% - var(--r) + 1px),
-    calc(50% - var(--r) + 2px) calc(100% + 1px),
-    calc(50% - var(--r) + 2px) calc(100% + 1px),
-    calc(var(--r) + 1px) calc(var(--r) + 1px),
-    calc(var(--r) + 1px) calc(var(--r) + 1px),
-    calc(var(--e) + 1px) var(--e),
-    calc(var(--e) + 1px) var(--e);
-  -webkit-mask-position:
-    left -1px top 0,
-    right -1px top 0,
-    left calc(var(--r) - 1px) top 0,
-    right calc(var(--r) - 1px) top 0,
-    left -1px bottom -1px,
-    right -1px bottom -1px,
-    left calc(-1 * var(--e)) top 0,
-    right calc(-1 * var(--e)) top 0;
-  mask-position:
-    left -1px top 0,
-    right -1px top 0,
-    left calc(var(--r) - 1px) top 0,
-    right calc(var(--r) - 1px) top 0,
-    left -1px bottom -1px,
-    right -1px bottom -1px,
-    left calc(-1 * var(--e)) top 0,
-    right calc(-1 * var(--e)) top 0;
-  -webkit-mask-origin: padding-box; mask-origin: padding-box;
-  -webkit-mask-clip: border-box; mask-clip: border-box;
-  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
 }
 
 /* Concave top ears (matches Demo-UI/island.css verbatim; --e animates via .island) */
@@ -179,12 +119,16 @@ html, body {
 }
 .ly.off { display: none; }
 
+.island[data-s="idle"] .l-exp {
+  visibility: hidden;
+}
 .island[data-s="idle"] .l-idle,
 .island[data-s="expanded"] .l-exp {
   opacity: 1;
+  visibility: visible;
   transform: none;
   pointer-events: auto;
-  transition: opacity 0.32s ease 0.1s, transform 0.6s var(--spring) 0.1s;
+  transition: opacity 0.22s ease 0.05s, transform 0.36s var(--spring) 0.05s;
 }
 
 /* ========================================================
@@ -199,8 +143,11 @@ html, body {
 }
 .bigclock i {
   font-style: normal;
-  animation: colon 2s ease-in-out infinite;
+  animation: none;
   margin: 0 1px;
+}
+.island[data-s="expanded"] .bigclock i {
+  animation: colon 2s ease-in-out infinite;
 }
 .bigclock small {
   font-size: 12px;
@@ -239,25 +186,18 @@ html[data-theme="glass"] .island {
     linear-gradient(180deg, #000 0%, #000 34%, #0b0d14 100%);
   box-shadow:
     inset 0 -1px 0 rgba(255, 255, 255, 0.3),
-    inset 1px 0 0 rgba(255, 255, 255, 0.1),
-    inset -1px 0 0 rgba(255, 255, 255, 0.1),
-    inset 0 -16px 28px -20px rgba(150, 175, 255, 0.5),
-    0 1px 2px rgba(0, 0, 0, 0.3),
-    0 4px 8px -3px rgba(0, 0, 0, 0.45);
+    0 6px 18px -5px rgba(0, 0, 0, 0.52);
 }
 
-/* Step 7: the original idle/expanded material remains the default. Only the
-   geometry of the DOM surface changes; no native window region is ever set. */
-@property --w { syntax:'<length>';inherits:true;initial-value:150px; }
-@property --h { syntax:'<length>';inherits:true;initial-value:32px; }
+/* Step 7 / 25C: layout dimensions snap cleanly on state change while visual
+   open/close runs on GPU-composited transform + opacity (zero layout thrash). */
 .island {
   position:absolute; flex:none;
   left:clamp(var(--e),calc(var(--anchor-x,50vw) - var(--w)*.5),calc(100vw - var(--w) - var(--e)));
   top:clamp(0px,var(--anchor-y,0px),calc(100vh - var(--h)));
-  touch-action:none;transition:
-    --w calc(.62s * var(--motion-speed,1)) var(--spring), --h calc(.62s * var(--motion-speed,1)) var(--spring),
-    --r calc(.45s * var(--motion-speed,1)) ease, --e calc(.62s * var(--motion-speed,1)) var(--spring),
-    opacity .12s ease;
+  touch-action:none;
+  transform-origin:50% 0;
+  transition:transform calc(.56s * var(--motion-speed,1)) var(--spring), opacity .12s ease;
 }
 .island[data-s="idle"] { --w:calc(150px * var(--rest-scale,1));--h:calc(32px * var(--rest-scale,1));
   --e:calc(10px * var(--rest-scale,1));--r:calc(var(--rest-radius,15px) * var(--rest-scale,1)); }
@@ -278,9 +218,7 @@ html[data-theme="glass"] .island {
 html[data-theme="glass"] .island {--ear:var(--bar-start,#000);background:
   radial-gradient(130% 110% at 50% 120%,rgb(var(--shell-rgb,150 175 255)/var(--bloom,.22)),transparent 58%),
   linear-gradient(180deg,var(--bar-start,#000) 0%,var(--bar-start,#000) 34%,var(--bar-base,#0b0d14) 100%);
-  box-shadow:inset 0 -1px 0 rgb(255 255 255 / calc(.3 * var(--rim,1))),
-    inset 1px 0 0 rgb(255 255 255 / calc(.10 * var(--rim,1))),inset -1px 0 0 rgb(255 255 255 / calc(.10 * var(--rim,1))),
-    inset 0 -16px 28px -20px rgb(var(--shell-rgb,150 175 255)/calc(.5 * var(--rim,1))),0 1px 2px #0005,0 4px 8px -3px #0007;
+  box-shadow:inset 0 -1px 0 rgb(255 255 255 / calc(.32 * var(--rim,1))),0 6px 18px -5px #0008;
 }
 [data-glass="oled"] .island {--bar-start:#000;--bar-base:#010101;--bloom:.04}
 [data-glass="slate"] .island {--bar-start:#293040;--bar-base:#171d28;--bloom:.25}
@@ -359,12 +297,6 @@ html[data-theme="glass"] .island[data-s="idle"][data-trigger-hover="true"]:is([d
   --h: 80px;
   --r: 24px;
   --e: 18px;
-  transition:
-    --w 0.52s cubic-bezier(.22, 1, .36, 1),
-    --h 0.52s cubic-bezier(.22, 1, .36, 1),
-    --r 0.42s ease,
-    --e 0.52s cubic-bezier(.22, 1, .36, 1),
-    opacity .12s ease;
 }
 .island[data-s="idle"][data-phone-peek="true"] .clip,
 .island[data-s="idle"][data-phone-peek="true"] .bar-material {
@@ -390,27 +322,29 @@ html[data-theme="glass"] .island[data-s="idle"][data-trigger-hover="true"]:is([d
   --h: 66px;
   --r: 22px;
   --e: 16px;
-  transition:
-    --w 0.48s cubic-bezier(.22, 1, .36, 1),
-    --h 0.48s cubic-bezier(.22, 1, .36, 1),
-    --r 0.38s ease,
-    --e 0.48s cubic-bezier(.22, 1, .36, 1),
-    opacity .12s ease;
 }
 .island[data-s="idle"][data-phone-call="true"] {
   --w: min(404px, calc(100vw - 2 * var(--e)));
   --h: 84px;
   --r: 25px;
   --e: 18px;
-  transition:
-    --w 0.52s cubic-bezier(.22, 1, .36, 1),
-    --h 0.52s cubic-bezier(.22, 1, .36, 1),
-    --r 0.42s ease,
-    --e 0.52s cubic-bezier(.22, 1, .36, 1),
-    opacity .12s ease;
 }
 .island[data-s="idle"]:is([data-phone-call="true"], [data-phone-beam="true"]) .clip,
 .island[data-s="idle"]:is([data-phone-call="true"], [data-phone-beam="true"]) .bar-material {
   opacity: 1;
   visibility: visible;
+}
+
+.island[data-s="idle"]:not(:hover,:focus-within,[data-phone-peek="true"],:has([data-track],[data-phone-call="true"])) .bar-material {
+  animation-play-state: paused !important;
+}
+
+/* Keep expanded layout and the native hit region stable until WAAPI settles. */
+#island[data-closing="1"] .ly {
+  pointer-events:none;
+  transition:none;
+}
+#island[data-closing="1"] .l-idle {
+  visibility:visible;
+  transform:none;
 }

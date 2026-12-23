@@ -17,7 +17,10 @@ use serde::Serialize;
 #[cfg(windows)]
 use std::time::Instant;
 use std::{
-    sync::{Arc, Condvar, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, Mutex, MutexGuard,
+    },
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -205,132 +208,264 @@ struct Lane {
     inner: Mutex<Input>,
     wake: Condvar,
 }
+struct DockHandle {
+    lane: Arc<Lane>,
+    #[cfg(windows)]
+    worker: Option<JoinHandle<()>>,
+}
 pub struct Desktop {
-    lanes: [Arc<Lane>; 2],
-    workers: Mutex<Vec<JoinHandle<()>>>,
+    bar: Arc<Lane>,
+    dock: Mutex<Option<DockHandle>>,
+    dock_gen: AtomicU64,
+    bar_worker: Mutex<Option<JoinHandle<()>>>,
+}
+fn init_lane(
+    k: Shell,
+    win: WebviewWindow,
+    s: &Settings,
+) -> Result<(Arc<Lane>, Option<JoinHandle<()>>), String> {
+    #[cfg(windows)]
+    let hwnd = native::init(&win)?;
+    let lane = Arc::new(Lane {
+        kind: k,
+        win,
+        inner: Mutex::new(Input {
+            settings: s.clone(),
+            ready: false,
+            visibility: Visibility::default(),
+            stopping: false,
+            regions: vec![],
+            trigger: None,
+            expanded: false,
+            menu: false,
+            panel_open: false,
+            context_host: false,
+            compression_editor: false,
+            compact: None,
+            keyboard: false,
+            #[cfg(windows)]
+            previous_focus: None,
+            drag: None,
+            frame: None,
+            #[cfg(windows)]
+            display_epoch: 0,
+            hover_epoch: 0,
+        }),
+        wake: Condvar::new(),
+    });
+    #[cfg(windows)]
+    let worker = {
+        // Sampling alone can miss a very short outside click. If this
+        // shell deliberately took keyboard focus, real OS deactivation
+        // is also authoritative; do not hook or intercept other apps.
+        let weak = Arc::downgrade(&lane);
+        lane.win.on_window_event(move |event| {
+            if !matches!(event, tauri::WindowEvent::Focused(false)) {
+                return;
+            }
+            if let Some(l) = weak.upgrade() {
+                let open = {
+                    let i = lock(&l.inner);
+                    i.keyboard
+                        && i.visibility.active()
+                        && !i.stopping
+                        && (i.panel_open || i.context_host || i.menu)
+                };
+                if open {
+                    if let Err(e) = l.win.emit_to(
+                        l.kind.label(),
+                        "shell:menu-close",
+                        serde_json::json!({"reason": "outside"}),
+                    ) {
+                        eprintln!("[{}] native menu deactivation: {e}", l.kind.label());
+                    }
+                }
+            }
+        });
+        let l = lane.clone();
+        let (ready, rx) = std::sync::mpsc::sync_channel(1);
+        let handle = thread::Builder::new()
+            .name(format!("{}-hit-test", k.label()))
+            .spawn(move || match native::prepare_thread() {
+                Ok(()) => {
+                    if ready.send(Ok(())).is_ok() {
+                        poll(l, hwnd);
+                    }
+                }
+                Err(e) => {
+                    let _ = ready.send(Err(e));
+                }
+            })
+            .map_err(err)?;
+        rx.recv()
+            .map_err(|e| format!("initialize cursor worker: {e}"))??;
+        Some(handle)
+    };
+    #[cfg(not(windows))]
+    let worker = None;
+    Ok((lane, worker))
+}
+pub(crate) fn adaptive_shell_poll_ms(
+    kind: Shell,
+    cursor_y: Option<i32>,
+    monitor_top: i32,
+    scale: f64,
+    hovered: bool,
+    expanded: bool,
+    dragging: bool,
+) -> u64 {
+    if hovered || expanded || dragging {
+        return 16;
+    }
+    if kind == Shell::Bar {
+        if let Some(cy) = cursor_y {
+            let band_px = (160.0 * scale.max(1.0)).round() as i32;
+            if cy - monitor_top <= band_px {
+                return 16;
+            }
+        }
+    }
+    60
+}
+pub(crate) fn should_spawn_dock(dock_enabled: bool) -> bool {
+    dock_enabled
 }
 impl Desktop {
     pub fn start(app: &AppHandle, s: &Settings) -> Result<Self, String> {
-        let mut all = Vec::new();
-        #[cfg(windows)]
-        let mut threads = Vec::new();
-        #[cfg(not(windows))]
-        let threads = Vec::new();
-        for k in [Shell::Bar, Shell::Dock] {
-            let win = app
-                .get_webview_window(k.label())
-                .ok_or_else(|| format!("missing {} window", k.label()))?;
-            #[cfg(windows)]
-            let hwnd = native::init(&win)?;
-            let lane = Arc::new(Lane {
-                kind: k,
-                win,
-                inner: Mutex::new(Input {
-                    settings: s.clone(),
-                    ready: false,
-                    visibility: Visibility::default(),
-                    stopping: false,
-                    regions: vec![],
-                    trigger: None,
-                    expanded: false,
-                    menu: false,
-                    panel_open: false,
-                    context_host: false,
-                    compression_editor: false,
-                    compact: None,
-                    keyboard: false,
-                    #[cfg(windows)]
-                    previous_focus: None,
-                    drag: None,
-                    frame: None,
-                    #[cfg(windows)]
-                    display_epoch: 0,
-                    hover_epoch: 0,
-                }),
-                wake: Condvar::new(),
-            });
-            #[cfg(windows)]
-            {
-                // Sampling alone can miss a very short outside click. If this
-                // shell deliberately took keyboard focus, real OS deactivation
-                // is also authoritative; do not hook or intercept other apps.
-                let weak = Arc::downgrade(&lane);
-                lane.win.on_window_event(move |event| {
-                    if !matches!(event, tauri::WindowEvent::Focused(false)) {
-                        return;
-                    }
-                    if let Some(l) = weak.upgrade() {
-                        let open = {
-                            let i = lock(&l.inner);
-                            i.keyboard
-                                && i.visibility.active()
-                                && !i.stopping
-                                && (i.panel_open || i.context_host || i.menu)
-                        };
-                        if open {
-                            if let Err(e) = l.win.emit_to(
-                                l.kind.label(),
-                                "shell:menu-close",
-                                serde_json::json!({"reason": "outside"}),
-                            ) {
-                                eprintln!("[{}] native menu deactivation: {e}", l.kind.label());
-                            }
-                        }
-                    }
-                });
-                let l = lane.clone();
-                let (ready, rx) = std::sync::mpsc::sync_channel(1);
-                threads.push(
-                    thread::Builder::new()
-                        .name(format!("{}-hit-test", k.label()))
-                        .spawn(move || match native::prepare_thread() {
-                            Ok(()) => {
-                                if ready.send(Ok(())).is_ok() {
-                                    poll(l, hwnd);
-                                }
-                            }
-                            Err(e) => {
-                                let _ = ready.send(Err(e));
-                            }
-                        })
-                        .map_err(err)?,
-                );
-                rx.recv()
-                    .map_err(|e| format!("initialize cursor worker: {e}"))??;
-            }
-            all.push(lane);
-        }
-        let lanes = all.try_into().map_err(|_| "shell count mismatch")?;
+        let win = app
+            .get_webview_window(Shell::Bar.label())
+            .ok_or_else(|| format!("missing {} window", Shell::Bar.label()))?;
+        let (bar, bar_worker) = init_lane(Shell::Bar, win, s)?;
         Ok(Self {
-            lanes,
-            workers: Mutex::new(threads),
+            bar,
+            dock: Mutex::new(None),
+            dock_gen: AtomicU64::new(0),
+            bar_worker: Mutex::new(bar_worker),
         })
     }
-    fn lane(&self, k: Shell) -> &Arc<Lane> {
-        &self.lanes[k.idx()]
+    fn lane_opt(&self, k: Shell) -> Option<Arc<Lane>> {
+        match k {
+            Shell::Bar => Some(self.bar.clone()),
+            Shell::Dock => lock(&self.dock).as_ref().map(|d| d.lane.clone()),
+        }
+    }
+    fn ensure_dock(&self, app: &AppHandle, s: &Settings) -> Result<Option<Arc<Lane>>, String> {
+        if !should_spawn_dock(s.dock_enabled) {
+            self.destroy_dock(app);
+            return Ok(None);
+        }
+        if let Some(existing) = lock(&self.dock).as_ref() {
+            return Ok(Some(existing.lane.clone()));
+        }
+        let gen = self.dock_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let win = match app.get_webview_window("dock") {
+            Some(w) => w,
+            None => {
+                #[allow(unused_mut)]
+                let mut builder = tauri::WebviewWindowBuilder::new(
+                    app,
+                    "dock",
+                    tauri::WebviewUrl::App("dock.html".into()),
+                )
+                .title("Start Up Dock")
+                .inner_size(320., 300.)
+                .decorations(false)
+                .transparent(true)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .focusable(false)
+                .resizable(false)
+                .shadow(false)
+                .visible(false);
+                #[cfg(windows)]
+                {
+                    builder = builder.additional_browser_args(crate::studio::WEBVIEW2_LOW_MEM_ARGS);
+                }
+                builder.build().map_err(|e| format!("Create Dock: {e}"))?
+            }
+        };
+        if self.dock_gen.load(Ordering::Acquire) != gen {
+            let _ = win.destroy();
+            return Ok(None);
+        }
+        let (lane, worker) = init_lane(Shell::Dock, win, s)?;
+        let mut slot = lock(&self.dock);
+        if self.dock_gen.load(Ordering::Acquire) != gen {
+            lock(&lane.inner).stopping = true;
+            lane.wake.notify_one();
+            drop(slot);
+            if let Some(j) = worker {
+                let _ = j.join();
+            }
+            let _ = lane.win.destroy();
+            return Ok(None);
+        }
+        *slot = Some(DockHandle {
+            lane: lane.clone(),
+            #[cfg(windows)]
+            worker,
+        });
+        #[cfg(not(windows))]
+        let _ = worker;
+        Ok(Some(lane))
+    }
+    fn destroy_dock(&self, app: &AppHandle) {
+        crate::wallpaper::set_interaction_pause(app, "dock", false);
+        self.dock_gen.fetch_add(1, Ordering::AcqRel);
+        let handle = lock(&self.dock).take();
+        if let Some(h) = handle {
+            let _ = release_keyboard(&h.lane);
+            lock(&h.lane.inner).stopping = true;
+            h.lane.wake.notify_one();
+            #[cfg(windows)]
+            if let Some(j) = h.worker {
+                if j.join().is_err() {
+                    eprintln!("[shells] dock cursor worker exited unexpectedly");
+                }
+            }
+            let _ = h.lane.win.destroy();
+        } else if let Some(w) = app.get_webview_window("dock") {
+            let _ = w.destroy();
+        }
     }
     pub fn stop(&self) {
-        for l in &self.lanes {
-            lock(&l.inner).stopping = true;
-            l.wake.notify_one()
-        }
-        for j in lock(&self.workers).drain(..) {
+        self.dock_gen.fetch_add(1, Ordering::AcqRel);
+        lock(&self.bar.inner).stopping = true;
+        self.bar.wake.notify_one();
+        if let Some(j) = lock(&self.bar_worker).take() {
             if j.join().is_err() {
-                eprintln!("[shells] cursor worker exited unexpectedly")
+                eprintln!("[shells] bar cursor worker exited unexpectedly");
+            }
+        }
+        if let Some(h) = lock(&self.dock).take() {
+            lock(&h.lane.inner).stopping = true;
+            h.lane.wake.notify_one();
+            #[cfg(windows)]
+            if let Some(j) = h.worker {
+                if j.join().is_err() {
+                    eprintln!("[shells] dock cursor worker exited unexpectedly");
+                }
             }
         }
     }
     pub fn layout(&self, k: Shell) -> Result<Layout, String> {
-        lock(&self.lane(k).inner)
+        let Some(l) = self.lane_opt(k) else {
+            return Err("shell placement not ready".into());
+        };
+        let res = lock(&l.inner)
             .frame
             .map(|f| f.layout)
-            .ok_or("shell placement not ready".into())
+            .ok_or_else(|| "shell placement not ready".to_string());
+        res
     }
     /// Recheck a real OLE Enter/Drop in the same CSS coordinate space as
     /// shell_geometry. Cursor monitoring is sampled; a fast drag can cross
     /// an outline between two samples. Never mint a ticket on an empty pixel.
     pub fn accepts_drop(&self, k: Shell, xy: [f64; 2]) -> bool {
-        let i = lock(&self.lane(k).inner);
+        let Some(l) = self.lane_opt(k) else {
+            return false;
+        };
+        let i = lock(&l.inner);
         i.visibility.active()
             && !i.stopping
             && !i.compression_editor
@@ -358,7 +493,9 @@ impl Desktop {
         {
             return Err("invalid shell geometry".into());
         }
-        let l = self.lane(k);
+        let Some(l) = self.lane_opt(k) else {
+            return Ok(());
+        };
         let mut i = lock(&l.inner);
         let changed = i.expanded != expanded
             || i.menu != menu
@@ -385,7 +522,9 @@ impl Desktop {
         context: bool,
         focus: bool,
     ) -> Result<Layout, String> {
-        let l = self.lane(k);
+        let Some(l) = self.lane_opt(k) else {
+            return Err("shell is hidden".into());
+        };
         let (was, desired, snapshot, s, old_context, old_panel) = {
             let i = lock(&l.inner);
             if open && (!enabled(&i.settings, k) || i.stopping) {
@@ -437,12 +576,15 @@ impl Desktop {
         } else {
             compact
         };
-        // All normal phases have identical native bounds. Actual bounds are
-        // read only to repair an external move or display change.
-        place_checked(l, target, true)?;
+        // All normal phases have identical native bounds for Shell::Bar.
+        // Skip redundant Win32 queries & shell:layout emits when Bar frame is unchanged.
+        if k == Shell::Dock || current != target {
+            place_checked(&l, target, true)?;
+        }
         {
             let mut i = lock(&l.inner);
             i.panel_open = wheel;
+            crate::wallpaper::set_interaction_pause(app, k.label(), wheel || ctx);
             i.context_host = ctx;
             i.compact = (wheel || ctx).then_some(compact);
             if k == Shell::Dock && (old_context != ctx || old_panel != wheel) {
@@ -463,13 +605,15 @@ impl Desktop {
             native::ensure_shell_style(&l.win)?;
             l.win.set_focus().map_err(err)?;
         } else if was && !wheel && !ctx {
-            release_keyboard(l)?;
+            release_keyboard(&l)?;
         }
         crate::studio::memory_target(&l.win, !wheel && !ctx);
         Ok(target.layout)
     }
     pub fn prepare_wheel(&self) -> Result<WheelPlan, String> {
-        let l = self.lane(Shell::Dock);
+        let Some(l) = self.lane_opt(Shell::Dock) else {
+            return Err("Dock unavailable or being moved.".into());
+        };
         let (mut c, radius, pad, compact) = {
             let i = lock(&l.inner);
             if !i.visibility.wanted || i.stopping || i.drag.is_some() {
@@ -493,7 +637,10 @@ impl Desktop {
         Ok(wheel_plan(c, h))
     }
     pub fn menu_origin(&self, k: Shell) -> [f64; 2] {
-        let i = lock(&self.lane(k).inner);
+        let Some(l) = self.lane_opt(k) else {
+            return [0., 0.];
+        };
+        let i = lock(&l.inner);
         if let (Some(old), Some(new)) = (i.compact, i.frame) {
             let a = old.anchor();
             let b = new.anchor();
@@ -506,8 +653,8 @@ impl Desktop {
         }
     }
     pub fn ready(&self, app: &AppHandle, k: Shell) -> Result<Layout, String> {
-        {
-            let mut i = lock(&self.lane(k).inner);
+        if let Some(l) = self.lane_opt(k) {
+            let mut i = lock(&l.inner);
             if !i.ready {
                 i.hover_epoch += 1;
             }
@@ -548,7 +695,21 @@ impl Desktop {
             if only.is_some_and(|one| one != k) {
                 continue;
             }
-            let l = self.lane(k);
+            let l = if k == Shell::Dock {
+                match self.ensure_dock(app, s) {
+                    Ok(Some(lane)) => lane,
+                    Ok(None) => {
+                        crate::conversion::invalidate(app, Shell::Dock);
+                        continue;
+                    }
+                    Err(e) => {
+                        failures.push(format!("{}: {e}", k.label()));
+                        continue;
+                    }
+                }
+            } else {
+                self.bar.clone()
+            };
             let display = if k == Shell::Dock {
                 let i = lock(&l.inner);
                 i.compact
@@ -588,7 +749,7 @@ impl Desktop {
             };
             #[cfg(not(windows))]
             let reflow = false;
-            let result = reconcile_lane(l, s, target, reason, reflow);
+            let result = reconcile_lane(&l, s, target, reason, reflow);
             if let Err(e) = result {
                 failures.push(format!("{}: {e}", k.label()));
             } else {
@@ -606,14 +767,16 @@ impl Desktop {
         }
     }
     pub fn drag(&self, k: Shell, phase: &str) -> Result<Option<serde_json::Value>, String> {
-        let l = self.lane(k);
+        let Some(l) = self.lane_opt(k) else {
+            return Ok(None);
+        };
         if phase == "cancel" {
             let restore = {
                 let mut i = lock(&l.inner);
                 i.drag.take().map(|d| d.frame)
             };
             if let Some(f) = restore {
-                place(l, f)?;
+                place(&l, f)?;
             }
             l.wake.notify_one();
             return Ok(None);
@@ -689,7 +852,7 @@ impl Desktop {
             };
             (f, patch)
         };
-        place(l, f)?;
+        place(&l, f)?;
         l.wake.notify_one();
         Ok(patch)
     }
@@ -780,6 +943,7 @@ fn reconcile_lane(
             .request(wanted, actual.is_some_and(|v| v != wanted));
         if ticket.is_some() {
             if !wanted {
+                crate::wallpaper::set_interaction_pause(l.win.app_handle(), k.label(), false);
                 i.panel_open = false;
                 i.context_host = false;
                 i.compact = None;
@@ -1222,11 +1386,21 @@ fn poll(l: Arc<Lane>, hwnd: usize) {
             }
             last_error = error;
         }
+        let cursor_y = raw.as_ref().ok().map(|&(cp, _)| cp[1]);
         let i = lock(&l.inner);
         if !i.stopping && i.visibility.active() {
+            let poll_ms = adaptive_shell_poll_ms(
+                l.kind,
+                cursor_y,
+                f.y,
+                f.screen.scale,
+                want_hover || trigger_hot,
+                i.expanded || i.menu || i.panel_open,
+                i.drag.is_some(),
+            );
             drop(
                 l.wake
-                    .wait_timeout(i, Duration::from_millis(40))
+                    .wait_timeout(i, Duration::from_millis(poll_ms))
                     .unwrap_or_else(|e| e.into_inner()),
             );
         }
@@ -1275,5 +1449,40 @@ mod visibility_tests {
         let repair = v.request(true, true).unwrap();
         v.finish(repair, true);
         assert!(v.active());
+    }
+    #[test]
+    fn adaptive_shell_poll_and_lazy_dock_policy() {
+        use super::{adaptive_shell_poll_ms, should_spawn_dock, Shell};
+        // Away from top edge (> 160 DIP): 60 ms idle polling
+        assert_eq!(
+            adaptive_shell_poll_ms(Shell::Bar, Some(400), 0, 1.0, false, false, false),
+            60
+        );
+        // Approaching top hover band (<= 160 DIP): 16 ms responsive polling
+        assert_eq!(
+            adaptive_shell_poll_ms(Shell::Bar, Some(120), 0, 1.0, false, false, false),
+            16
+        );
+        // High DPI (1.5x): 200 px is within 160 * 1.5 = 240 px band
+        assert_eq!(
+            adaptive_shell_poll_ms(Shell::Bar, Some(200), 0, 1.5, false, false, false),
+            16
+        );
+        // Hovered / expanded / dragging always 16 ms
+        assert_eq!(
+            adaptive_shell_poll_ms(Shell::Bar, Some(800), 0, 1.0, true, false, false),
+            16
+        );
+        assert_eq!(
+            adaptive_shell_poll_ms(Shell::Dock, Some(800), 0, 1.0, false, false, false),
+            60
+        );
+        assert_eq!(
+            adaptive_shell_poll_ms(Shell::Dock, Some(800), 0, 1.0, false, true, false),
+            16
+        );
+        // Lazy Dock: 0 Dock windows when disabled, spawned only when enabled
+        assert!(!should_spawn_dock(false));
+        assert!(should_spawn_dock(true));
     }
 }

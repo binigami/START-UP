@@ -50,13 +50,20 @@
       if(changing)wash(paint,old,quiet?0:duration(s.surface_crossfade_ms),color);
     }
     async function refreshTier(s,reduced,force=false){
-      if(s.performance_tier!=='auto'){scope='';power=null;++tierSeq;return;}
-      const next=String(reduced);
+      if(s.performance_tier!=='auto' && s.performance_tier!=='modern'){scope='';power=null;++tierSeq;return;}
+      const next=s.performance_tier+String(reduced);
       if(!force&&scope===next)return;
       scope=next;const id=++tierSeq;
       try {
         const result=await invoke('performance_tier',{reduced});
-        if(id===tierSeq)reportTier(result?.tier??result);
+        if(id===tierSeq){
+          const paused=String(!!result?.pause_ambient);
+          if(el.dataset.ambientPaused!==paused){
+            el.dataset.ambientPaused=paused;
+            document.dispatchEvent(new Event("ambientchange"));
+          }
+          reportTier(result?.tier??result);
+        }
       } catch { /* Unsupported OS: explicit settings and reduced motion still work. */ }
     }
     function reportTier(tier){

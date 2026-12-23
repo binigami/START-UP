@@ -1560,10 +1560,29 @@
   100% { opacity: 0.82; transform: scale(1.05); }
 }
 
+.studio[data-unfocused="true"]::before,
+.studio[data-unfocused="true"] .status-pill i.lit,
+.studio[data-unfocused="true"] .teaser-rings i,
 .studio[data-unfocused="true"] .desk-scene .scene-wall::before,
 .studio[data-unfocused="true"] .desk-scene .scene-wall::after,
+:root[data-tier="standard"] .studio::before,
+:root[data-tier="standard"] .status-pill i.lit,
+:root[data-tier="standard"] .teaser-rings i,
+:root[data-tier="standard"] .desk-scene .scene-wall::before,
+:root[data-tier="standard"] .desk-scene .scene-wall::after,
+:root[data-tier="legacy"] .studio::before,
+:root[data-tier="legacy"] .status-pill i.lit,
+:root[data-tier="legacy"] .teaser-rings i,
+:root[data-tier="legacy"] .desk-scene .scene-wall::before,
+:root[data-tier="legacy"] .desk-scene .scene-wall::after,
+.studio[data-quiet="true"]::before,
+.studio[data-quiet="true"] .status-pill i.lit,
+.studio[data-quiet="true"] .teaser-rings i,
 .studio[data-quiet="true"] .desk-scene .scene-wall::before,
 .studio[data-quiet="true"] .desk-scene .scene-wall::after,
+.studio[data-core-reduced="true"]::before,
+.studio[data-core-reduced="true"] .status-pill i.lit,
+.studio[data-core-reduced="true"] .teaser-rings i,
 .studio[data-core-reduced="true"] .desk-scene .scene-wall::before,
 .studio[data-core-reduced="true"] .desk-scene .scene-wall::after {
   animation-play-state: paused !important;
