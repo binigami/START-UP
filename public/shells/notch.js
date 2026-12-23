@@ -22,6 +22,7 @@
     focusHud.close();phoneHud.close();tools.close();hud.close();
     if(k==='media'){hud.open();window.LivingGlass?.sweep?.(island)}
     else if(k==='focus'){focusHud.open()}
+    else if(k==='alerts'){phoneHud.open(true)}
     else if(k==='phone'){phoneHud.open()}
     else if(k==='shelf'||k==='clipboard'){tools.open(k);window.LivingGlass?.sweep?.(island)}
   }
@@ -29,6 +30,7 @@
     onTool:k=>openTab(k),
     onMedia:()=>openTab('media'),
     onFocus:()=>openTab('focus'),
+    onAlerts:()=>openTab('alerts'),
     onPhone:()=>openTab('phone'),
     onScreenTool:mode=>{
       dismiss('escape');
@@ -84,7 +86,7 @@
     onModeChange:mode=>{if(mode)island.dataset.phoneMode=mode;else delete island.dataset.phoneMode;api?.geometry(effectDuration()+60)},
     onOpenFromPeek:async targetSubtab=>{if(!open)await expand('click',true);if(open){openTab('phone');if(targetSubtab)phoneHud.setSubtab?.(targetSubtab)}},
     onOpenClipboardVault:async()=>{if(!open)await expand('keyboard',true);if(open){openTab('phone');phoneHud.setSubtab?.('clipboard')}},
-    onOpenNotifications:async()=>{if(!open)await expand('keyboard',true);if(open){openTab('phone');phoneHud.setSubtab?.('notifications')}}
+    onOpenNotifications:async()=>{if(!open)await expand('keyboard',true);if(open){openTab('alerts')}}
   });
   menuHost.addEventListener('tool-tab',e=>openTab(e.detail),{signal});
   menuHost.addEventListener('tools:opened',()=>{focusHud.close();phoneHud.close()},{signal});

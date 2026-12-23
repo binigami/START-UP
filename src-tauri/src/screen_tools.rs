@@ -251,7 +251,7 @@ pub fn open_tool(app: &AppHandle, mode: &str) -> Result<(), String> {
             "screen-tools",
             tauri::WebviewUrl::App("screen-tools.html".into()),
         )
-        .title("Start Up Screen Tools")
+        .title("")
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
@@ -278,6 +278,7 @@ pub fn open_tool(app: &AppHandle, mode: &str) -> Result<(), String> {
             return Ok(());
         }
 
+        let _ = crate::platform::windows::window::configure_overlay_window(&win);
         if let Ok(raw_hwnd) = win.hwnd() {
             crate::platform::windows::screen_tools::position_overlay(
                 raw_hwnd.0 as usize,

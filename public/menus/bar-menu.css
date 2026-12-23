@@ -17,7 +17,7 @@
 .sb9-slot:active,.sb9-back:active{transform:scale(.97)}
 .sb9-slot svg{display:block;flex:0 1 auto;min-height:8px;width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .sb9-label{width:100%;display:block;font-size:clamp(8px,2.5cqi,10.5px);font-weight:550;line-height:1.14;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center}
-.sb9[data-labels="false"] .sb9-label{display:none}
+.sb9[data-labels="false"] .sb9-slot:not([data-kind="alerts"]) .sb9-label{display:none}
 .sb9[data-layout="grid_cards"]{grid-template-rows:minmax(0,.55fr) minmax(0,1.6fr)}
 .sb9[data-layout="grid_cards"] .sb9-slots,.sb9[data-layout="split_panel"] .sb9-slots{grid-template-columns:repeat(var(--sb9-grid-n,3),minmax(0,1fr));grid-auto-rows:minmax(0,1fr)}
 .sb9[data-layout="grid_cards"] .sb9-slot{flex-direction:row;padding-inline:5px;justify-content:flex-start}

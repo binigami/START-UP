@@ -3,7 +3,7 @@
 //! (0% CPU when idle, zero spin loops, zero MSIX package identity required) and reads
 //! toast text via COM `IUIAutomation`.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     ffi::OsString,
@@ -37,15 +37,58 @@ use windows_sys::Win32::{
 
 const DEDUP_WINDOW: Duration = Duration::from_secs(6);
 const MAX_DEDUP_ENTRIES: usize = 48;
+pub fn open_privacy() -> Result<(), String> {
+    std::process::Command::new("explorer.exe")
+        .arg("ms-settings:privacy-notifications")
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub const MAX_PC_NOTIFICATIONS: usize = 30;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnifiedNotification {
     pub id: String,
-    pub source: &'static str,
+    pub source: String,
     pub app: String,
     pub title: String,
     pub text: String,
     pub timestamp: u64,
+    #[serde(default)]
+    pub timestamp_ms: u64,
+}
+
+/// Bounded newest-first in-memory ring buffer of captured Windows PC notifications.
+#[derive(Debug, Default)]
+pub struct PcNotificationBuffer {
+    items: VecDeque<UnifiedNotification>,
+}
+
+impl PcNotificationBuffer {
+    pub fn push(&mut self, item: UnifiedNotification) {
+        self.items.retain(|existing| existing.id != item.id);
+        self.items.push_front(item);
+        while self.items.len() > MAX_PC_NOTIFICATIONS {
+            self.items.pop_back();
+        }
+    }
+
+    pub fn list(&self) -> Vec<UnifiedNotification> {
+        self.items.iter().cloned().collect()
+    }
+
+    pub fn dismiss(&mut self, id: &str) {
+        self.items.retain(|item| item.id != id);
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
 }
 
 #[derive(Debug)]
@@ -150,9 +193,40 @@ pub fn parse_toast_texts(lines: &[String]) -> Option<(String, String, String)> {
 }
 
 static FILTER: OnceLock<Mutex<NotificationFilter>> = OnceLock::new();
+static PC_BUFFER: OnceLock<Mutex<PcNotificationBuffer>> = OnceLock::new();
 static ACTIVE_APP: OnceLock<Mutex<Option<AppHandle>>> = OnceLock::new();
 static PC_NOTIF_SEQ: AtomicU64 = AtomicU64::new(1);
 static PC_NOTIF_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn buffer_lock() -> &'static Mutex<PcNotificationBuffer> {
+    PC_BUFFER.get_or_init(|| Mutex::new(PcNotificationBuffer::default()))
+}
+
+pub fn recent_pc_notifications() -> Vec<UnifiedNotification> {
+    buffer_lock()
+        .lock()
+        .map(|b| b.list())
+        .unwrap_or_default()
+}
+
+pub fn pc_notification_count() -> usize {
+    buffer_lock()
+        .lock()
+        .map(|b| b.len())
+        .unwrap_or(0)
+}
+
+pub fn dismiss_pc_notification(id: &str) {
+    if let Ok(mut b) = buffer_lock().lock() {
+        b.dismiss(id);
+    }
+}
+
+pub fn clear_pc_notifications() {
+    if let Ok(mut b) = buffer_lock().lock() {
+        b.clear();
+    }
+}
 
 /// Bumps the listener generation so any in-flight `pc-notif-inspect` worker aborts before
 /// emitting stale toasts after PC notification mirroring is disabled.
@@ -180,6 +254,13 @@ fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 
@@ -344,12 +425,16 @@ unsafe extern "system" fn win_event_proc(
             let seq = PC_NOTIF_SEQ.fetch_add(1, Ordering::Relaxed);
             let payload = UnifiedNotification {
                 id: format!("pc-{seq}"),
-                source: "pc",
+                source: "pc".into(),
                 app: app_name.chars().take(64).collect(),
                 title: notif_title.chars().take(160).collect(),
                 text: notif_text.chars().take(400).collect(),
                 timestamp: unix_now(),
+                timestamp_ms: unix_now_ms(),
             };
+            if let Ok(mut buf) = buffer_lock().lock() {
+                buf.push(payload.clone());
+            }
             let _ = app.emit_to("notch", "notch:notification", &payload);
             let _ = app.emit_to("taskbar-island", "taskbar:pc-notification", ());
         });
@@ -440,5 +525,30 @@ mod tests {
 
         let only_chrome = vec!["New notification".into(), "Dismiss".into(), " ".into()];
         assert!(parse_toast_texts(&only_chrome).is_none());
+    }
+
+    #[test]
+    fn pc_notification_buffer_is_bounded_newest_first_and_supports_dismiss_clear() {
+        let mut buf = PcNotificationBuffer::default();
+        for i in 1..=(MAX_PC_NOTIFICATIONS + 5) {
+            buf.push(UnifiedNotification {
+                id: format!("pc-{i}"),
+                source: "pc".into(),
+                app: "Slack".into(),
+                title: format!("Msg {i}"),
+                text: "Body".into(),
+                timestamp: i as u64,
+                timestamp_ms: (i as u64) * 1000,
+            });
+        }
+        assert_eq!(buf.len(), MAX_PC_NOTIFICATIONS);
+        let list = buf.list();
+        assert_eq!(list[0].id, format!("pc-{}", MAX_PC_NOTIFICATIONS + 5));
+        assert_eq!(list.last().unwrap().id, "pc-6");
+
+        buf.dismiss(&format!("pc-{}", MAX_PC_NOTIFICATIONS + 5));
+        assert_eq!(buf.len(), MAX_PC_NOTIFICATIONS - 1);
+        buf.clear();
+        assert_eq!(buf.len(), 0);
     }
 }

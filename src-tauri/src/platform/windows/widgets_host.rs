@@ -186,7 +186,6 @@ pub fn position_bottom_layer(
     }
     let h = hwnd as HWND;
     unsafe {
-        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         // Resize an existing host without changing input ownership mid-drag.
         if IsWindowVisible(h) != 0 {
             return if SetWindowPos(h, HWND_BOTTOM, x, y, width.max(1), height.max(1), SWP_NOACTIVATE) != 0 {
@@ -195,8 +194,11 @@ pub fn position_bottom_layer(
                 Err("Could not resize widgets.".into())
             };
         }
-        let next_ex =
-            (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) & !WS_EX_APPWINDOW;
+        crate::platform::windows::window::apply_borderless_transparent_hwnd(h);
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        let next_ex = crate::platform::windows::window::sanitize_overlay_exstyle(
+            ex | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+        );
         SetWindowLongPtrW(h, GWL_EXSTYLE, next_ex as isize);
 
         // Own the widgets HWND to the desktop shell (Progman/WorkerW hosting SHELLDLL_DefView)

@@ -10,6 +10,7 @@ pub const DEFAULT_TASKBAR_OPACITY: f32 = 0.55;
 pub const DEFAULT_TASKBAR_TINT_HEX: &str = "#0d1016";
 pub const DEFAULT_TASKBAR_MAXIMIZED_STYLE: &str = "opaque";
 pub const DEFAULT_TASKBAR_ICON_STYLE: &str = "original";
+pub const DEFAULT_TASKBAR_NOTIFICATION_ACTION: &str = "windows";
 pub const MAX_START_DRAWER_PINNED: usize = 24;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +40,14 @@ pub fn normalize_taskbar_icon_style(raw: &str) -> String {
         "original" => "original".into(),
         "monochrome" => "monochrome".into(),
         _ => DEFAULT_TASKBAR_ICON_STYLE.into(),
+    }
+}
+
+pub fn normalize_taskbar_notification_action(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "windows" => "windows".into(),
+        "notch" => "notch".into(),
+        _ => DEFAULT_TASKBAR_NOTIFICATION_ACTION.into(),
     }
 }
 
@@ -174,6 +183,13 @@ pub fn taskbar_icon_style<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::
     Ok(v.as_str()
         .map(normalize_taskbar_icon_style)
         .unwrap_or_else(|| DEFAULT_TASKBAR_ICON_STYLE.into()))
+}
+
+pub fn taskbar_notification_action<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_str()
+        .map(normalize_taskbar_notification_action)
+        .unwrap_or_else(|| DEFAULT_TASKBAR_NOTIFICATION_ACTION.into()))
 }
 
 pub fn taskbar_shape<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {

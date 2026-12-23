@@ -42,6 +42,40 @@ use transport::{ConnectionState, TransportReadiness, DISCONNECTED_MESSAGE};
 
 const MAX_NOTIFICATIONS: usize = 30;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PcNotificationItem {
+    pub id: String,
+    pub source: String,
+    pub app: String,
+    pub title: String,
+    pub text: String,
+    pub timestamp: u64,
+    #[serde(default)]
+    pub timestamp_ms: u64,
+}
+
+fn current_pc_notifications() -> Vec<PcNotificationItem> {
+    #[cfg(windows)]
+    {
+        crate::platform::windows::pc_notifications::recent_pc_notifications()
+            .into_iter()
+            .map(|n| PcNotificationItem {
+                id: n.id,
+                source: n.source,
+                app: n.app,
+                title: n.title,
+                text: n.text,
+                timestamp: n.timestamp,
+                timestamp_ms: n.timestamp_ms,
+            })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhoneBridgeSnapshot {
     pub enabled: bool,
@@ -50,6 +84,8 @@ pub struct PhoneBridgeSnapshot {
     pub bt_verified: bool,
     pub paired: Option<PairedDevice>,
     pub notifications: Vec<PhoneNotification>,
+    #[serde(default)]
+    pub pc_notifications: Vec<PcNotificationItem>,
     pub gallery: Vec<GalleryThumb>,
     pub gallery_has_more: bool,
     pub last_clipboard: Option<PhoneClipboardItem>,
@@ -200,6 +236,7 @@ impl InnerState {
             bt_verified: self.bt_verified,
             paired: self.config.paired.clone(),
             notifications: self.notifications.clone(),
+            pc_notifications: current_pc_notifications(),
             gallery: self.gallery.clone(),
             gallery_has_more: self.gallery_has_more,
             last_clipboard: self.clipboard.last_clipboard.clone(),
@@ -1002,13 +1039,17 @@ pub fn taskbar_phone_count(app: AppHandle, window: WebviewWindow) -> Result<usiz
         return Err("Island required".into());
     }
     let bridge = app.state::<PhoneBridge>();
-    let count = bridge
+    let phone_count = bridge
         .inner
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .notifications
         .len();
-    Ok(count)
+    #[cfg(windows)]
+    let pc_count = crate::platform::windows::pc_notifications::pc_notification_count();
+    #[cfg(not(windows))]
+    let pc_count = 0usize;
+    Ok(phone_count + pc_count)
 }
 
 #[tauri::command]
@@ -1288,10 +1329,36 @@ pub async fn phone_bridge_action(
         }
         "dismiss_notification" => {
             let target_id = id.ok_or_else(|| "Notification id required".to_string())?;
-            let mut guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.notifications.retain(|n| n.id != target_id);
-            if let Some(tx) = guard.outbound_tx.as_ref() {
-                let _ = tx.send(BridgeMessage::NotificationDismiss { id: target_id });
+            if target_id.starts_with("pc-") {
+                #[cfg(windows)]
+                crate::platform::windows::pc_notifications::dismiss_pc_notification(&target_id);
+            } else {
+                let mut guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+                guard.notifications.retain(|n| n.id != target_id);
+                if let Some(tx) = guard.outbound_tx.as_ref() {
+                    let _ = tx.send(BridgeMessage::NotificationDismiss { id: target_id });
+                }
+            }
+        }
+        "clear_notifications" => {
+            let scope = text
+                .as_deref()
+                .unwrap_or("all")
+                .trim()
+                .to_ascii_lowercase();
+            if scope == "all" || scope == "pc" {
+                #[cfg(windows)]
+                crate::platform::windows::pc_notifications::clear_pc_notifications();
+            }
+            if scope == "all" || scope == "phone" {
+                let mut guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let ids: Vec<String> = guard.notifications.iter().map(|n| n.id.clone()).collect();
+                guard.notifications.clear();
+                if let Some(tx) = guard.outbound_tx.as_ref() {
+                    for nid in ids {
+                        let _ = tx.send(BridgeMessage::NotificationDismiss { id: nid });
+                    }
+                }
             }
         }
         "refresh_gallery" => {
@@ -1364,6 +1431,8 @@ pub async fn phone_bridge_action(
                 let _ = app.emit_to("notch", "phone:beam_progress", &progress);
             }
         }
+        #[cfg(windows)]
+        "notification_privacy" => crate::platform::windows::pc_notifications::open_privacy()?,
         "open_handoff_url" => {
             let raw_url = text.ok_or_else(|| "URL is required".to_string())?;
             crate::platform::launcher::open_url(&raw_url)?;

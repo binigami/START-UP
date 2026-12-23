@@ -82,9 +82,9 @@ def test_quick_menu_and_focus_hud(page):
     island.click()
     expect(island).to_have_attribute("data-s", "expanded")
 
-    # 1. Focus & Phone wired into default Quick Menu (6 slots)
+    # 1. Focus & Phone wired into default Quick Menu with Alerts
     slots = island.locator(".sb9-slot")
-    expect(slots).to_have_text(["Shelf", "Clipboard", "Media", "Focus", "Phone", "Settings"])
+    expect(slots).to_have_text(["Shelf", "Clipboard", "Media", "Focus", "Phone", "Settings", "Alerts"])
 
     # 2. Pointer-tracking spotlight sets --mx / --my on Quick Menu tile
     focus_slot = slots.nth(3)

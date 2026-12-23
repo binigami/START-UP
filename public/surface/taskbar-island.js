@@ -23,7 +23,10 @@
   const statusCluster = document.getElementById("ti-status-cluster");
   const flyout = document.getElementById("ti-flyout");
   const trayBtn = document.getElementById("ti-tray-btn");
+  const wifiBtn = document.getElementById("ti-wifi-icon");
   const volumeBtn = document.getElementById("ti-volume-btn");
+  const batteryBtn = document.getElementById("ti-battery-icon");
+  const clockBtn = document.getElementById("ti-clock");
   const volWave = document.getElementById("ti-vol-wave");
   const volMute = document.getElementById("ti-vol-mute");
   const batteryFill = document.getElementById("ti-battery-fill");
@@ -67,6 +70,8 @@
     skinId: "default",
     mode: "floating",
     autoSlim: true,
+    slimIndicatorVisible: true,
+    notificationAction: "windows",
     slimmed: false,
     pointerInside: false,
     slimTimer: 0,
@@ -619,6 +624,8 @@
     state.skinId = st.skin_id || "default";
     state.mode = st.mode === "docked" || st.shape === "docked" ? "docked" : "floating";
     state.autoSlim = st.auto_slim !== false;
+    state.slimIndicatorVisible = st.slim_indicator_visible !== false;
+    state.notificationAction = st.notification_action === "notch" ? "notch" : "windows";
     state.iconStyle = st.icon_style === "monochrome" ? "monochrome" : "original";
     state.shape = state.mode === "docked" ? "docked" : (st.shape || "island");
     // The maximized drawer preset must not override the selected island finish.
@@ -637,6 +644,11 @@
     stage.setAttribute("data-icon-style", state.iconStyle);
     stage.setAttribute("data-reduced-motion", state.reduceMotion ? "true" : "false");
     stage.setAttribute("data-wave-enabled", state.waveEffect ? "true" : "false");
+    stage.setAttribute("data-slim-indicator", state.slimIndicatorVisible ? "true" : "false");
+    stage.setAttribute("data-notif-action", state.notificationAction);
+    if (slimStrip) {
+      slimStrip.hidden = !state.slimIndicatorVisible;
+    }
 
     island.setAttribute("data-skin", state.skinId);
     island.setAttribute("data-mode", state.mode);
@@ -770,12 +782,11 @@
   });
   mediaPill.addEventListener("pointerleave", hideTooltip);
 
-  trayBtn.addEventListener("click", function () {
+  function openUtilityMenu(anchor) {
     if (!flyout.hidden && trayBtn.getAttribute("aria-expanded") === "true") return closeFlyout();
-    openFlyout(trayBtn, "System Tray & Controls");
+    openFlyout(anchor || trayBtn, "Start Up Controls");
     trayBtn.setAttribute("aria-expanded", "true");
     for (const [action, label] of [
-      ["overflow", "Open Windows Tray Overflow"],
       ["settings", "Open Start Up Settings"],
       ["restore", "Restore Native Windows Taskbar"],
       ["quit", "Quit Start Up"],
@@ -783,14 +794,45 @@
       flyout.append(actionButton(label, "taskbar_tray_action", { action }));
     }
     reportSurfaces();
+  }
+
+  // Left-click `^` opens Windows 11's real native System Tray Overflow directly.
+  trayBtn.addEventListener("click", function () {
+    closeFlyout();
+    closeContextMenu();
+    tauriInvoke("taskbar_tray_action", { action: "overflow" })?.catch(err => showTooltip(String(err), trayBtn));
   });
 
-  volumeBtn.addEventListener("click", function () {
-    state.status.muted = !state.status.muted;
-    renderStatus();
-    const call = tauriInvoke("media_action", { command: { action: "mute" } });
-    if (call && typeof call.catch === "function") call.catch(function () {});
+  // Right-click `^` or right-click empty taskbar pill area opens Start Up utility menu.
+  trayBtn.addEventListener("contextmenu", function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    openUtilityMenu(trayBtn);
   });
+
+  island.addEventListener("contextmenu", function (e) {
+    if (e.target && e.target.closest && e.target.closest(".ti-app-btn")) return;
+    e.preventDefault();
+    openUtilityMenu(trayBtn);
+  });
+
+  function openQuickSettings() {
+    closeFlyout();
+    closeContextMenu();
+    tauriInvoke("taskbar_tray_action", { action: "quick_settings" })?.catch(err => showTooltip(String(err), statusCluster));
+  }
+
+  if (wifiBtn) wifiBtn.addEventListener("click", openQuickSettings);
+  if (batteryBtn) batteryBtn.addEventListener("click", openQuickSettings);
+  volumeBtn.addEventListener("click", openQuickSettings);
+
+  if (clockBtn) {
+    clockBtn.addEventListener("click", function () {
+      closeFlyout();
+      closeContextMenu();
+      tauriInvoke("taskbar_tray_action", { action: "calendar" })?.catch(err => showTooltip(String(err), clockBtn));
+    });
+  }
 
   volumeBtn.addEventListener("wheel", function (e) {
     e.preventDefault();
@@ -996,7 +1038,14 @@
     }
   }
   tauriListen("performance:changed", syncPerformanceTier);
-  tauriListen("settings:updated", syncPerformanceTier);
+  tauriListen("settings:updated", function (settings) {
+    syncPerformanceTier(settings);
+    if (typeof settings?.taskbar_slim_indicator_visible === "boolean") {
+      state.slimIndicatorVisible = settings.taskbar_slim_indicator_visible;
+      stage.dataset.slimIndicator = String(state.slimIndicatorVisible);
+      if (slimStrip) slimStrip.hidden = !state.slimIndicatorVisible;
+    }
+  });
   syncPerformanceTier();
 
   let clockTimer;

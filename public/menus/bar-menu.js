@@ -69,6 +69,7 @@
       if(['shelf','clipboard'].includes(s.kind)){options.onTool?.(s.kind);return}
       if(s.kind==='media'){options.onMedia?.();return;}
       if(s.kind==='focus'){options.onFocus?.();return;}
+      if(s.kind==='alerts'){options.onAlerts?.();return;}
       if(s.kind==='phone'){options.onPhone?.();return;}
       if(s.kind==='settings'){options.onSettings?.();return;}
       if(s.kind==='more'){switchView(s.id,true);return;}
@@ -99,6 +100,7 @@
       settings=s||{};
       const slots=Array.isArray(s?.bar_slots)?s.bar_slots:defaults;
       const list=slots.slice(0,8).filter(v=>v&&!(v.kind==='media'&&s?.media_enabled===false)&&!(v.kind==='focus'&&s?.focus_enabled===false)&&!(v.kind==='phone'&&s?.phone_bridge_enabled===false)&&v.enabled!==false&&typeof v.id==='string'&&typeof v.label==='string'&&['clipboard','shelf','media','focus','phone','placeholder','more','settings'].includes(v.kind));
+      if(options.onAlerts)list.push({id:'notch-alerts',kind:'alerts',label:'Alerts',icon:'star'});
       root.dataset.layout=['grid_cards','split_panel'].includes(s?.bar_menu_layout)?s.bar_menu_layout:'compact_row';
       root.dataset.labels=String(s?.bar_show_labels!==false);
       root.dataset.quiet=String(s?.motion_profile==='battery'||s?.reduce_motion_mode==='on');

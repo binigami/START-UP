@@ -15,8 +15,9 @@ pub fn init(win: &WebviewWindow) -> Result<usize, String> {
     if hwnd.is_null() {
         return Err("null shell HWND".into());
     }
-    install_shell_guard(hwnd)?;
+    guard_on_owner_thread(win)?;
     ensure_shell_style(win)?;
+    set_webview_transparent_bg(win);
     win.set_ignore_cursor_events(true)
         .map_err(|e| e.to_string())?;
     Ok(hwnd as usize)
@@ -115,19 +116,37 @@ pub fn restore_focus(win: &WebviewWindow, previous: Option<FocusTarget>) -> Resu
     Ok(())
 }
 // Scope the shell policy strictly to each shell's owner thread and HWND.
-// Tao rebuilds extended styles on click-through changes. Catch the proposed
-// style word, changing just these two bits without replacing Tao's input flags.
+// Tao rebuilds styles and extended styles on click-through/focus changes and
+// always writes WS_CAPTION | WS_SYSMENU + WS_EX_WINDOWEDGE. Combining WS_CAPTION
+// with WS_EX_LAYERED causes DWM to fall back to a classic Win32 frame + opaque
+// black client area. Catch both GWL_STYLE and GWL_EXSTYLE synchronously.
 use windows_sys::Win32::{
     Foundation::{GetLastError, SetLastError},
     UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, STYLESTRUCT,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_NCDESTROY,
-            WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
+            STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            WM_NCDESTROY, WM_STYLECHANGING, WS_BORDER, WS_CAPTION, WS_CHILD, WS_DLGFRAME,
+            WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_TOOLWINDOW,
+            WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
         },
     },
 };
+
+#[repr(C)]
+struct Margins {
+    cx_left_width: i32,
+    cx_right_width: i32,
+    cy_top_height: i32,
+    cy_bottom_height: i32,
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmExtendFrameIntoClientArea(hwnd: HWND, p_mar_inset: *const Margins) -> i32;
+}
+
 // The visible 40 ms worker observes these messages without enumerating displays
 // on every tick. Hidden shells simply place from a fresh snapshot on Show.
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -137,9 +156,38 @@ pub fn display_epoch() -> u64 {
 }
 
 const SUBCLASS: usize = 0x4e544348;
-fn shell_bits(bits: u32) -> u32 {
-    (bits | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW
+
+const OVERLAY_FRAME_BITS: u32 = WS_CAPTION
+    | WS_THICKFRAME
+    | WS_BORDER
+    | WS_DLGFRAME
+    | WS_SYSMENU
+    | WS_MINIMIZEBOX
+    | WS_MAXIMIZEBOX;
+
+const OVERLAY_EX_STRIP_BITS: u32 =
+    WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME;
+
+/// Strips every Win32 titlebar/border/caption bit and enforces `WS_POPUP`.
+pub fn sanitize_overlay_style(style: u32) -> u32 {
+    (style & !OVERLAY_FRAME_BITS) | WS_POPUP
 }
+
+/// Strips every Win32 titlebar/border/caption bit for child desktop layers (`WS_CHILD`).
+pub fn sanitize_child_overlay_style(style: u32) -> u32 {
+    (style & !(OVERLAY_FRAME_BITS | WS_POPUP)) | WS_CHILD
+}
+
+/// Enforces `WS_EX_TOOLWINDOW` and strips taskbar/frame-edge bits while preserving
+/// caller flags such as `WS_EX_LAYERED`, `WS_EX_TRANSPARENT`, `WS_EX_TOPMOST`, `WS_EX_NOACTIVATE`.
+pub fn sanitize_overlay_exstyle(bits: u32) -> u32 {
+    (bits | WS_EX_TOOLWINDOW) & !OVERLAY_EX_STRIP_BITS
+}
+
+fn shell_bits(bits: u32) -> u32 {
+    sanitize_overlay_exstyle(bits)
+}
+
 unsafe extern "system" fn shell_guard(
     hwnd: HWND,
     msg: u32,
@@ -151,6 +199,11 @@ unsafe extern "system" fn shell_guard(
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SPI_SETWORKAREA, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE,
     };
+    match msg {
+        0x0083 | 0x0085 => return 0, // WM_NCCALCSIZE, WM_NCPAINT
+        0x0086 => return 1,          // WM_NCACTIVATE
+        _ => {}
+    }
     if matches!(msg, WM_DISPLAYCHANGE | WM_DPICHANGED)
         || (msg == WM_SETTINGCHANGE && wp == SPI_SETWORKAREA as usize)
     {
@@ -162,25 +215,154 @@ unsafe extern "system" fn shell_guard(
         }
     }
     let result = unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
-    if msg == WM_STYLECHANGING && (wp as i32) == GWL_EXSTYLE && lp != 0 {
-        // Windows supplies a writable STYLESTRUCT for this synchronous message.
+    if msg == WM_STYLECHANGING && lp != 0 {
         let change = unsafe { &mut *(lp as *mut STYLESTRUCT) };
-        change.styleNew = shell_bits(change.styleNew);
+        if (wp as i32) == GWL_EXSTYLE {
+            change.styleNew = sanitize_overlay_exstyle(change.styleNew);
+        } else if (wp as i32) == GWL_STYLE {
+            change.styleNew = if change.styleNew & WS_CHILD != 0 {
+                sanitize_child_overlay_style(change.styleNew)
+            } else {
+                sanitize_overlay_style(change.styleNew)
+            };
+        }
     }
     result
 }
+// SetWindowSubclass must run on the HWND owner, including for worker-built WebViews.
+fn guard_on_owner_thread(win: &WebviewWindow) -> Result<(), String> {
+    let overlay = win.clone();
+    win.run_on_main_thread(move || {
+        let Ok(raw) = overlay.hwnd() else { return };
+        let hwnd = raw.0;
+        if let Err(err) = install_shell_guard(hwnd) {
+            eprintln!("{}: {err}", overlay.label());
+            return;
+        }
+        apply_borderless_transparent_hwnd(hwnd);
+        unsafe {
+            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }).map_err(|e| e.to_string())
+}
+
 fn install_shell_guard(hwnd: HWND) -> Result<(), String> {
     if unsafe { SetWindowSubclass(hwnd, Some(shell_guard), SUBCLASS, 0) } == 0 {
         return Err("install notch shell style guard failed".into());
     }
     Ok(())
 }
+
+/// Extends DWM composition across the entire client area (`MARGINS { -1, -1, -1, -1 }`).
+pub fn extend_dwm_frame_sheet(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    let margins = Margins {
+        cx_left_width: -1,
+        cx_right_width: -1,
+        cy_top_height: -1,
+        cy_bottom_height: -1,
+    };
+    unsafe {
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+    }
+}
+
+/// Ensures WebView2's `DefaultBackgroundColor` is fully transparent (`RGBA(0, 0, 0, 0)`).
+pub fn set_webview_transparent_bg(win: &WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Controller2, COREWEBVIEW2_COLOR,
+    };
+    use windows_core::Interface;
+    let _ = win.with_webview(|w| unsafe {
+        if let Ok(ctrl2) = w.controller().cast::<ICoreWebView2Controller2>() {
+            let _ = ctrl2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                A: 0,
+                R: 0,
+                G: 0,
+                B: 0,
+            });
+        }
+    });
+}
+
+/// Sanitizes an overlay HWND's Win32 styles (`WS_POPUP`, zero caption/border bits,
+/// `WS_EX_TOOLWINDOW`, zero `WS_EX_APPWINDOW`/`WS_EX_WINDOWEDGE`), installs the
+/// `WM_STYLECHANGING` guard, and extends the DWM transparent sheet across the full client area.
+pub fn apply_borderless_transparent_hwnd(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let old_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let want_style = if old_style & WS_CHILD != 0 {
+            sanitize_child_overlay_style(old_style)
+        } else {
+            sanitize_overlay_style(old_style)
+        };
+        let style_changed = want_style != old_style;
+        if style_changed {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, want_style as isize);
+        }
+        let old_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let want_ex = sanitize_overlay_exstyle(old_ex);
+        let ex_changed = want_ex != old_ex;
+        if ex_changed {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want_ex as isize);
+        }
+        extend_dwm_frame_sheet(hwnd);
+        if style_changed || ex_changed {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// Applies full borderless + transparent DWM + WebView2 alpha-0 configuration to any
+/// dynamic overlay `WebviewWindow` (`dock`, `taskbar-island`, `start-drawer`, `widgets`, `screen-tools`).
+pub fn configure_overlay_window(win: &WebviewWindow) -> Result<(), String> {
+    let hwnd = win.hwnd().map_err(|e| e.to_string())?.0;
+    if hwnd.is_null() {
+        return Err("null overlay HWND".into());
+    }
+    guard_on_owner_thread(win)?;
+    set_webview_transparent_bg(win);
+    Ok(())
+}
+
 pub fn ensure_shell_style(win: &WebviewWindow) -> Result<(), String> {
     let hwnd = win
         .hwnd()
         .map_err(|e| format!("get notch window for shell style: {e}"))?
         .0;
     unsafe {
+        SetLastError(0);
+        let old_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let want_style = if old_style & WS_CHILD != 0 {
+            sanitize_child_overlay_style(old_style)
+        } else {
+            sanitize_overlay_style(old_style)
+        };
+        let mut frame_dirty = false;
+        if want_style != old_style {
+            SetLastError(0);
+            if SetWindowLongPtrW(hwnd, GWL_STYLE, want_style as _) == 0 && GetLastError() != 0 {
+                return Err(format!(
+                    "write notch window style: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            frame_dirty = true;
+        }
         SetLastError(0);
         let old = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         if old == 0 && GetLastError() != 0 {
@@ -198,7 +380,11 @@ pub fn ensure_shell_style(win: &WebviewWindow) -> Result<(), String> {
                     std::io::Error::last_os_error()
                 ));
             }
-            if SetWindowPos(
+            frame_dirty = true;
+        }
+        extend_dwm_frame_sheet(hwnd);
+        if frame_dirty
+            && SetWindowPos(
                 hwnd,
                 std::ptr::null_mut(),
                 0,
@@ -207,12 +393,11 @@ pub fn ensure_shell_style(win: &WebviewWindow) -> Result<(), String> {
                 0,
                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
             ) == 0
-            {
-                return Err(format!(
-                    "refresh notch frame: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
+        {
+            return Err(format!(
+                "refresh notch frame: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         let after = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         if after & WS_EX_TOOLWINDOW == 0 || after & WS_EX_APPWINDOW != 0 {
@@ -275,7 +460,43 @@ mod shell_tests {
             WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
         };
         let keep = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
-        assert_eq!(shell_bits(keep | WS_EX_APPWINDOW), keep | WS_EX_TOOLWINDOW);
+        assert_eq!(
+            shell_bits(keep | WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE),
+            keep | WS_EX_TOOLWINDOW
+        );
         assert_eq!(shell_bits(0), WS_EX_TOOLWINDOW);
+    }
+
+    #[test]
+    fn overlay_style_sanitization_strips_caption_frame_and_sets_popup() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        };
+        let dirty = WS_OVERLAPPEDWINDOW
+            | WS_CAPTION
+            | WS_THICKFRAME
+            | WS_BORDER
+            | WS_DLGFRAME
+            | WS_SYSMENU
+            | WS_MINIMIZEBOX
+            | WS_MAXIMIZEBOX
+            | WS_CLIPSIBLINGS
+            | WS_VISIBLE;
+        let clean = sanitize_overlay_style(dirty);
+        assert_eq!(clean & WS_CAPTION, 0);
+        assert_eq!(clean & WS_THICKFRAME, 0);
+        assert_eq!(clean & WS_BORDER, 0);
+        assert_eq!(clean & WS_DLGFRAME, 0);
+        assert_eq!(clean & WS_SYSMENU, 0);
+        assert_eq!(clean & WS_MINIMIZEBOX, 0);
+        assert_eq!(clean & WS_MAXIMIZEBOX, 0);
+        assert_ne!(clean & WS_POPUP, 0);
+        assert_ne!(clean & WS_CLIPSIBLINGS, 0);
+        assert_ne!(clean & WS_VISIBLE, 0);
+
+        let child = sanitize_child_overlay_style(dirty | WS_POPUP);
+        assert_eq!(child & WS_CAPTION, 0);
+        assert_eq!(child & WS_POPUP, 0);
+        assert_ne!(child & WS_CHILD, 0);
     }
 }

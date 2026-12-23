@@ -96,6 +96,8 @@ fn widgets_changed(a: &Settings, b: &Settings) -> bool {
 fn taskbar_changed(a: &Settings, b: &Settings) -> bool {
     a.taskbar_enabled != b.taskbar_enabled
         || a.taskbar_mode != b.taskbar_mode
+        || a.taskbar_slim_indicator_visible != b.taskbar_slim_indicator_visible
+        || a.taskbar_notification_action != b.taskbar_notification_action
         || a.taskbar_auto_slim != b.taskbar_auto_slim
         || a.taskbar_reclaim_work_area != b.taskbar_reclaim_work_area
         || a.taskbar_icon_style != b.taskbar_icon_style

@@ -193,6 +193,24 @@ def test_inline_custom_focus_timer(page):
     assert page.evaluate("qa.csp") == [], "CSP violation detected"
 
 
+def test_alerts_tab(page):
+    boot_bar(page)
+    page.locator("#island").click()
+    page.get_by_role("button", name="Alerts", exact=True).click()
+    for source in ("all", "pc", "phone"):
+        expect(page.locator(f"[data-notif-filter='{source}']")).to_be_visible()
+    page.get_by_text("Notification privacy").click()
+    assert page.evaluate("phoneOps.some(o => o.action === 'notification_privacy')")
+    assert not page.evaluate("phoneOps.some(o => o.action === 'begin_pairing')")
+    page.get_by_role("button", name="Quick menu", exact=True).click()
+    page.evaluate("qa.publish({phone_bridge_enabled:false, bar_slots:[]})")
+    page.get_by_role("button", name="Alerts", exact=True).click()
+    expect(page.locator("[data-notif-filter='pc']")).to_be_visible()
+    page.get_by_role("button", name="Quick menu", exact=True).click()
+    page.evaluate("qa.emit('notch:open-notifications', {})")
+    expect(page.locator("[data-notif-filter='all']")).to_have_attribute("aria-selected", "true")
+
+
 def test_phone_tab_states_and_peek(page):
     boot_bar(page)
     island = page.locator("#island")
@@ -241,6 +259,9 @@ def test_phone_tab_states_and_peek(page):
             notifications: [
               { id: 'n1', app: 'Messages', title: 'Sam', text: 'On my way!', timestamp: 102, icon_b64: thumb, accent_hex: '#25D366' }
             ],
+            pc_notifications: [
+              { id: 'pc-1', source: 'pc', app: 'Slack', title: 'Deploy Ready', text: 'v1.0.0 build passed', timestamp: 105 }
+            ],
             gallery: [
               { id: 'g1', name: 'IMG_01.png', mime: 'image/png', width: 100, height: 100, timestamp: 103, thumb_data_url: thumb }
             ],
@@ -270,12 +291,22 @@ def test_phone_tab_states_and_peek(page):
     clip_bar.locator("[data-phone-action='send_clipboard']").click()
     expect(clip_bar).to_contain_text("Sent to Pixel 9 Pro")
 
-    # Notification list with icon & dismiss -> calm empty card
+    # Unified PC + Phone notification list with All | PC | Phone filters, icon, dismiss & clear
+    expect(panel.locator("[data-phone-subtab='notifications'] .ph-count")).to_have_text("2")
+    expect(panel.locator(".ph-notif-item")).to_have_count(2)
+    panel.locator("[data-notif-filter='pc']").click()
+    expect(panel.locator(".ph-notif-item")).to_have_count(1)
+    expect(panel.locator(".ph-notif-item")).to_contain_text("Deploy Ready")
+    panel.locator("[data-notif-filter='phone']").click()
     expect(panel.locator(".ph-notif-item")).to_have_count(1)
     expect(panel.locator(".ph-notif-item img.ph-app-img")).to_be_visible()
     panel.locator("[data-phone-dismiss='n1']").click()
     expect(panel.locator(".ph-notif-item")).to_have_count(0)
     expect(panel.locator(".ph-calm-empty")).to_contain_text("All caught up")
+    panel.locator("[data-notif-filter='all']").click()
+    expect(panel.locator(".ph-notif-item")).to_have_count(1)
+    panel.locator("[data-phone-action='clear_notifications']").click()
+    assert page.evaluate("window.phoneOps.some(o => o.action === 'clear_notifications')")
 
     # Switch to Phone Clipboard Vault sub-tab: renders screenshot thumbnail + text snippet
     panel.locator("[data-phone-subtab='clipboard']").click()
@@ -505,6 +536,7 @@ def test_settings_phone_bridge(page):
 def main():
     tests = [
         ("inline_custom_focus_timer", False, test_inline_custom_focus_timer),
+        ("alerts_tab", False, test_alerts_tab),
         ("phone_tab_states_and_peek", False, test_phone_tab_states_and_peek),
         ("settings_phone_bridge", True, test_settings_phone_bridge),
     ]

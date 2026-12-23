@@ -17,7 +17,7 @@ use windows_sys::{
         GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SendMessageTimeoutW,
         SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
         HWND_BOTTOM, SMTO_NORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
-        SW_SHOWNOACTIVATE, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        SW_SHOWNOACTIVATE, WS_CHILD, WS_EX_NOACTIVATE,
         WS_EX_TRANSPARENT, WS_POPUP,
     },
     },
@@ -136,12 +136,13 @@ pub fn attach_to_desktop(
 
     unsafe {
         let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
-        let child_style = (style & !WS_POPUP) | WS_CHILD;
+        let child_style = crate::platform::windows::window::sanitize_child_overlay_style(style);
         SetWindowLongPtrW(h, GWL_STYLE, child_style as isize);
 
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-        let next_ex =
-            (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) & !WS_EX_APPWINDOW;
+        let next_ex = crate::platform::windows::window::sanitize_overlay_exstyle(
+            ex | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+        );
         SetWindowLongPtrW(h, GWL_EXSTYLE, next_ex as isize);
 
         let _ = SetParent(h, target.parent);

@@ -147,6 +147,13 @@ body {
   transform: translateX(-50%) scaleX(1.08) scaleY(1.25);
 }
 
+.ti-stage[data-slim-indicator="false"] .ti-slim-strip {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  visibility: hidden;
+  transition: none;
+}
+
 .ti-island[data-shape="compact"] {
   height: 70px;
 }
@@ -466,8 +473,18 @@ body {
   align-items: flex-end;
   justify-content: center;
   line-height: 1.15;
-  padding: 0 5px;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
   white-space: nowrap;
+  transition: background 140ms ease;
+}
+
+.ti-clock:hover {
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .ti-clock strong {

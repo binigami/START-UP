@@ -621,7 +621,7 @@ pub fn configure(app: &AppHandle, s: &Settings) {
                     "wallpaper",
                     tauri::WebviewUrl::App("wallpaper.html".into()),
                 )
-                .title("Start Up Live Wallpaper")
+                .title("")
                 .decorations(false)
                 .transparent(false)
                 .background_color(tauri::window::Color(8, 10, 16, 255))
@@ -656,6 +656,8 @@ pub fn configure(app: &AppHandle, s: &Settings) {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .monitor_rect;
+                        #[cfg(windows)]
+                        let _ = crate::platform::windows::window::configure_overlay_window(&win);
                         #[cfg(windows)]
                         if let Ok(raw_hwnd) = win.hwnd() {
                             let hwnd = raw_hwnd.0 as usize;

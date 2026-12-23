@@ -75,9 +75,9 @@ use windows_sys::{
                 SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
                 SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, DI_MASK, DI_NORMAL,
                 GWL_EXSTYLE, GW_OWNER, HHOOK, HICON, HWND_BROADCAST, HWND_TOPMOST, KBDLLHOOKSTRUCT,
-                LLKHF_INJECTED, MSG, PM_NOREMOVE, SMTO_ABORTIFHUNG, SPIF_SENDCHANGE,
-                SPI_SETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNA,
+                MSG, PM_NOREMOVE, SMTO_ABORTIFHUNG, SPIF_SENDCHANGE, SPI_SETWORKAREA,
+                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+                SWP_SHOWWINDOW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNA,
                 SW_SHOWNORMAL, WH_KEYBOARD_LL, WM_CLOSE, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP,
                 WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_APPWINDOW, WS_EX_LAYERED,
                 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
@@ -232,11 +232,6 @@ pub fn saved_appbar() -> Option<u32> {
 static ORIGINAL_WORK_AREA: Mutex<Option<[i32; 4]>> = Mutex::new(None);
 static PANIC_HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
 static ICON_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
-static WIN_HOOK_APP: Mutex<Option<AppHandle>> = Mutex::new(None);
-static WIN_HOOK_STATE: Mutex<WinKeyStateMachine> = Mutex::new(WinKeyStateMachine {
-    win_held: None,
-    chord_forwarded: false,
-});
 
 /// RAII guard for per-thread COM initialization (balanced `CoInitializeEx` / `CoUninitialize`).
 pub struct ComThreadGuard {
@@ -409,10 +404,7 @@ pub fn reclaim_primary_work_area(persist: impl FnOnce() -> bool) -> Option<[i32;
 /// Restores the exact saved original primary monitor `rcWork` via `SPI_SETWORKAREA`
 /// (`SPIF_SENDCHANGE`). Safe to call repeatedly.
 fn restore_primary_work_area() -> bool {
-    let saved = {
-        let mut g = ORIGINAL_WORK_AREA.lock().unwrap_or_else(|e| e.into_inner());
-        g.take()
-    };
+    let saved = current_saved_work_area();
     WORK_AREA_RECLAIMED.store(false, Ordering::Release);
     if let Some(orig) = saved {
         if orig[2] > orig[0] && orig[3] > orig[1] {
@@ -430,7 +422,6 @@ fn restore_primary_work_area() -> bool {
                     SPIF_SENDCHANGE,
                 ) == 0
                 {
-                    seed_saved_work_area(orig);
                     return false;
                 }
             }
@@ -483,6 +474,37 @@ pub fn set_native_taskbar_visible(visible: bool) -> bool {
     }
 }
 
+// Retain the original snapshot through every mode switch until Explorer is restored.
+fn restore_appbar(hwnd: HWND) -> bool {
+    WORK_AREA_RECLAIMED.store(false, Ordering::Release);
+    let Some(saved) = saved_appbar() else { return true };
+    let target = saved & ABS_AUTOHIDE;
+    for _ in 0..3 {
+        appbar(hwnd, ABM_SETSTATE, target);
+        if appbar(hwnd, ABM_GETSTATE, 0) & ABS_AUTOHIDE == target {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
+/// Restores saved AppBar auto-hide state and `SPI_SETWORKAREA` WITHOUT leaving
+/// `Shell_TrayWnd` visible. Used when switching from Floating+Reclaim to Floating(no-reclaim)
+/// or Docked Glass while keeping our custom Taskbar active (zero double taskbar).
+pub fn restore_work_area_only() -> bool {
+    let Some(hwnd) = find_primary_taskbar_hwnd() else {
+        return false;
+    };
+    let appbar_ok = restore_appbar(hwnd);
+    unsafe {
+        ShowWindow(hwnd, SW_HIDE);
+    }
+    HIDDEN_TRAY_HWND.store(hwnd as usize, Ordering::Release);
+    NATIVE_TASKBAR_HIDDEN.store(true, Ordering::Release);
+    appbar_ok && restore_primary_work_area()
+}
+
 /// Reconciles native primary taskbar visibility after `explorer.exe` restarts or reappearing
 /// `Shell_TrayWnd` handles. Returns `true` if `is_native_taskbar_hidden()` changed.
 pub fn reconcile_native_taskbar_visibility(should_hide: bool) -> bool {
@@ -501,7 +523,10 @@ pub fn reconcile_native_taskbar_visibility(should_hide: bool) -> bool {
             let visible_now = unsafe { IsWindowVisible(hwnd) != 0 };
             if visible_now || tracked != (hwnd as usize) || !was_hidden {
                 ensure_panic_restore_hook();
-                if saved_appbar().is_some() && appbar(hwnd, ABM_GETSTATE, 0) & ABS_AUTOHIDE == 0 {
+                if WORK_AREA_RECLAIMED.load(Ordering::Acquire)
+                    && saved_appbar().is_some()
+                    && appbar(hwnd, ABM_GETSTATE, 0) & ABS_AUTOHIDE == 0
+                {
                     appbar(hwnd, ABM_SETSTATE, ABS_AUTOHIDE);
                 }
                 unsafe {
@@ -549,11 +574,7 @@ pub fn restore_native_taskbar() -> bool {
     let Some(hwnd) = find_primary_taskbar_hwnd() else {
         return false;
     };
-    let original = saved_appbar();
-    if let Some(state) = original {
-        appbar(hwnd, ABM_SETSTATE, state);
-    }
-    let work_ok = restore_primary_work_area();
+    let appbar_ok = restore_appbar(hwnd);
     unsafe {
         ShowWindow(hwnd, SW_SHOW);
         SetWindowPos(
@@ -571,11 +592,11 @@ pub fn restore_native_taskbar() -> bool {
             return false;
         }
     }
-    if !work_ok || original.is_some_and(|s| (appbar(hwnd, ABM_GETSTATE, 0) ^ s) & ABS_AUTOHIDE != 0)
-    {
+    if !appbar_ok || !restore_primary_work_area() {
         return false;
     }
     *ORIGINAL_APPBAR.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *ORIGINAL_WORK_AREA.lock().unwrap_or_else(|e| e.into_inner()) = None;
     HIDDEN_TRAY_HWND.store(0, Ordering::Release);
     NATIVE_TASKBAR_HIDDEN.store(false, Ordering::Release);
     true
@@ -714,7 +735,7 @@ pub fn is_click_through(hwnd: usize) -> bool {
 static ADDED_LAYER: AtomicUsize = AtomicUsize::new(0);
 
 fn island_style(h: HWND, ex: u32, pass: bool) -> u32 {
-    let base = (ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & !WS_EX_APPWINDOW;
+    let base = crate::platform::windows::window::sanitize_overlay_exstyle(ex | WS_EX_NOACTIVATE);
     if pass {
         if ex & WS_EX_LAYERED == 0 {
             ADDED_LAYER.store(h as usize, Ordering::Release);
@@ -774,13 +795,13 @@ pub fn cursor_pos() -> Option<(i32, i32)> {
     }
 }
 
-/// Centered 160 by 10 DIP trigger at the primary monitor bottom.
+/// Full-width 7 DIP bottom-edge wake band across the entire primary monitor width.
+/// Keeps everything above `monitor.bottom - scaled(7)` strictly click-through while retracted.
 pub fn island_slim_trigger_hit(cursor_x: i32, cursor_y: i32, mon: [i32; 4], dpi: u32) -> bool {
-    let strip_w = scale_dip(160, dpi).min(mon[2].max(1));
-    let strip_h = scale_dip(10, dpi).min(mon[3].max(1));
-    let left = mon[0] + (mon[2] - strip_w) / 2;
-    let right = left + strip_w;
-    let bottom = mon[1] + mon[3];
+    let strip_h = scale_dip(7, dpi).max(1).min(mon[3].max(1));
+    let left = mon[0];
+    let right = mon[0].saturating_add(mon[2].max(1));
+    let bottom = mon[1].saturating_add(mon[3].max(1));
     let top = bottom - strip_h;
     cursor_x >= left && cursor_x < right && cursor_y >= top && cursor_y < bottom
 }
@@ -963,6 +984,7 @@ pub fn position_and_show_taskbar_island(hwnd: usize, shape: &str) -> bool {
         if IsWindow(h) == 0 {
             return false;
         }
+        crate::platform::windows::window::apply_borderless_transparent_hwnd(h);
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         let next_ex = island_style(h, ex, true);
         SetWindowLongPtrW(h, GWL_EXSTYLE, next_ex as isize);
@@ -1039,8 +1061,9 @@ pub fn position_and_show_start_drawer(
     };
     let [x, y, phys_w, phys_h] = compute_start_drawer_rect(area, width, height, island_active, dpi);
     unsafe {
+        crate::platform::windows::window::apply_borderless_transparent_hwnd(h);
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-        let next_ex = (ex | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
+        let next_ex = crate::platform::windows::window::sanitize_overlay_exstyle(ex);
         SetWindowLongPtrW(h, GWL_EXSTYLE, next_ex as isize);
         SetWindowPos(
             h,
@@ -2256,22 +2279,28 @@ pub fn execute_power_action(action: &str) -> Result<(), String> {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 struct WinKeyStateMachine {
     win_held: Option<u16>,
     chord_forwarded: bool,
 }
-#[derive(Debug, PartialEq)]
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyAction {
     Pass,
     Swallow,
     Forward(u16),
+    ReleaseChord(u16),
     Toggle,
 }
+
 impl WinKeyStateMachine {
-    fn event(&mut self, down: bool, vk: u16, injected: bool) -> KeyAction {
+    /// Processes a low-level keyboard event.
+    /// `our_injected` is true ONLY when `dwExtraInfo == INPUT_TAG` (our own `Win+A`, `Win+N`,
+    /// `Win+B`, or deferred chord `Win` injections).
+    fn event(&mut self, down: bool, vk: u16, our_injected: bool) -> KeyAction {
         use KeyAction::*;
-        if injected {
+        if our_injected {
             return Pass;
         }
         if matches!(vk, VK_LWIN | VK_RWIN) {
@@ -2285,11 +2314,14 @@ impl WinKeyStateMachine {
             if self.win_held == Some(vk) {
                 self.win_held = None;
                 return if std::mem::take(&mut self.chord_forwarded) {
-                    Pass
+                    ReleaseChord(vk)
                 } else {
                     Toggle
                 };
             }
+            // Swallow orphan/mismatched physical Win UP so a stray release can never
+            // open Windows' native Start Menu.
+            return Swallow;
         } else if down && !self.chord_forwarded {
             if let Some(win) = self.win_held {
                 self.chord_forwarded = true;
@@ -2299,6 +2331,7 @@ impl WinKeyStateMachine {
         Pass
     }
 }
+
 fn key_input(vk: u16, flags: u32) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
@@ -2323,11 +2356,126 @@ fn inject_keys(inputs: &[INPUT]) -> bool {
     }
 }
 
+/// Sends a tagged `Win+<letter>` chord (`dwExtraInfo = INPUT_TAG`) so our `WH_KEYBOARD_LL`
+/// hook passes it straight through to Windows natively.
+fn send_tagged_win_chord(letter_vk: u16) -> bool {
+    inject_keys(&[
+        key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY),
+        key_input(letter_vk, 0),
+        key_input(letter_vk, KEYEVENTF_KEYUP),
+        key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+    ])
+}
+
+/// Opens Windows 11's native Quick Settings panel (`Win+A`) via tagged `SendInput`.
+pub fn open_quick_settings() -> Result<(), String> {
+    if send_tagged_win_chord(b'A' as u16) {
+        Ok(())
+    } else {
+        Err("Could not open Windows Quick Settings.".into())
+    }
+}
+
+/// Opens Windows 11's native Calendar & Notification Center (`Win+N`) via tagged `SendInput`.
+pub fn open_notification_center() -> Result<(), String> {
+    if send_tagged_win_chord(b'N' as u16) {
+        Ok(())
+    } else {
+        Err("Could not open Windows Notification Center.".into())
+    }
+}
+
+fn invoke_win11_chevron_uia(tray_hwnd: HWND) -> bool {
+    use windows::core::{IUnknown, Interface};
+    use windows::Win32::{
+        System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
+        UI::Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, IUIAutomationTogglePattern,
+            TreeScope_Subtree, UIA_ButtonControlTypeId, UIA_InvokePatternId, UIA_TogglePatternId,
+        },
+    };
+    let _com = ComThreadGuard::new();
+    let run = || -> windows::core::Result<bool> {
+        unsafe {
+            let unk: IUnknown = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            let uia: IUIAutomation = unk.cast()?;
+            let root = uia.ElementFromHandle(windows::Win32::Foundation::HWND(tray_hwnd))?;
+            let cond = uia.CreateTrueCondition()?;
+            let arr = root.FindAll(TreeScope_Subtree, &cond)?;
+            let len = arr.Length()?.clamp(0, 160);
+            for i in 0..len {
+                let Ok(el) = arr.GetElement(i) else {
+                    continue;
+                };
+                if el.CurrentControlType().ok() != Some(UIA_ButtonControlTypeId) {
+                    continue;
+                }
+                let aid = el
+                    .CurrentAutomationId()
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                let name = el
+                    .CurrentName()
+                    .map(|s| s.to_string().to_ascii_lowercase())
+                    .unwrap_or_default();
+                let is_chevron = aid == "SystemTrayIcon"
+                    || aid.eq_ignore_ascii_case("Chevron")
+                    || aid.contains("Overflow")
+                    || name.contains("hidden icons")
+                    || name.contains("notification chevron");
+                if !is_chevron {
+                    continue;
+                }
+                if let Ok(pat) = el.GetCurrentPattern(UIA_InvokePatternId) {
+                    if let Ok(inv) = pat.cast::<IUIAutomationInvokePattern>() {
+                        if inv.Invoke().is_ok() {
+                            return Ok(true);
+                        }
+                    }
+                }
+                if let Ok(pat) = el.GetCurrentPattern(UIA_TogglePatternId) {
+                    if let Ok(tog) = pat.cast::<IUIAutomationTogglePattern>() {
+                        if tog.Toggle().is_ok() {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+            Ok(false)
+        }
+    };
+    run().unwrap_or(false)
+}
+
 pub fn open_tray_overflow() -> Result<(), String> {
-    // Win+B focuses Explorer's notification area. Enter invokes its first control.
     let hwnd = find_primary_taskbar_hwnd().ok_or("Windows Explorer is unavailable.")?;
+    let was_hidden = NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire);
+    // Explorer can spawn a separate overflow HWND. Never show an uncloaked tray.
+    let cloak = |value: i32| unsafe {
+        DwmSetWindowAttribute(hwnd, 13, (&value as *const i32).cast(), 4) == 0 // DWMWA_CLOAK
+    };
+    let cloaked = was_hidden && cloak(1);
+    if cloaked {
+        unsafe { ShowWindow(hwnd, SW_SHOWNA); }
+    }
+    let result = invoke_overflow(hwnd, !was_hidden || cloaked);
+    if was_hidden {
+        unsafe { ShowWindow(hwnd, SW_HIDE); }
+        if cloaked {
+            cloak(0);
+        }
+    }
+    result
+}
+
+fn invoke_overflow(hwnd: HWND, can_focus: bool) -> Result<(), String> {
+    // 1. Modern Windows 11 XAML Taskbar chevron via UIAutomation
+    if invoke_win11_chevron_uia(hwnd) {
+        return Ok(());
+    }
+
+    // 2. Classic TrayNotifyWnd -> Button fallback
     unsafe {
-        ShowWindow(hwnd, SW_SHOWNA);
         let tray = windows_sys::Win32::UI::WindowsAndMessaging::FindWindowExW(
             hwnd,
             null_mut(),
@@ -2350,99 +2498,105 @@ pub fn open_tray_overflow() -> Result<(), String> {
                     0,
                 ) != 0
             {
-                return Ok(());
+                    return Ok(());
             }
         }
     }
-    if !inject_keys(&[
-        key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY),
-        key_input(b'B' as u16, 0),
-        key_input(b'B' as u16, KEYEVENTF_KEYUP),
-        key_input(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
-    ]) {
+
+    // 3. Tagged Win+B + Enter fallback
+    if !can_focus || !send_tagged_win_chord(b'B' as u16) {
         return Err("Could not focus the Windows notification area.".into());
     }
-    std::thread::sleep(std::time::Duration::from_millis(120));
-    if unsafe { GetForegroundWindow() } == hwnd
-        && inject_keys(&[key_input(13, 0), key_input(13, KEYEVENTF_KEYUP)])
-    {
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let ok = inject_keys(&[key_input(13, 0), key_input(13, KEYEVENTF_KEYUP)]);
+    if ok {
         Ok(())
     } else {
         Err("Could not open Windows tray overflow.".into())
     }
 }
 
-fn deferred_event(down: bool, vk: u16, injected: bool) -> bool {
-    if injected {
+thread_local! {
+    static HOOK_STATE: std::cell::Cell<WinKeyStateMachine> =
+        const { std::cell::Cell::new(WinKeyStateMachine { win_held: None, chord_forwarded: false }) };
+    static HOOK_TOGGLE_TX: std::cell::RefCell<Option<std::sync::mpsc::SyncSender<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Zero-lock, zero-blocking `WH_KEYBOARD_LL` processor. Never acquires a mutex, never spawns
+/// a thread, and never calls Tauri APIs inside the hook callback.
+fn deferred_event_on_hook_thread(down: bool, vk: u16, our_injected: bool) -> bool {
+    if our_injected {
         return false;
     }
-    let action = WIN_HOOK_STATE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .event(down, vk, false);
+    let action = HOOK_STATE.with(|cell| {
+        let mut st = cell.get();
+        let act = st.event(down, vk, false);
+        cell.set(st);
+        act
+    });
     match action {
         KeyAction::Pass => false,
         KeyAction::Swallow => true,
         KeyAction::Forward(win) => {
-            if !inject_keys(&[key_input(win, KEYEVENTF_EXTENDEDKEY)]) {
-                // Do not turn a blocked shortcut into a solo tap.
-                WIN_HOOK_STATE
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .win_held = None;
+            // A modifier-only chord or a consumed first key must never become
+            // an isolated Win tap in Explorer. 0xE8 is an unassigned VK.
+            if !inject_keys(&[
+                key_input(win, KEYEVENTF_EXTENDEDKEY),
+                key_input(0xe8, 0),
+                key_input(0xe8, KEYEVENTF_KEYUP),
+            ]) {
+                HOOK_STATE.with(|cell| {
+                    let mut st = cell.get();
+                    st.win_held = None;
+                    st.chord_forwarded = false;
+                    cell.set(st);
+                });
             }
             false
         }
+        KeyAction::ReleaseChord(win) => {
+            let _ = inject_keys(&[key_input(win, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP)]);
+            true
+        }
         KeyAction::Toggle => {
-            if let Some(app) = WIN_HOOK_APP
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-            {
-                let _ = std::thread::Builder::new()
-                    .name("start-drawer-winkey".into())
-                    .spawn(move || {
-                        let _ = crate::taskbar::toggle_start_drawer(&app);
-                    });
-            }
+            HOOK_TOGGLE_TX.with(|slot| {
+                if let Some(tx) = slot.borrow().as_ref() {
+                    let _ = tx.try_send(());
+                }
+            });
             true
         }
     }
 }
 
-unsafe extern "system" fn win_mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    if code >= 0
-        && l != 0
-        && matches!(
-            w as u32,
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
-        )
-    {
-        let event = &*(l as *const MSLLHOOKSTRUCT);
-        deferred_event(
-            true,
-            0,
-            event.flags & LLMHF_INJECTED != 0 || event.dwExtraInfo == INPUT_TAG,
-        );
-    }
-    CallNextHookEx(null_mut(), code, w, l)
-}
 unsafe extern "system" fn win_key_ll_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code >= 0 && l != 0 {
         let kb = &*(l as *const KBDLLHOOKSTRUCT);
         let msg = w as u32;
+        // Synthetic focus/modifier events cannot start a physical chord.
+        let foreign_injection = kb.flags & 0x10 != 0 && !matches!(kb.vkCode as u16, VK_LWIN | VK_RWIN);
         if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP)
-            && deferred_event(
+            && deferred_event_on_hook_thread(
                 matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN),
                 kb.vkCode as u16,
-                kb.flags & LLKHF_INJECTED != 0 || kb.dwExtraInfo == INPUT_TAG,
+                foreign_injection || kb.dwExtraInfo == INPUT_TAG,
             )
         {
             return 1;
         }
     }
     CallNextHookEx(null_mut(), code, w, l)
+}
+
+const UPDATE_ALT_SPACE: u32 = 0x8000 + 72;
+
+pub fn update_alt_space(tid: u32, enabled: bool) -> bool {
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+            tid, UPDATE_ALT_SPACE, enabled as usize, 0,
+        ) != 0
+    }
 }
 
 /// Listens for the global `Alt+Space` hotkey and/or solo Windows-key (`WH_KEYBOARD_LL`) hook
@@ -2455,6 +2609,22 @@ pub fn listen_start_hotkey(
     enable_alt_space: bool,
     ready: std::sync::mpsc::Sender<Result<u32, String>>,
 ) {
+    let (toggle_tx, toggle_rx) = std::sync::mpsc::sync_channel::<()>(16);
+    let dispatch_handle = if enable_win_key || enable_alt_space {
+        let app_dispatch = app.clone();
+        std::thread::Builder::new()
+            .name("start-drawer-toggle-dispatch".into())
+            .spawn(move || {
+                while toggle_rx.recv().is_ok() {
+                    let _ = crate::taskbar::toggle_start_drawer_from_winkey(&app_dispatch);
+                }
+            })
+            .ok()
+    } else {
+        drop(toggle_rx);
+        None
+    };
+
     unsafe {
         let mut msg = MSG::default();
         // Force creation of this thread's Win32 message queue before exposing `tid`.
@@ -2473,36 +2643,23 @@ pub fn listen_start_hotkey(
         }
 
         let mut hhook: HHOOK = null_mut();
-        let mut mouse: HHOOK = null_mut();
         if enable_win_key {
-            {
-                let mut st = WIN_HOOK_STATE.lock().unwrap_or_else(|e| e.into_inner());
-                *st = WinKeyStateMachine::default();
-            }
-            {
-                let mut g = WIN_HOOK_APP.lock().unwrap_or_else(|e| e.into_inner());
-                *g = Some(app.clone());
-            }
+            HOOK_STATE.with(|cell| cell.set(WinKeyStateMachine::default()));
+            HOOK_TOGGLE_TX.with(|slot| *slot.borrow_mut() = Some(toggle_tx.clone()));
             hhook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(win_key_ll_proc), null_mut(), 0);
-            if !hhook.is_null() {
-                mouse = SetWindowsHookExW(
-                    windows_sys::Win32::UI::WindowsAndMessaging::WH_MOUSE_LL,
-                    Some(win_mouse_proc),
-                    null_mut(),
-                    0,
-                );
-                if mouse.is_null() {
-                    UnhookWindowsHookEx(hhook);
-                    hhook = null_mut();
-                }
-            }
             if hhook.is_null() {
-                let mut g = WIN_HOOK_APP.lock().unwrap_or_else(|e| e.into_inner());
-                *g = None;
+                HOOK_TOGGLE_TX.with(|slot| *slot.borrow_mut() = None);
             }
         }
 
-        if !alt_registered && hhook.is_null() {
+        if hhook.is_null() && (enable_win_key || !alt_registered) {
+            if alt_registered {
+                UnregisterHotKey(null_mut(), HOTKEY_START_DRAWER);
+            }
+            drop(toggle_tx);
+            if let Some(h) = dispatch_handle {
+                let _ = h.join();
+            }
             let _ = ready.send(Err(
                 "Could not register Start Menu keyboard trigger (Alt+Space / Win key).".into(),
             ));
@@ -2512,16 +2669,18 @@ pub fn listen_start_hotkey(
         let _ = ready.send(Ok(tid));
 
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if alt_registered
+            if msg.message == UPDATE_ALT_SPACE {
+                if alt_registered {
+                    UnregisterHotKey(null_mut(), HOTKEY_START_DRAWER);
+                }
+                alt_registered = msg.wParam != 0 && RegisterHotKey(
+                    null_mut(), HOTKEY_START_DRAWER, MOD_ALT | MOD_NOREPEAT, VK_SPACE_KEY,
+                ) != 0;
+            } else if alt_registered
                 && msg.message == WM_HOTKEY
                 && (msg.wParam as i32) == HOTKEY_START_DRAWER
             {
-                let handle = app.clone();
-                let _ = std::thread::Builder::new()
-                    .name("start-drawer-hotkey".into())
-                    .spawn(move || {
-                        let _ = crate::taskbar::toggle_start_drawer(&handle);
-                    });
+                let _ = toggle_tx.try_send(());
             } else {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -2529,16 +2688,23 @@ pub fn listen_start_hotkey(
         }
 
         if !hhook.is_null() {
-            let _ = UnhookWindowsHookEx(mouse);
+            HOOK_STATE.with(|slot| {
+                let state = slot.get();
+                if let Some(win) = state.win_held.filter(|_| state.chord_forwarded) {
+                    inject_keys(&[key_input(win, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP)]);
+                }
+            });
             let _ = UnhookWindowsHookEx(hhook);
-            let mut g = WIN_HOOK_APP.lock().unwrap_or_else(|e| e.into_inner());
-            *g = None;
-            let mut st = WIN_HOOK_STATE.lock().unwrap_or_else(|e| e.into_inner());
-            *st = WinKeyStateMachine::default();
+            HOOK_TOGGLE_TX.with(|slot| *slot.borrow_mut() = None);
+            HOOK_STATE.with(|cell| cell.set(WinKeyStateMachine::default()));
         }
         if alt_registered {
             UnregisterHotKey(null_mut(), HOTKEY_START_DRAWER);
         }
+    }
+    drop(toggle_tx);
+    if let Some(h) = dispatch_handle {
+        let _ = h.join();
     }
 }
 
@@ -2681,59 +2847,93 @@ mod tests {
 
         for dpi in [96, 144, 192] {
             let bottom = 1080;
+            // Above the bottom 7 DIP band stays click-through.
             assert!(!island_slim_trigger_hit(
                 960,
-                bottom - scale_dip(50, dpi),
-                mon,
-                dpi
-            ));
-            assert!(!island_slim_trigger_hit(
-                960,
-                bottom - scale_dip(10, dpi) - 1,
-                mon,
-                dpi
-            ));
-            assert!(island_slim_trigger_hit(
-                960,
-                bottom - scale_dip(10, dpi),
+                bottom - scale_dip(30, dpi),
                 mon,
                 dpi
             ));
             assert!(!island_slim_trigger_hit(
-                960 + scale_dip(80, dpi),
-                1079,
+                960,
+                bottom - scale_dip(7, dpi) - 1,
                 mon,
                 dpi
             ));
+            // Full-width wake: left edge, center, and right edge all wake within bottom 7 DIP.
+            for x in [0, 100, 960, 1850, 1919] {
+                assert!(island_slim_trigger_hit(
+                    x,
+                    bottom - scale_dip(7, dpi),
+                    mon,
+                    dpi
+                ));
+                assert!(island_slim_trigger_hit(x, bottom - 1, mon, dpi));
+            }
+            // Outside monitor X bounds does not wake.
+            assert!(!island_slim_trigger_hit(-1, bottom - 1, mon, dpi));
+            assert!(!island_slim_trigger_hit(1920, bottom - 1, mon, dpi));
         }
         let pill = [600., 1010., 1320., 1066., 22.];
         assert!(surface_hit(960., 1030., pill));
         assert!(!surface_hit(960., 1009., pill));
         assert!(!surface_hit(600., 1010., pill));
         assert!(!surface_hit(500., 1040., pill));
-        // Slim trigger strip centered at bottom of 1920x1080 @ 96 DPI
-        assert!(island_slim_trigger_hit(960, 1076, [0, 0, 1920, 1080], 96));
-        assert!(!island_slim_trigger_hit(960, 1040, [0, 0, 1920, 1080], 96));
-        assert!(!island_slim_trigger_hit(100, 1076, [0, 0, 1920, 1080], 96));
     }
 
     #[test]
     fn deferred_win_open_close_chords_and_injected_filter() {
         use KeyAction::*;
         let mut state = WinKeyStateMachine::default();
-        for win in [VK_LWIN, VK_LWIN, VK_RWIN, VK_RWIN] {
-            assert_eq!(state.event(true, win, false), Swallow);
-            assert_eq!(state.event(true, win, false), Swallow);
-            assert_eq!(state.event(true, 68, true), Pass);
-            assert_eq!(state.event(false, win, false), Toggle);
+        let mut drawer_open = false;
+        // ZERO solo Win down or up events are ever passed to Windows!
+        for press in 1..=6 {
+            assert_eq!(state.event(true, VK_LWIN, false), Swallow);
+            assert_eq!(state.event(true, VK_LWIN, false), Swallow); // auto-repeat swallowed
+            if press == 2 {
+                // Focus loss may close the drawer before dispatch. The hook
+                // remains armed across synthetic events and physical repeats.
+                drawer_open = false;
+                assert_eq!(state.event(true, 0x12, true), Pass);
+                assert_eq!(state.event(false, 0x12, true), Pass);
+                assert_eq!(state.event(true, VK_LWIN, false), Swallow);
+            }
+            assert_eq!(state.event(false, VK_LWIN, false), Toggle);
+            drawer_open = crate::taskbar::should_open_drawer(drawer_open, press == 2);
+            assert_eq!(drawer_open, press % 2 == 1);
+            assert_eq!(state.win_held, None);
+            assert!(!state.chord_forwarded);
+        }
+        // Right Win key also toggles cleanly without leaking.
+        assert_eq!(state.event(true, VK_RWIN, false), Swallow);
+        assert_eq!(state.event(false, VK_RWIN, false), Toggle);
+
+        // Orphan physical Win UP is swallowed so it can never leak native Start.
+        assert_eq!(state.event(false, VK_LWIN, false), Swallow);
+
+        // Our own tagged Win+A (Quick Settings) and Win+N (Notification Center) pass straight through.
+        for letter in [b'A' as u16, b'N' as u16] {
+            assert_eq!(state.event(true, VK_LWIN, true), Pass);
+            assert_eq!(state.event(true, letter, true), Pass);
+            assert_eq!(state.event(false, letter, true), Pass);
+            assert_eq!(state.event(false, VK_LWIN, true), Pass);
             assert_eq!(state.win_held, None);
         }
-        for vk in [68, 69, 76, 0, 16, 37] {
+
+        // Physical chords (Win+D, Win+E, Win+R, Win+V, Win+L, Win+Shift, Win+Arrow) inject
+        // Win DOWN on chord key and release cleanly via ReleaseChord without sticking.
+        for vk in [b'D' as u16, b'E' as u16, b'R' as u16, b'V' as u16, b'L' as u16, 16, 37] {
             assert_eq!(state.event(true, VK_LWIN, false), Swallow);
             assert_eq!(state.event(true, vk, false), Forward(VK_LWIN));
             assert_eq!(state.event(true, VK_LWIN, true), Pass);
-            assert_eq!(state.event(true, vk, false), Pass);
-            assert_eq!(state.event(false, VK_LWIN, false), Pass);
+            assert_eq!(state.event(true, VK_LWIN, false), Swallow);
+            if vk == 16 {
+                assert_eq!(state.event(true, b'S' as u16, false), Pass);
+                assert_eq!(state.event(false, b'S' as u16, false), Pass);
+            }
+            assert_eq!(state.event(false, vk, false), Pass);
+            assert_eq!(state.event(false, VK_LWIN, false), ReleaseChord(VK_LWIN));
+            assert_eq!(state.event(false, VK_LWIN, true), Pass);
             assert!(!state.chord_forwarded && state.win_held.is_none());
         }
     }

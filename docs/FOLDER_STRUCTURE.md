@@ -67,7 +67,9 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 ├─ src-tauri/
 │  ├─ Cargo.toml
 │  ├─ capabilities/           default.json for shell surfaces, settings.json for the Settings WebView
-│  ├─ tauri.conf.json         window/CSP/security/build config (frontendDist = ../dist)
+│  ├─ icons/                  multi-resolution icon.ico (16–256 px) + 256×256 icon.png
+│  ├─ nsis/                   hooks.nsh (per-user NSIS post-uninstall HKCU Run cleanup hook)
+│  ├─ tauri.conf.json         window/CSP/security/build/bundle config (frontendDist = ../dist)
 │  └─ src/                   the Rust crate (see "src-tauri/src/" below)
 ├─ tests/                     Node (.mjs) geometry checks + Chromium/Playwright (.py) suites
 │  └─ fixtures/               sample media files the tests load
@@ -77,6 +79,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ STARTSKIN_SPEC.md       declarative `.startskin` archive format, security limits, exporter & mix-and-match spec
 │  ├─ COMMUNITY_SKINS_MANIFEST.json  catalog of the 5 curated community `.startskin` packs (id, palette, filename, SHA-256)
 │  ├─ PROGRESS.md             dated changelog — append an entry after every step/fix
+│  ├─ RELEASE_CHECKLIST_V1.md v1.0.0 release manifest, SHA-256 hashes, hardware burn-in & website publishing guide
 │  ├─ RUN_STEPS.md            step-by-step build/patch instructions
 │  ├─ Work.md                 intended team layout / responsibilities (reference)
 │  └─ UI.md                   UI-file reference notes (reference)

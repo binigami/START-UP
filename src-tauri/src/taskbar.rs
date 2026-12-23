@@ -14,7 +14,8 @@ use crate::{
         taskbar_fields::{
             clamp_taskbar_opacity, is_safe_app_target, normalize_hex_tint,
             normalize_maximized_style, normalize_taskbar_icon_style, normalize_taskbar_mode,
-            normalize_taskbar_shape, normalize_taskbar_style, sanitize_pinned_apps, PinnedApp,
+            normalize_taskbar_notification_action, normalize_taskbar_shape,
+            normalize_taskbar_style, sanitize_pinned_apps, PinnedApp,
         },
         Reduce, Settings, Store,
     },
@@ -389,6 +390,8 @@ pub struct TaskbarState {
     pub enabled: bool,
     pub mode: String,
     pub auto_slim: bool,
+    pub slim_indicator_visible: bool,
+    pub notification_action: String,
     pub reclaim_work_area: bool,
     pub icon_style: String,
     pub shape: String,
@@ -438,6 +441,7 @@ struct Inner {
     drawer_hide_gen: u64,
     drawer_hwnd: usize,
     last_blur_hide_at: Option<Instant>,
+    last_win_toggle_at: Option<Instant>,
     watcher_stop: Option<Arc<AtomicBool>>,
     watcher_thread: Option<JoinHandle<()>>,
     hotkey_tid: u32,
@@ -773,6 +777,8 @@ pub fn build_state(app: &AppHandle, s: &Settings) -> TaskbarState {
         enabled: s.taskbar_enabled,
         mode,
         auto_slim: s.taskbar_auto_slim,
+        slim_indicator_visible: s.taskbar_slim_indicator_visible,
+        notification_action: normalize_taskbar_notification_action(&s.taskbar_notification_action),
         reclaim_work_area: s.taskbar_reclaim_work_area,
         icon_style: normalize_taskbar_icon_style(&s.taskbar_icon_style),
         shape,
@@ -808,6 +814,37 @@ pub fn build_state(app: &AppHandle, s: &Settings) -> TaskbarState {
     }
 }
 
+/// Pure single-source-of-truth policy for native Windows taskbar visibility & work area.
+/// Rule 1: Whenever `taskbar_enabled && island_shown`, `Shell_TrayWnd` MUST stay hidden in BOTH
+/// `floating` AND `docked` modes regardless of `reclaim_work_area` (zero double taskbars).
+/// Rule 2: `reclaim_work_area` only reclaims the bottom work area in `floating` mode; in `docked`
+/// mode or when `reclaim_work_area == false`, the normal bottom work area is kept while
+/// `Shell_TrayWnd` stays hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeTaskbarPolicy {
+    pub hide_native_tray: bool,
+    pub reclaim_work_area: bool,
+}
+
+pub fn evaluate_native_taskbar_policy(
+    taskbar_enabled: bool,
+    island_shown: bool,
+    mode: &str,
+    reclaim_work_area: bool,
+) -> NativeTaskbarPolicy {
+    if !taskbar_enabled || !island_shown {
+        return NativeTaskbarPolicy {
+            hide_native_tray: false,
+            reclaim_work_area: false,
+        };
+    }
+    let is_floating = normalize_taskbar_mode(mode) == "floating";
+    NativeTaskbarPolicy {
+        hide_native_tray: true,
+        reclaim_work_area: is_floating && reclaim_work_area,
+    }
+}
+
 #[cfg(windows)]
 fn apply_work_area_policy(app: &AppHandle, s: &Settings, island_shown: bool) {
     let mut enabled = SHELL_ENABLED.lock().unwrap_or_else(|e| e.into_inner());
@@ -817,22 +854,31 @@ fn apply_work_area_policy(app: &AppHandle, s: &Settings, island_shown: bool) {
     let Some(path) = app_recovery_path(app) else {
         return;
     };
-    let hide = island_shown
-        && s.taskbar_enabled
-        && s.taskbar_hide_native
-        && normalize_taskbar_mode(&s.taskbar_mode) == "floating";
-    if !hide {
+    let policy = evaluate_native_taskbar_policy(
+        s.taskbar_enabled,
+        island_shown,
+        &s.taskbar_mode,
+        s.taskbar_reclaim_work_area,
+    );
+    if !policy.hide_native_tray {
         *enabled = false;
-    }
-    if !hide || !s.taskbar_reclaim_work_area && host::saved_appbar().is_some() {
-        if !host::restore_native_taskbar() {
-            return;
+        if host::restore_native_taskbar() {
+            clear_recovery_marker(&path);
         }
-        clear_recovery_marker(&path);
-        if !hide {
-            return;
-        }
+        return;
     }
+
+    // If work area was previously reclaimed (e.g. switched Floating+Reclaim -> Docked or
+    // toggled Maximize Windows to Full Screen OFF), restore ONLY the work area + AppBar state
+    // while keeping Shell_TrayWnd strictly hidden (zero double taskbar).
+    if !policy.reclaim_work_area
+        && (host::is_work_area_reclaimed() || host::saved_appbar().is_some())
+        && !host::restore_work_area_only()
+    {
+        // Keep the recovery file intact until both Explorer and SPI have restored.
+        return;
+    }
+
     let persist = || {
         write_recovery_marker(
             &path,
@@ -843,7 +889,7 @@ fn apply_work_area_policy(app: &AppHandle, s: &Settings, island_shown: bool) {
             },
         )
     };
-    let ready = if s.taskbar_reclaim_work_area {
+    let ready = if policy.reclaim_work_area {
         host::reclaim_primary_work_area(persist).is_some()
     } else {
         persist()
@@ -914,7 +960,7 @@ fn ensure_taskbar_island(app: &AppHandle, s: &Settings) {
                 "taskbar-island",
                 tauri::WebviewUrl::App("taskbar-island.html".into()),
             )
-            .title("Start Up Island Taskbar")
+            .title("")
             .decorations(false)
             .transparent(true)
             .skip_taskbar(true)
@@ -949,6 +995,10 @@ fn ensure_taskbar_island(app: &AppHandle, s: &Settings) {
                     if stale {
                         let _ = win.destroy();
                         return;
+                    }
+                    #[cfg(windows)]
+                    {
+                        let _ = crate::platform::windows::window::configure_overlay_window(&win);
                     }
 
                     if let Some(s) = current_settings {
@@ -1288,7 +1338,9 @@ fn ensure_taskbar_watcher(app: &AppHandle) {
                             #[cfg(windows)]
                             let tray_changed = {
                                 let enabled = SHELL_ENABLED.lock().unwrap_or_else(|e| e.into_inner());
-                                *enabled && !EXITING.load(Ordering::Acquire) && s.taskbar_hide_native && s.taskbar_mode == "floating"
+                                *enabled
+                                    && !EXITING.load(Ordering::Acquire)
+                                    && s.taskbar_enabled
                                     && app_recovery_path(&app_handle).is_some_and(|p| p.exists())
                                     && host::reconcile_native_taskbar_visibility(true)
                             };
@@ -1352,6 +1404,19 @@ fn ensure_start_hotkey(app: &AppHandle, enable_win_key: bool, enable_alt_space: 
         return;
     }
 
+    #[cfg(windows)]
+    if enable_win_key {
+        let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.hotkey_win_key && g.hotkey_thread.as_ref().is_some_and(|h| !h.is_finished()) {
+            if g.hotkey_alt_space == enable_alt_space {
+                return;
+            }
+            if crate::platform::windows::taskbar_host::update_alt_space(g.hotkey_tid, enable_alt_space) {
+                g.hotkey_alt_space = enable_alt_space;
+                return;
+            }
+        }
+    }
     let needs_restart = {
         let g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.hotkey_thread.as_ref().is_some_and(|h| !h.is_finished())
@@ -1539,8 +1604,15 @@ fn hide_start_drawer_internal(app: &AppHandle, from_blur: bool) {
     let mgr = app.state::<TaskbarManager>();
     let (hwnd, hide_gen) = {
         let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if from_blur && !g.drawer_open {
-            return;
+        if from_blur {
+            if !g.drawer_open {
+                return;
+            }
+            if g.last_win_toggle_at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
+            {
+                return;
+            }
         }
         g.drawer_open = false;
         crate::wallpaper::set_interaction_pause(app, "start-drawer", false);
@@ -1611,6 +1683,22 @@ pub fn hide_start_drawer(app: &AppHandle) {
     hide_start_drawer_internal(app, false);
 }
 
+/// Called by the solo Win-key / Alt+Space dispatcher thread so a focus-loss bounce
+/// within 250 ms cannot double-toggle or re-open the drawer.
+pub fn toggle_start_drawer_from_winkey(app: &AppHandle) -> Result<bool, String> {
+    if let Some(mgr) = app.try_state::<TaskbarManager>() {
+        mgr.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_win_toggle_at = Some(Instant::now());
+    }
+    toggle_start_drawer(app)
+}
+
+pub(crate) fn should_open_drawer(is_open: bool, recent_blur: bool) -> bool {
+    !is_open && !recent_blur
+}
+
 /// Lazily opens or hides the Living-Glass Start Drawer with real Win32 DWM blur backdrop.
 pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
     let mgr = app.state::<TaskbarManager>();
@@ -1624,11 +1712,10 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
         }
         (g.drawer_open, recent)
     };
-    if is_open {
-        hide_start_drawer(app);
-        return Ok(false);
-    }
-    if recent_blur {
+    if !should_open_drawer(is_open, recent_blur) {
+        if is_open {
+            hide_start_drawer(app);
+        }
         return Ok(false);
     }
 
@@ -1717,7 +1804,7 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
                 "start-drawer",
                 tauri::WebviewUrl::App("start-drawer.html".into()),
             )
-            .title("Start Up Start Menu")
+            .title("")
             .decorations(false)
             .transparent(true)
             .skip_taskbar(true)
@@ -1759,6 +1846,10 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
                         return;
                     }
 
+                    #[cfg(windows)]
+                    {
+                        let _ = crate::platform::windows::window::configure_overlay_window(&win);
+                    }
                     #[cfg(windows)]
                     if let Ok(raw_hwnd) = win.hwnd() {
                         let hwnd = raw_hwnd.0 as usize;
@@ -1943,8 +2034,31 @@ pub fn taskbar_open_explorer(app: AppHandle, window: WebviewWindow) -> Result<()
 #[tauri::command]
 pub fn taskbar_open_notifications(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
     drawer_island_or_settings(&window)?;
-    let _ = app.emit("notch:open-notifications", ());
-    Ok(())
+    let action = app
+        .try_state::<Store>()
+        .map(|st| {
+            normalize_taskbar_notification_action(
+                &st.current
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .taskbar_notification_action,
+            )
+        })
+        .unwrap_or_else(|| "windows".into());
+    if action == "notch" {
+        let _ = app.emit("notch:open-notifications", ());
+        Ok(())
+    } else {
+        #[cfg(windows)]
+        {
+            host::open_notification_center()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = app.emit("notch:open-notifications", ());
+            Ok(())
+        }
+    }
 }
 
 #[tauri::command]
@@ -1988,6 +2102,12 @@ pub fn taskbar_tray_action(
             let _guard = SHELL_ENABLED.lock().unwrap_or_else(|e| e.into_inner());
             host::open_tray_overflow()
         }
+        #[cfg(windows)]
+        "quick_settings" => host::open_quick_settings(),
+        #[cfg(windows)]
+        "calendar" => host::open_notification_center(),
+        #[cfg(not(windows))]
+        "overflow" | "quick_settings" | "calendar" => Ok(()),
         "settings" => preferences::open(&app),
         "restore" => restore_native_taskbar_action(&app),
         "quit" => {
@@ -2227,6 +2347,8 @@ mod tests {
         assert!(!def.taskbar_enabled);
         assert_eq!(def.taskbar_mode, "floating");
         assert!(def.taskbar_auto_slim);
+        assert!(def.taskbar_slim_indicator_visible);
+        assert_eq!(def.taskbar_notification_action, "windows");
         assert!(def.taskbar_reclaim_work_area);
         assert_eq!(def.taskbar_icon_style, "original");
         assert_eq!(def.taskbar_shape, "island");
@@ -2251,6 +2373,19 @@ mod tests {
         assert_eq!(normalize_taskbar_icon_style("original"), "original");
         assert_eq!(normalize_taskbar_icon_style("MONOCHROME"), "monochrome");
         assert_eq!(normalize_taskbar_icon_style("neon"), "original");
+        assert_eq!(normalize_taskbar_notification_action("windows"), "windows");
+        assert_eq!(normalize_taskbar_notification_action("NOTCH"), "notch");
+        assert_eq!(normalize_taskbar_notification_action("invalid"), "windows");
+
+        // Patch round-trip for Step 27A fields
+        let patched = def
+            .patch(json!({
+                "taskbar_slim_indicator_visible": false,
+                "taskbar_notification_action": "notch"
+            }))
+            .unwrap();
+        assert!(!patched.taskbar_slim_indicator_visible);
+        assert_eq!(patched.taskbar_notification_action, "notch");
 
         // Shape validation
         assert_eq!(normalize_taskbar_shape("island"), "island");
@@ -2315,6 +2450,56 @@ mod tests {
         assert!(bad.start_menu_win_key);
         assert!(bad.start_menu_alt_space);
         assert!(bad.start_drawer_pinned.is_empty());
+    }
+
+    #[test]
+    fn native_taskbar_hide_policy_never_allows_double_taskbars() {
+        // Floating + Reclaim ON -> hide native AND reclaim work area
+        assert_eq!(
+            evaluate_native_taskbar_policy(true, true, "floating", true),
+            NativeTaskbarPolicy {
+                hide_native_tray: true,
+                reclaim_work_area: true,
+            }
+        );
+        // Floating + Reclaim OFF -> STILL hide native, keep normal work area
+        assert_eq!(
+            evaluate_native_taskbar_policy(true, true, "floating", false),
+            NativeTaskbarPolicy {
+                hide_native_tray: true,
+                reclaim_work_area: false,
+            }
+        );
+        // Docked Glass (reclaim true or false) -> STILL hide native, keep normal work area
+        assert_eq!(
+            evaluate_native_taskbar_policy(true, true, "docked", true),
+            NativeTaskbarPolicy {
+                hide_native_tray: true,
+                reclaim_work_area: false,
+            }
+        );
+        assert_eq!(
+            evaluate_native_taskbar_policy(true, true, "docked", false),
+            NativeTaskbarPolicy {
+                hide_native_tray: true,
+                reclaim_work_area: false,
+            }
+        );
+        // Disabled or Island not shown -> restore native & work area
+        assert_eq!(
+            evaluate_native_taskbar_policy(false, true, "floating", true),
+            NativeTaskbarPolicy {
+                hide_native_tray: false,
+                reclaim_work_area: false,
+            }
+        );
+        assert_eq!(
+            evaluate_native_taskbar_policy(true, false, "docked", false),
+            NativeTaskbarPolicy {
+                hide_native_tray: false,
+                reclaim_work_area: false,
+            }
+        );
     }
 
     #[test]

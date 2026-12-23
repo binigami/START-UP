@@ -367,7 +367,7 @@ impl Desktop {
                     "dock",
                     tauri::WebviewUrl::App("dock.html".into()),
                 )
-                .title("Start Up Dock")
+                .title("")
                 .inner_size(320., 300.)
                 .decorations(false)
                 .transparent(true)

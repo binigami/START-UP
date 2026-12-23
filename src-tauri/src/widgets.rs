@@ -522,7 +522,7 @@ pub fn configure(app: &AppHandle, s: &Settings) {
                     "widgets",
                     tauri::WebviewUrl::App("widgets.html".into()),
                 )
-                .title("Start Up Desktop Widgets")
+                .title("")
                 .decorations(false)
                 .transparent(true)
                 .skip_taskbar(true)
@@ -555,6 +555,10 @@ pub fn configure(app: &AppHandle, s: &Settings) {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .bounds();
+                        #[cfg(windows)]
+                        {
+                            let _ = crate::platform::windows::window::configure_overlay_window(&win);
+                        }
                         #[cfg(windows)]
                         if let Ok(raw_hwnd) = win.hwnd() {
                             let hwnd = raw_hwnd.0 as usize;

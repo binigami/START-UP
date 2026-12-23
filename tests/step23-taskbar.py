@@ -62,6 +62,8 @@ window.mockTaskbarState = {{
   enabled: true,
   mode: 'floating',
   auto_slim: true,
+  slim_indicator_visible: true,
+  notification_action: 'windows',
   reclaim_work_area: true,
   icon_style: 'original',
   shape: 'island',
@@ -262,12 +264,17 @@ def test_taskbar_island_wave_icons_media_status_shapes_and_skins(page):
     expect(page.locator(".ti-window-row")).to_have_count(4)
     page.get_by_role("button", name="Shell 3", exact=True).click()
     assert page.evaluate("tbOps.some(o => o.cmd === 'taskbar_focus_window' && o.hwnd === 303)")
+    # Left-click `^` opens native Windows Tray Overflow directly (no custom popover)
     page.locator("#ti-tray-btn").click()
     controls = page.locator("#ti-flyout")
-    for label in ("System Tray & Controls", "Open Windows Tray Overflow", "Open Start Up Settings",
+    expect(controls).to_be_hidden()
+    assert page.evaluate("tbOps.some(o => o.cmd === 'taskbar_tray_action' && o.action === 'overflow')")
+
+    # Right-click `^` opens Start Up utility menu (Settings / Restore / Quit)
+    page.locator("#ti-tray-btn").click(button="right")
+    for label in ("Start Up Controls", "Open Start Up Settings",
                   "Restore Native Windows Taskbar", "Quit Start Up"):
         expect(controls).to_contain_text(label)
-    assert not page.evaluate("tbOps.some(o => o.cmd === 'start_drawer_open_settings' || o.cmd === 'taskbar_tray_action')")
     controls.get_by_text("Quit Start Up").click()
     assert page.evaluate("tbOps.some(o => o.cmd === 'taskbar_tray_action' && o.action === 'quit')")
 
@@ -277,14 +284,21 @@ def test_taskbar_island_wave_icons_media_status_shapes_and_skins(page):
     closed.click()
     assert page.evaluate("tbOps.some(o => o.cmd === 'start_drawer_launch' && o.target.endsWith('explorer.exe'))")
 
-    # Mini media control syncs from media:state and sends exact Rust MediaAction serde keys
+    # Mini media control syncs from media:state; clicking Wi-Fi / Volume / Battery opens Quick Settings;
+    # scrolling Volume still adjusts system volume; clicking Date/Time opens native Calendar.
     expect(page.locator("[data-testid='ti-media-pill']")).to_be_visible()
     expect(page.locator("#ti-media-toggle")).to_have_attribute("data-playing", "true")
     page.locator("#ti-media-toggle").click()
+    page.locator("#ti-wifi-icon").click()
     page.locator("#ti-volume-btn").click()
+    page.locator("#ti-battery-icon").click()
     page.locator("#ti-volume-btn").dispatch_event("wheel", {"deltaY": -100})
+    page.locator("#ti-clock").click()
     media_actions = page.evaluate("window.tbOps.filter(o => o.cmd === 'media_action').map(o => o.command.action)")
-    assert "refresh" in media_actions and "play" in media_actions and "mute" in media_actions and "up" in media_actions, f"missing exact taskbar media actions: {media_actions}"
+    assert "refresh" in media_actions and "play" in media_actions and "up" in media_actions, f"missing exact taskbar media actions: {media_actions}"
+    qs_count = page.evaluate("window.tbOps.filter(o => o.cmd === 'taskbar_tray_action' && o.action === 'quick_settings').length")
+    assert qs_count == 3, f"expected 3 quick_settings clicks (Wi-Fi, Volume, Battery), got {qs_count}"
+    assert page.evaluate("window.tbOps.some(o => o.cmd === 'taskbar_tray_action' && o.action === 'calendar')")
 
     # Notification bell badge reflects live unread count (not hardcoded) and clears on click
     expect(page.locator("#ti-notif-badge")).to_have_text("1")
@@ -369,6 +383,23 @@ def test_taskbar_island_wave_icons_media_status_shapes_and_skins(page):
     expect(page.locator("[data-testid='ti-slim-strip']")).to_be_visible()
     page.locator("[data-testid='ti-slim-strip']").dispatch_event("pointerenter")
     expect(island).to_have_attribute("data-slim", "false")
+
+    # Optional invisible resting bottom strip + configurable notification bell action
+    page.evaluate(
+        "qa.emit('taskbar:updated', window.buildStateForSkin('default', 'island', { slim_indicator_visible: false, notification_action: 'notch', auto_slim: true }))"
+    )
+    expect(page.locator("#ti-stage")).to_have_attribute("data-slim-indicator", "false")
+    expect(page.locator("#ti-stage")).to_have_attribute("data-notif-action", "notch")
+    page.evaluate("qa.emit('taskbar:slim', true)")
+    expect(island).to_have_attribute("data-slim", "true")
+    strip = page.locator("#ti-slim-strip")
+    expect(strip).to_be_hidden()
+    page.evaluate("qa.emit('settings:updated', {taskbar_slim_indicator_visible:true})")
+    expect(strip).to_have_css("opacity", "0.92")
+    page.evaluate("qa.emit('settings:updated', {taskbar_slim_indicator_visible:false})")
+    expect(strip).to_have_css("opacity", "0")
+    expect(strip).to_have_css("visibility", "hidden")
+    expect(strip).to_have_css("pointer-events", "none")
 
 
 def test_start_drawer_surface_search_skins_and_escape(page):

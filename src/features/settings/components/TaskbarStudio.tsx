@@ -6,6 +6,7 @@ import {
   type TaskbarAlignment,
   type TaskbarIconStyle,
   type TaskbarMode,
+  type TaskbarNotificationAction,
   type TaskbarShape,
   type TaskbarState,
   type TaskbarStyle,
@@ -34,6 +35,11 @@ const STYLE_OPTIONS: { id: Exclude<TaskbarStyle, "normal">; label: string }[] = 
 const ALIGNMENT_OPTIONS: { id: TaskbarAlignment; label: string }[] = [
   { id: "center", label: "Center" },
   { id: "left", label: "Left" },
+];
+
+const NOTIFICATION_ACTION_OPTIONS: { id: TaskbarNotificationAction; label: string }[] = [
+  { id: "windows", label: "Windows Panel" },
+  { id: "notch", label: "Notch Panel" },
 ];
 
 const TINT_SWATCHES = [
@@ -90,6 +96,8 @@ export function TaskbarStudio({
   const activeShape: TaskbarShape = activeMode === "docked" ? "docked" : "island";
   const activeIconStyle: TaskbarIconStyle =
     s.taskbar_icon_style === "monochrome" ? "monochrome" : "original";
+  const activeNotifAction: TaskbarNotificationAction =
+    s.taskbar_notification_action === "notch" ? "notch" : "windows";
   const activeStyle: Exclude<TaskbarStyle, "normal"> =
     s.taskbar_style === "clear" ||
     s.taskbar_style === "blur" ||
@@ -226,10 +234,18 @@ export function TaskbarStudio({
           <>
             <GlassToggle
               label="Auto-Slim Bottom Strip (Notch-style)"
-              hint="After 2 seconds of idle, smoothly retract the Floating Island into a sleek bottom trigger strip so bottom app controls stay 100% clickable"
+              hint="After 2 seconds of idle, smoothly retract the Floating Island and wake from anywhere along the bottom screen edge while keeping bottom app controls 100% clickable"
               on={s.taskbar_auto_slim ?? true}
               change={(v) => change({ taskbar_auto_slim: v })}
             />
+            {(s.taskbar_auto_slim ?? true) && (
+              <GlassToggle
+                label="Show Resting Bottom Strip"
+                hint="Display the sleek centered resting pill while retracted, or hide it completely for an invisible full-width bottom-edge wake"
+                on={s.taskbar_slim_indicator_visible ?? true}
+                change={(v) => change({ taskbar_slim_indicator_visible: v })}
+              />
+            )}
             <GlassToggle
               label="Maximize Windows to Full Screen"
               hint="Reclaim the hidden native taskbar gap so maximized windows extend all the way to the bottom edge (always restored on disable, mode switch, or exit)"
@@ -238,6 +254,13 @@ export function TaskbarStudio({
             />
           </>
         )}
+
+        <SegmentedPill
+          label="Notification Bell Opens"
+          options={NOTIFICATION_ACTION_OPTIONS}
+          value={activeNotifAction}
+          change={(v) => change({ taskbar_notification_action: v })}
+        />
 
         <SegmentedPill
           label="App Icons"

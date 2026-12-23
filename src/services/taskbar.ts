@@ -8,6 +8,7 @@ export type TaskbarShape = "island" | "compact" | "docked";
 export type TaskbarStyle = "clear" | "blur" | "acrylic" | "opaque" | "normal";
 export type TaskbarMaximizedStyle = "acrylic" | "opaque" | "blur";
 export type TaskbarAlignment = "center" | "left";
+export type TaskbarNotificationAction = "windows" | "notch";
 
 export interface PinnedApp {
   name: string;
@@ -19,6 +20,8 @@ export interface TaskbarSettings {
   taskbar_enabled: boolean;
   taskbar_mode: TaskbarMode;
   taskbar_auto_slim: boolean;
+  taskbar_slim_indicator_visible: boolean;
+  taskbar_notification_action: TaskbarNotificationAction;
   taskbar_reclaim_work_area: boolean;
   taskbar_icon_style: TaskbarIconStyle;
   taskbar_shape: TaskbarShape;
@@ -41,6 +44,8 @@ export const taskbarDefaults: TaskbarSettings = {
   taskbar_enabled: false,
   taskbar_mode: "floating",
   taskbar_auto_slim: true,
+  taskbar_slim_indicator_visible: true,
+  taskbar_notification_action: "windows",
   taskbar_reclaim_work_area: true,
   taskbar_icon_style: "original",
   taskbar_shape: "island",
@@ -63,6 +68,8 @@ export interface TaskbarState {
   enabled: boolean;
   mode: TaskbarMode;
   auto_slim: boolean;
+  slim_indicator_visible: boolean;
+  notification_action: TaskbarNotificationAction;
   reclaim_work_area: boolean;
   icon_style: TaskbarIconStyle;
   shape: TaskbarShape;
@@ -114,7 +121,9 @@ export const taskbarApi = {
     if (browserPreview) return null;
     return call<T>("taskbar_revert_now");
   },
-  async trayAction(action: "overflow" | "settings" | "restore" | "quit"): Promise<void> {
+  async trayAction(
+    action: "overflow" | "quick_settings" | "calendar" | "settings" | "restore" | "quit"
+  ): Promise<void> {
     if (!browserPreview) await call<void>("taskbar_tray_action", { action });
   },
   async toggleStartDrawer(open?: boolean): Promise<boolean> {

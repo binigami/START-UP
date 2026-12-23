@@ -141,6 +141,8 @@
     let active = false;
     let dead = false;
     let subtab = 'notifications'; // 'notifications' | 'clipboard' | 'gallery'
+    let notifFilter = 'all'; // 'all' | 'pc' | 'phone'
+    let alertsOnly = false;
     let qrEnlarged = false;
     let confirmForget = false;
     let photoSaveState = new Map(); // id -> 'saving' | 'saved'
@@ -167,6 +169,7 @@
       bt_verified: false,
       paired: null,
       notifications: [],
+      pc_notifications: [],
       gallery: [],
       gallery_has_more: false,
       last_clipboard: null,
@@ -685,6 +688,7 @@
         otp: redactedBroadcast ? state.otp : next.otp,
         transports: next.transports || state.transports,
         notifications: Array.isArray(next.notifications) ? next.notifications : state.notifications,
+        pc_notifications: Array.isArray(next.pc_notifications) ? next.pc_notifications : state.pc_notifications,
         gallery: Array.isArray(next.gallery) ? next.gallery : state.gallery,
         gallery_has_more: typeof next.gallery_has_more === 'boolean' ? next.gallery_has_more : state.gallery_has_more,
         phone_clipboard_history: Array.isArray(next.phone_clipboard_history)
@@ -766,9 +770,24 @@
 
       // Browser preview / test fallback
       if (action === 'dismiss_notification' && extra.id) {
+        if (String(extra.id).startsWith('pc-')) {
+          state = {
+            ...state,
+            pc_notifications: state.pc_notifications.filter(n => n.id !== extra.id),
+          };
+        } else {
+          state = {
+            ...state,
+            notifications: state.notifications.filter(n => n.id !== extra.id),
+          };
+        }
+        render();
+      } else if (action === 'clear_notifications') {
+        const scope = String(extra.text || 'all').toLowerCase();
         state = {
           ...state,
-          notifications: state.notifications.filter(n => n.id !== extra.id),
+          pc_notifications: (scope === 'all' || scope === 'pc') ? [] : state.pc_notifications,
+          notifications: (scope === 'all' || scope === 'phone') ? [] : state.notifications,
         };
         render();
       } else if (action === 'generate_otp') {
@@ -888,11 +907,11 @@
       if (s.shelf_enabled !== false) addTab('shelf', 'Shelf', () => hooks.onTab?.('shelf'));
       if (s.clipboard_enabled !== false) addTab('clipboard', 'Clipboard', () => hooks.onTab?.('clipboard'));
       if (s.focus_enabled !== false) addTab('focus', 'Focus', () => hooks.onTab?.('focus'));
-      addTab('phone', 'Phone', () => {}, true);
+      if (s.phone_bridge_enabled !== false) addTab('phone', 'Phone', () => hooks.onTab?.('phone'), !alertsOnly);
       addTab('settings', 'Settings', () => hooks.onSettings?.());
       root.append(strip);
 
-      if (s.phone_bridge_enabled === false) {
+      if (!alertsOnly && s.phone_bridge_enabled === false) {
         const msg = el('div', 'ph-empty-card');
         msg.append(el('span', '', 'Phone Bridge is turned off in Settings.'));
         const btn = el('button', 'ph-btn', 'Open Settings');
@@ -900,6 +919,137 @@
         btn.onclick = () => hooks.onSettings?.();
         msg.append(btn);
         root.append(msg);
+        return;
+      }
+
+      function unifiedNotifications() {
+        const phoneItems = (state.notifications || []).map(n => ({ ...n, source: 'phone' }));
+        const pcItems = (state.pc_notifications || []).map(n => ({ ...n, source: 'pc' }));
+        return [...pcItems, ...phoneItems].sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0));
+      }
+
+      function renderUnifiedNotificationsView(phoneLabel) {
+        const wrap = el('div', 'ph-notif-wrap');
+        const allItems = unifiedNotifications();
+        const pcCount = (state.pc_notifications || []).length;
+        const phoneCount = (state.notifications || []).length;
+        const filtered = notifFilter === 'pc'
+          ? allItems.filter(n => n.source === 'pc')
+          : notifFilter === 'phone'
+            ? allItems.filter(n => n.source === 'phone')
+            : allItems;
+
+        const filterBar = el('div', 'ph-notif-filters');
+        filterBar.setAttribute('role', 'tablist');
+        filterBar.setAttribute('aria-label', 'Notification source filter');
+        for (const [fid, flabel, fcount] of [
+          ['all', 'All', allItems.length],
+          ['pc', 'PC', pcCount],
+          ['phone', 'Phone', phoneCount],
+        ]) {
+          const pill = el('button', 'ph-notif-filter');
+          pill.type = 'button';
+          pill.setAttribute('role', 'tab');
+          pill.dataset.notifFilter = fid;
+          pill.setAttribute('aria-selected', String(notifFilter === fid));
+          pill.append(el('span', '', flabel), el('b', 'ph-filter-count', String(fcount)));
+          pill.onclick = () => {
+            notifFilter = fid;
+            render();
+          };
+          filterBar.append(pill);
+        }
+        if (filtered.length > 0) {
+          const clr = el('button', 'ph-btn ph-btn-sm ph-notif-clear', 'Clear');
+          clr.type = 'button';
+          clr.dataset.phoneAction = 'clear_notifications';
+          clr.onclick = () => void dispatch('clear_notifications', { text: notifFilter });
+          filterBar.append(clr);
+        }
+        wrap.append(filterBar);
+        if (notifFilter !== 'phone' && !pcCount) {
+          const hint = el('div', 'ph-notif-app', s.pc_notifications_enabled === false
+            ? 'Enable Windows PC notifications in Settings. '
+            : 'Missing PC alerts? Check Windows notification access. ');
+          const access = el('button', 'ph-btn ph-btn-sm', 'Notification privacy');
+          access.type = 'button';
+          access.onclick = () => void dispatch('notification_privacy');
+          hint.append(access);
+          wrap.append(hint);
+        }
+
+        const list = el('div', 'ph-notif-list');
+        if (notifFilter !== 'pc') {
+          for (const link of (state.pending_handoffs || []).slice(0, 10)) {
+            const row = el('div', 'ph-notif-item');
+            row.dataset.handoffInbox = link.op_id;
+            row.dataset.source = 'phone';
+            const label = el('span', 'ph-notif-copy', link.title || link.url);
+            label.title = link.url;
+            const openBtn = el('button', 'ph-btn ph-btn-sm', 'Open');
+            openBtn.onclick = () => void dispatch('open_handoff_url', { text: link.url });
+            const copyBtn = el('button', 'ph-btn ph-btn-sm', 'Copy');
+            copyBtn.onclick = () => void dispatch('copy_handoff_url', { text: link.url });
+            row.append(label, openBtn, copyBtn);
+            list.append(row);
+          }
+        }
+        if (!filtered.length && (notifFilter === 'pc' || !state.pending_handoffs?.length)) {
+          const calm = el('div', 'ph-calm-empty');
+          const emptyMsg = notifFilter === 'pc'
+            ? 'All caught up — Windows PC notifications will appear here'
+            : notifFilter === 'phone'
+              ? `All caught up — notifications from ${phoneLabel} will appear here`
+              : 'All caught up — PC and Phone notifications will appear here';
+          calm.append(
+            el('span', 'ph-calm-ring'),
+            el('span', 'ph-calm-copy', emptyMsg)
+          );
+          list.append(calm);
+        } else {
+          for (const n of filtered.slice(0, 24)) {
+            const item = el('div', 'ph-notif-item');
+            item.dataset.source = n.source === 'pc' ? 'pc' : 'phone';
+            bindSpotlight(item);
+            const icon = makeAppIconBadge(n.app, n.icon_b64, n.accent_hex, 'ph-notif-icon');
+            const copy = el('div', 'ph-notif-copy');
+            const topRow = el('div', 'ph-notif-top');
+            const srcBadge = el('span', 'ph-peek-source', n.source === 'pc' ? 'PC' : 'Phone');
+            srcBadge.dataset.source = n.source === 'pc' ? 'pc' : 'phone';
+            topRow.append(
+              srcBadge,
+              el('strong', 'ph-notif-title', n.title || n.app || 'Notification'),
+              el('span', 'ph-notif-app', `${n.app || (n.source === 'pc' ? 'Windows' : 'Phone')} · ${formatRelTime(n.timestamp)}`)
+            );
+            copy.append(topRow, el('span', 'ph-notif-text', n.text || ''));
+            const dis = el('button', 'ph-dismiss', '×');
+            dis.type = 'button';
+            dis.title = 'Dismiss notification';
+            dis.setAttribute('aria-label', 'Dismiss notification');
+            dis.dataset.phoneDismiss = n.id;
+            dis.onclick = () => void dispatch('dismiss_notification', { id: n.id });
+            item.append(icon, copy, dis);
+            list.append(item);
+          }
+        }
+        wrap.append(list);
+        return wrap;
+      }
+
+      if (alertsOnly) {
+        const body = el('div', 'ph-conn-stage ph-unpaired-alerts');
+        const head = el('div', 'ph-conn-head');
+        const idCol = el('div', 'ph-conn-id');
+        idCol.append(el('strong', 'ph-device-name', 'Notifications'));
+        const pairBtn = el('button', 'ph-btn ph-btn-sm', 'Pair Phone');
+        pairBtn.type = 'button';
+        pairBtn.onclick = () => {
+          hooks.onTab?.('phone');
+        };
+        head.append(idCol);
+        if (conn.status === 'unpaired' && s.phone_bridge_enabled !== false) head.append(pairBtn);
+        body.append(head, renderUnifiedNotificationsView('Phone'));
+        root.append(body);
         return;
       }
 
@@ -1187,8 +1337,9 @@
         return b;
       };
       const vaultItems = Array.isArray(state.phone_clipboard_history) ? state.phone_clipboard_history : [];
+      const combinedNotifCount = (state.notifications || []).length + (state.pc_notifications || []).length;
       tabs.append(
-        mkTab('notifications', 'Notifications', state.notifications.length),
+        mkTab('notifications', 'Notifications', combinedNotifCount),
         mkTab('clipboard', 'Clipboard', vaultItems.length),
         mkTab('gallery', 'Photos', state.gallery.length)
       );
@@ -1197,49 +1348,7 @@
       // 4. Content Area
       const content = el('div', 'ph-subcontent');
       if (subtab === 'notifications') {
-        const list = el('div', 'ph-notif-list');
-        for (const link of (state.pending_handoffs || []).slice(0, 10)) {
-          const row = el('div', 'ph-notif-item');
-          row.dataset.handoffInbox = link.op_id;
-          const label = el('span', 'ph-notif-copy', link.title || link.url);
-          label.title = link.url;
-          const open = el('button', 'ph-btn ph-btn-sm', 'Open');
-          open.onclick = () => void dispatch('open_handoff_url', { text: link.url });
-          const copy = el('button', 'ph-btn ph-btn-sm', 'Copy');
-          copy.onclick = () => void dispatch('copy_handoff_url', { text: link.url });
-          row.append(label, open, copy);
-          list.append(row);
-        }
-        if (!state.notifications.length && !state.pending_handoffs?.length) {
-          const calm = el('div', 'ph-calm-empty');
-          calm.append(
-            el('span', 'ph-calm-ring'),
-            el('span', 'ph-calm-copy', `All caught up — notifications from ${phoneName} will appear here`)
-          );
-          list.append(calm);
-        } else {
-          for (const n of state.notifications.slice(0, 12)) {
-            const item = el('div', 'ph-notif-item');
-            bindSpotlight(item);
-            const icon = makeAppIconBadge(n.app, n.icon_b64, n.accent_hex, 'ph-notif-icon');
-            const copy = el('div', 'ph-notif-copy');
-            const topRow = el('div', 'ph-notif-top');
-            topRow.append(
-              el('strong', 'ph-notif-title', n.title || n.app || 'Notification'),
-              el('span', 'ph-notif-app', `${n.app || 'Phone'} · ${formatRelTime(n.timestamp)}`)
-            );
-            copy.append(topRow, el('span', 'ph-notif-text', n.text || ''));
-            const dis = el('button', 'ph-dismiss', '×');
-            dis.type = 'button';
-            dis.title = 'Dismiss notification';
-            dis.setAttribute('aria-label', 'Dismiss notification');
-            dis.dataset.phoneDismiss = n.id;
-            dis.onclick = () => void dispatch('dismiss_notification', { id: n.id });
-            item.append(icon, copy, dis);
-            list.append(item);
-          }
-        }
-        content.append(list);
+        content.append(renderUnifiedNotificationsView(phoneName));
       } else if (subtab === 'clipboard') {
         const wrap = el('div', 'ph-vault-wrap');
         wrap.dataset.phoneClipboardVault = 'true';
@@ -1378,11 +1487,16 @@
     function setSubtab(nextTab) {
       if (['notifications', 'clipboard', 'gallery'].includes(nextTab)) {
         subtab = nextTab;
+        if (nextTab === 'notifications' && (state.connection?.status || 'unpaired') === 'unpaired') {
+          alertsOnly = true;
+        }
         if (active) render();
       }
     }
 
-    function open() {
+    function open(alerts = false) {
+      alertsOnly = alerts;
+      if (alerts) { subtab = 'notifications'; notifFilter = 'all'; }
       clearPeek();
       active = true;
       host.dataset.phonePanel = 'true';
@@ -1391,7 +1505,7 @@
       window.LivingGlass?.sweep?.(document.getElementById('island'));
       render();
       if (native?.core?.invoke) {
-        if ((state.connection?.status || 'unpaired') === 'unpaired') {
+        if (!alertsOnly && (state.connection?.status || 'unpaired') === 'unpaired') {
           void dispatch('begin_pairing');
         } else {
           void dispatch('snapshot');
@@ -1402,6 +1516,8 @@
     function close() {
       if (!active) return;
       active = false;
+      const wasAlerts = alertsOnly;
+      alertsOnly = false;
       qrEnlarged = false;
       clearInterval(otpTickTimer);
       otpTickTimer = null;
@@ -1409,14 +1525,15 @@
       root.replaceChildren();
       delete host.dataset.phonePanel;
       hooks.onModeChange?.(null);
-      if (native?.core?.invoke && (state.connection?.status || 'unpaired') === 'unpaired') {
+      if (!wasAlerts && native?.core?.invoke && (state.connection?.status || 'unpaired') === 'unpaired') {
         void dispatch('stop_pairing');
       }
     }
 
     function back() {
+      const tab = alertsOnly ? 'alerts' : 'phone';
       close();
-      host.querySelector('[data-kind="phone"]')?.focus({ preventScroll: true });
+      host.querySelector('[data-kind="' + tab + '"]')?.focus({ preventScroll: true });
     }
 
     function sync() {
@@ -1440,6 +1557,20 @@
     function handleIncomingNotification(n) {
       if (!n) return;
       const source = n.source === 'pc' ? 'pc' : 'phone';
+      if (source === 'pc') {
+        const entry = {
+          id: n.id || `pc-${Date.now()}`,
+          source: 'pc',
+          app: n.app || 'Windows',
+          title: n.title || n.app || 'Notification',
+          text: n.text || '',
+          timestamp: n.timestamp || Math.floor(Date.now() / 1000),
+          timestamp_ms: n.timestamp_ms || Date.now(),
+        };
+        const rest = (state.pc_notifications || []).filter(item => item.id !== entry.id);
+        state = { ...state, pc_notifications: [entry, ...rest].slice(0, 30) };
+        if (active && subtab === 'notifications') render();
+      }
       showPeek({
         source,
         app: n.app || (source === 'pc' ? 'Windows' : 'Phone'),
