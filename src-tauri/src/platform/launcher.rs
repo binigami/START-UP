@@ -170,6 +170,8 @@ mod os {
 #[cfg(windows)]
 #[path = "windows/launcher.rs"]
 mod os;
+#[cfg(windows)]
+pub(crate) use os::downloads_dir;
 #[cfg(test)]
 mod tests {
     use super::*;

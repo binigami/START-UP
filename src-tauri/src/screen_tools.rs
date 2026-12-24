@@ -57,6 +57,7 @@ struct Inner {
 #[derive(Default)]
 pub struct ScreenToolsManager {
     inner: Mutex<Inner>,
+    pub status: Mutex<String>,
 }
 
 #[allow(dead_code)]
@@ -138,11 +139,7 @@ fn decode_snip_png(png_base64: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Writes validated PNG bytes into `dir` using `create_new(true)` so existing files are never clobbered.
-pub fn save_png_no_clobber(
-    dir: &Path,
-    bytes: &[u8],
-    stem_prefix: &str,
-) -> Result<PathBuf, String> {
+pub fn save_png_no_clobber(dir: &Path, bytes: &[u8], stem_prefix: &str) -> Result<PathBuf, String> {
     validate_png_bytes(bytes)?;
     fs::create_dir_all(dir).map_err(|e| format!("Create snips directory failed: {e}"))?;
     let stamp = SystemTime::now()
@@ -197,7 +194,7 @@ pub fn stop(app: &AppHandle) {
 }
 
 pub fn open_tool(app: &AppHandle, mode: &str) -> Result<(), String> {
-    if !matches!(mode, "eyedropper" | "ruler" | "snip") {
+    if !matches!(mode, "eyedropper" | "ruler" | "snip" | "ocr" | "pin") {
         return Err("Unknown screen tool mode".into());
     }
     // Destroy any prior overlay and bump the lifetime generation guard.
@@ -486,19 +483,11 @@ pub async fn screen_tools_save_snip(
             .map_err(|e| format!("App data directory unavailable: {e}"))?;
         let snips_dir = data_dir.join("snips");
         let saved_path = save_png_no_clobber(&snips_dir, &bytes, "snip")?;
-        let outcome = crate::shelf::stage(
-            &app,
-            std::slice::from_ref(&saved_path),
-            "snip",
-            0,
-            false,
-        )?;
+        let outcome =
+            crate::shelf::stage(&app, std::slice::from_ref(&saved_path), "snip", 0, false)?;
         let (staged, message) = match outcome {
             StageOutcome::Staged(_) => (true, "Saved & staged to File Shelf".to_string()),
-            StageOutcome::Skipped(reason) => (
-                false,
-                format!("Saved to snips folder ({reason})"),
-            ),
+            StageOutcome::Skipped(reason) => (false, format!("Saved to snips folder ({reason})")),
         };
         close_overlay(&app);
         emit_toast(
@@ -514,6 +503,128 @@ pub async fn screen_tools_save_snip(
             staged,
             message,
         })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn screen_hotkeys(app: AppHandle, window: WebviewWindow) -> Result<String, String> {
+    preferences::settings_only(&window)?;
+    Ok(app
+        .state::<ScreenToolsManager>()
+        .status
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone())
+}
+
+fn crop_reader(png: &[u8]) -> image::ImageReader<std::io::Cursor<&[u8]>> {
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(128 << 20);
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    reader.limits(limits);
+    reader
+}
+
+pub fn copy_ocr(app: &AppHandle, png: &[u8]) {
+    #[cfg(windows)]
+    {
+        use crate::platform::windows::{ocr, transfer};
+        let result = (|| -> Result<String, String> {
+            let image = crop_reader(png)
+                .decode()
+                .map_err(|e| e.to_string())?
+                .into_rgba8();
+            let (w, h) = image.dimensions();
+            let mut text = ocr::recognize_rgba_text(image.into_raw(), w, h)?;
+            if text.is_empty() {
+                return Err("No readable text detected".into());
+            }
+            if crate::shelf::config(app).screen_ocr_fix_line_breaks {
+                text = ocr::fix_line_breaks(&text);
+            }
+            let count = text.lines().map(|s| s.chars().count()).sum::<usize>();
+            let lines = text.lines().filter(|s| !s.is_empty()).count();
+            transfer::copy(&Content::Text(text))?;
+            Ok(format!("Copied · {count} chars · {lines} lines"))
+        })();
+        emit_toast(
+            app,
+            serde_json::json!({"kind":"ocr","text":result.unwrap_or_else(|e|e)}),
+        );
+    }
+}
+
+#[tauri::command]
+pub async fn screen_tools_crop(
+    app: AppHandle,
+    window: WebviewWindow,
+    generation: u64,
+    png_base64: String,
+    x: u32,
+    y: u32,
+) -> Result<(), String> {
+    if window.label() != "screen-tools" {
+        return Err("Capture window required".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let png = decode_snip_png(&png_base64)?;
+        let (w, h) = crop_reader(&png)
+            .into_dimensions()
+            .map_err(|e| e.to_string())?;
+        let (ocr, rect) = {
+            let manager = app.state::<ScreenToolsManager>();
+            let guard = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let session = guard
+                .active_session
+                .as_ref()
+                .filter(|s| s.generation == generation)
+                .ok_or("Capture expired")?;
+            if !matches!(session.mode.as_str(), "ocr" | "pin" | "snip")
+                || w == 0
+                || h == 0
+                || x.saturating_add(w) > session.width_px
+                || y.saturating_add(h) > session.height_px
+            {
+                return Err("Invalid selection".into());
+            }
+            let [left, top, mw, mh] = session.monitor_rect;
+            // Keep even small captures and their hover controls on the source monitor.
+            let width = (w as i32)
+                .max((204.0 * session.scale_factor) as i32)
+                .min(mw);
+            let height = (h as i32).max((70.0 * session.scale_factor) as i32).min(mh);
+            let rect = [
+                left + (x as i32).min(mw - width),
+                top + (y as i32).min(mh - height),
+                width,
+                height,
+            ];
+            (session.mode == "ocr", rect)
+        };
+        let pending = if ocr {
+            Some(png)
+        } else {
+            crate::pin_overlay::open(&app, png, rect)?;
+            None
+        };
+        let manager = app.state::<ScreenToolsManager>();
+        let mut guard = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.generation != generation {
+            return Ok(());
+        }
+        guard.active_session = None;
+        guard.generation = guard.generation.wrapping_add(1);
+        drop(guard);
+        window.destroy().map_err(|e| e.to_string())?;
+        if let Some(png) = pending {
+            copy_ocr(&app, &png);
+        }
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?

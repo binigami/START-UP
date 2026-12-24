@@ -102,6 +102,10 @@ pub(super) fn open(p: &Path, folder: bool) -> Result<(), String> {
         Ok(())
     }
 }
+pub(crate) fn downloads_dir() -> Result<PathBuf, String> {
+    known(&FOLDERID_Downloads)
+}
+
 fn known(guid: &windows_sys::core::GUID) -> Result<PathBuf, String> {
     let mut path = std::ptr::null_mut();
     let hr = unsafe { SHGetKnownFolderPath(guid, 0, std::ptr::null_mut(), &mut path) };

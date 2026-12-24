@@ -33,7 +33,7 @@ pub fn shelf_max_items<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error>
     let v = Value::deserialize(d)?;
     Ok(v.as_u64().filter(|n| (20..=250).contains(n)).unwrap_or(100) as u16)
 }
-pub fn shelf_show_thumbnails<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+pub fn bool_default_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     let v = Value::deserialize(d)?;
     Ok(v.as_bool().unwrap_or(true))
 }

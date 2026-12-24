@@ -10,6 +10,7 @@ export function ShelfFeatures({s,change,back}:{s:Settings;change:Patch;back:()=>
  <div className="cv-actions"><GlassButton onClick={back}>‹ Features</GlassButton></div>
  <section className="cv-section">
  <GlassToggle label="File Shelf" hint="Linked file originals stay on disk. Removing a Phone copy (managed) deletes its bytes. Use Save Copy… first." on={s.shelf_enabled} change={v=>change({shelf_enabled:v})}/>
+ <GlassToggle label="Show Downloads tab" hint="Browse the 12 latest files in Windows Downloads on demand." on={s.shelf_show_downloads_tab} change={v=>change({shelf_show_downloads_tab:v})}/>
  <GlassToggle label="Watch Downloads" hint="Add new files after the download finishes." on={s.shelf_watch_downloads} change={v=>change({shelf_watch_downloads:v})}/>
  <label>Downloads folder<input type="text" maxLength={1024} placeholder="Windows Downloads" value={draftPath} onChange={e=>setDraftPath(e.target.value)} onBlur={commitPath} onKeyDown={e=>{if(e.key==="Enter"){e.currentTarget.blur();}}}/></label>
  <small>Enter an absolute local folder path or leave blank for Windows Downloads.</small>

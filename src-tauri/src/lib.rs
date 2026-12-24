@@ -13,6 +13,8 @@ mod phone_bridge;
 mod platform;
 mod preferences;
 mod screen_tools;
+mod pin_overlay;
+mod downloads_tray;
 mod settings;
 mod shelf;
 mod shells;
@@ -51,6 +53,8 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     app.manage(skins::SkinStore::new(&data_dir));
     app.manage(shelf::Shelf::load(&config_dir));
     app.manage(clipboard::Vault::default());
+    app.manage(pin_overlay::Pins::default());
+    app.manage(screen_tools::ScreenToolsManager::default());
     power_tools::start(app, &saved);
     app.manage(focus::FocusTimer::default());
     app.manage(phone_bridge::PhoneBridge::load(&config_dir));
@@ -66,7 +70,6 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     app.manage(wallpaper::WallpaperManager::default());
     app.manage(widgets::WidgetsManager::default());
     app.manage(taskbar::TaskbarManager::default());
-    app.manage(screen_tools::ScreenToolsManager::default());
     app.manage(media_hud::start(app,&saved));
     media::on_start(app, &saved, loaded.allow_cache_sweep);
     if saved.wallpaper_enabled {
@@ -237,6 +240,10 @@ pub fn run() {
             media_hud::audio_mixer_list,
             media_hud::audio_mixer_set_volume,
             media_hud::audio_mixer_set_mute,
+            pin_overlay::pin_action,
+            downloads_tray::downloads_action,
+            screen_tools::screen_tools_crop,
+            screen_tools::screen_hotkeys,
             screen_tools::screen_tools_open,
             screen_tools::screen_tools_session,
             screen_tools::screen_tools_close,

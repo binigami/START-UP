@@ -14,7 +14,7 @@
 ## The one-line mental model
 
 ```
-What the user sees        → public/          (raw static shell, 7 HTML pages: index.html, dock.html, wallpaper.html, widgets.html, start-drawer.html, taskbar-island.html, screen-tools.html)
+What the user sees        → public/          (raw static shell, 8 HTML pages: index.html, dock.html, wallpaper.html, widgets.html, start-drawer.html, taskbar-island.html, screen-tools.html, pin-overlay.html)
                            settings.html      (React Settings panel entry, at repo root)
                            src/features/     (React Settings app)
                            src/services/      (TS wrappers over the Rust IPC bridge)
@@ -43,7 +43,8 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ widgets.html              lazy single-canvas desktop widgets window (0 MB RAM when disabled)
 │  ├─ start-drawer.html         lazy DWM-blurred Frosted Start Menu window (0 MB RAM when disabled)
 │  ├─ taskbar-island.html       lazy Floating Living-Glass Island Taskbar window (0 MB RAM when disabled)
-│  ├─ screen-tools.html         lazy on-demand Screen Tools overlay (Eyedropper 9×9 loupe, Pixel Ruler, Markup Snip; destroyed on finish/Esc)
+│  ├─ screen-tools.html         lazy on-demand Screen Tools overlay (Eyedropper 9×9 loupe, Pixel Ruler, Markup Snip, OCR, Pin Snip; destroyed on finish/Esc)
+│  ├─ pin-overlay.html          ninth entry surface, up to four temporary topmost image references
 │  ├─ vendor/lottie.min.js      [PROTECTED] Lottie runtime — never edit bytes
 │  ├─ cat_sleeping.json         [PROTECTED] sleeping-cat Lottie data — never edit bytes
 │  ├─ shells/                   notch.js, dock.js, shell-runtime.js + island.css, dock.css
@@ -52,7 +53,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ tools/                    shelf.js, clipboard.js, desktop-tools.js/.css,
 │  │                            focus-panel.js/.css, phone-panel.js/.css,
 │  │                            conversion-shell.js/.css, compression-panel.js/.css,
-│  │                            screen-tools.js/.css
+│  │                            screen-tools.js/.css, pin-overlay.js/.css
 │  ├─ surface/                  shell-glass.css, surface-themes.css, shell-motion.css,
 │  │                            living-glass.js/.css, desktop-effects.js/.css,
 │  │                            dock-skins.js/.css, skin-runtime.js/.css, live-video.js/.css,
@@ -111,9 +112,9 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
   entry **and** the Rust `tauri::WebviewUrl::App("settings.html")` target
   (`src-tauri/src/studio.rs:98`). Moving it would break the build input *and* require
   touching Rust.
-- **Eight HTML entry pages share the output root.** Vite copies the seven static pages
+- **Nine HTML entry pages share the output root.** Vite copies the eight static pages
   from `public/` (`index.html`, `dock.html`, `wallpaper.html`, `widgets.html`,
-  `start-drawer.html`, `taskbar-island.html`, `screen-tools.html`) and builds the
+  `start-drawer.html`, `taskbar-island.html`, `screen-tools.html`, `pin-overlay.html`) and builds the
   root React entry `settings.html` into the same `dist/` directory.
 - **`public/cat_sleeping.json` and `public/vendor/lottie.min.js` stay at their exact
   root paths** (`git diff --stat` on both must stay empty). `pets.js`'s
@@ -142,7 +143,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 | `vendor/` | Protected third-party assets (`lottie.min.js`) |
 
 The static pages reference assets by sibling-relative paths. The same subfolder prefixes
-apply across the seven static pages. Vite resolves the Settings imports.
+apply across the eight static pages. Vite resolves the Settings imports.
 
 ---
 
@@ -160,8 +161,8 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 │     ├─ media_fields.rs      media (surface finish) settings
 │     ├─ menu.rs              bar/wheel/menu enums + settings
 │     ├─ phone_fields.rs      phone defaults, paired clipboard hotkeys and deserializers
-│     ├─ screen_tools_fields.rs screen tools opt-in hotkeys & bounded 12-color recent swatches
-│     ├─ shelf_fields.rs     shelf (watch downloads, auto-close) settings
+│     ├─ screen_tools_fields.rs screen tools preferences, pin opacity & bounded 12-color swatches
+│     ├─ shelf_fields.rs     shelf (Downloads tab, watcher, auto-close) settings
 │     ├─ skin_fields.rs      per-surface mix-and-match skin_slots defaults/deserializer
 │     ├─ taskbar_fields.rs   Windows 11 taskbar glass & Start Drawer settings defaults, clamping & app target validation
 │     ├─ wallpaper_fields.rs live wallpaper defaults, bounds, and local media path validator
@@ -170,7 +171,9 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ├─ power_tools.rs Power Utilities settings, shortcut status, timer and shell commands
 ├─ inline_calc.rs bounded offline Start search math and unit conversions
 ├─ link_cleaner.rs HTTP(S) tracking parameter removal for handoffs and Clipboard Vault
-├─ screen_tools.rs lazy Screen Tools engine (Eyedropper, Pixel Ruler, Markup Snip, PNG validation & no-clobber Shelf save)
+├─ pin_overlay.rs  bounded in-memory PNG slots and reference window lifecycle
+├─ downloads_tray.rs  on-demand Windows Downloads snapshots and token-validated actions
+├─ screen_tools.rs lazy Screen Tools engine (Eyedropper, Pixel Ruler, Markup Snip, OCR, Pin Snip, PNG validation & no-clobber Shelf save)
 ├─ focus.rs       event-driven Focus / Pomodoro timer state machine + commands
 ├─ phone_bridge/  zero-cloud Phone Bridge (v3 OTP, v2 AES-256-GCM, DPAPI and 3-tier failover)
 │  ├─ mod.rs            targeted snapshots, pairing lifecycle, link inbox and commands
@@ -202,7 +205,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
    ├─ windows/  ★ ALL Windows-only Win32/COM/OLE calls live here (no where else)
    │              (adb.rs, audio_mixer.rs, audio_output.rs, autostart.rs, bluetooth.rs, crypto.rs,
    │               dialog.rs, engine_child.rs, engine_install.rs, health.rs,
-   │               launcher.rs, media_sessions.rs, net.rs, pc_notifications.rs,
+   │               launcher.rs, media_sessions.rs, net.rs, ocr.rs (offline WinRT recognition), pc_notifications.rs,
    │               phone_hotkeys.rs, power_tools_host.rs, screen_tools.rs, storage.rs, taskbar_host.rs, transfer.rs, wallpaper_host.rs, watchers.rs, widgets_host.rs, window.rs)
    │              taskbar_host.rs owns AppBar restore, Taskband PIDLs, AppsFolder, icons and deferred Win input.
    │              crypto.rs owns CNG/DPAPI. transfer.rs handles clipboard preservation.

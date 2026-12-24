@@ -5,6 +5,7 @@ export interface ShelfSettings{
  shelf_auto_open_on_output:boolean;
  shelf_auto_close_ms:number;
  shelf_max_items:number;
+ shelf_show_downloads_tab:boolean;
  shelf_show_thumbnails:boolean;
 }
 export const shelfDefaults:ShelfSettings={
@@ -14,5 +15,6 @@ export const shelfDefaults:ShelfSettings={
   "shelf_auto_open_on_output": true,
   "shelf_auto_close_ms": 2500,
   "shelf_max_items": 100,
+  "shelf_show_downloads_tab": true,
   "shelf_show_thumbnails": true
 };

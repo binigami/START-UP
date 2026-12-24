@@ -158,6 +158,10 @@ html, body {
 }
 
 .st-toolbar {
+  flex-wrap: wrap;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100vw - 24px);
   position: fixed;
   left: 16px;
   top: 16px;

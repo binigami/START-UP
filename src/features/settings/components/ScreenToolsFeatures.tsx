@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import type { Patch, Settings } from "../types";
 import { screenToolsApi, type ScreenToolMode } from "../../../services/screenTools";
@@ -17,6 +18,16 @@ export function ScreenToolsFeatures({
   back: () => void;
 }) {
   const [notice, setNotice] = useState("");
+  const [status, setStatus] = useState("");
+  useEffect(() => {
+    let active = true;
+    const update = () => void screenToolsApi.hotkeys().then(value => {
+      if (active) setStatus(value);
+    }).catch(() => { if (active) setStatus("Shortcut status unavailable"); });
+    update();
+    const off = browserPreview ? null : listen("screen-hotkeys:changed", update);
+    return () => { active = false; void off?.then(remove => remove()); };
+  }, []);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -103,6 +114,8 @@ export function ScreenToolsFeatures({
           >
             Markup Snip
           </GlassButton>
+          <GlassButton data-launch-tool="ocr" disabled={busy} onClick={() => void launch("ocr","OCR")}>OCR</GlassButton>
+          <GlassButton data-launch-tool="pin" disabled={busy} onClick={() => void launch("pin","Pin Snip")}>Pin Snip</GlassButton>
         </div>
       </section>
 
@@ -156,6 +169,13 @@ export function ScreenToolsFeatures({
         />
       </section>
 
+      <section className="cv-section">
+        <GlassToggle label="Alt+O · Copy screen text" hint="Uses installed Windows OCR languages offline." on={s.screen_ocr_hotkey_enabled} change={v=>change({screen_ocr_hotkey_enabled:v})}/>
+        <GlassToggle label="Alt+P · Pin Snip" hint="Keep up to four references above other windows." on={s.screen_pin_hotkey_enabled} change={v=>change({screen_pin_hotkey_enabled:v})}/>
+        <small role="status">{status}</small>
+        <GlassToggle label="Join wrapped OCR lines" hint="Keep blank lines between paragraphs." on={s.screen_ocr_fix_line_breaks} change={v=>change({screen_ocr_fix_line_breaks:v})}/>
+        <label>New pin opacity {s.screen_pin_opacity_pct}% <input type="range" min="35" max="100" value={s.screen_pin_opacity_pct} onChange={e=>change({screen_pin_opacity_pct:+e.target.value})}/></label>
+      </section>
       {notice && (
         <div role="status" className="cv-notice">
           <Icon name="check" size={14} />

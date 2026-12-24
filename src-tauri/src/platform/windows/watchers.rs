@@ -6,7 +6,7 @@ use std::{
     sync::Mutex,
     thread::{self, JoinHandle},
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use windows_sys::Win32::{
     Foundation::*,
     Storage::FileSystem::*,
@@ -19,6 +19,7 @@ struct Tasks {
     watch: Option<(PathBuf, usize, JoinHandle<()>)>,
     phone_hotkeys: Option<(u32, JoinHandle<()>)>,
     pc_notifications: Option<(u32, JoinHandle<()>)>,
+    shortcuts: [bool; 3],
     screen_tools_hotkeys: Option<(u32, JoinHandle<()>)>,
 }
 #[derive(Default)]
@@ -129,18 +130,34 @@ pub fn configure(app: &AppHandle, s: &Settings) {
             }
         }
     }
-    if !s.screen_tools_hotkeys_enabled {
+    let enabled = [
+        s.screen_tools_hotkeys_enabled,
+        s.screen_ocr_hotkey_enabled,
+        s.screen_pin_hotkey_enabled,
+    ];
+    if t.shortcuts != enabled {
         t.stop_screen_tools_hotkeys();
-    } else if t.screen_tools_hotkeys.is_none() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let handle = app.clone();
-        let j = thread::spawn(move || super::screen_tools::listen_hotkeys(handle, tx));
-        match rx.recv() {
-            Ok(Ok(tid)) => t.screen_tools_hotkeys = Some((tid, j)),
-            _ => {
+        t.shortcuts = enabled;
+        let mut status = String::new();
+        if enabled.contains(&true) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let handle = app.clone();
+            let j = thread::spawn(move || super::screen_tools::listen_hotkeys(handle, enabled, tx));
+            let (tid, report) = rx
+                .recv()
+                .unwrap_or_else(|_| (0, "Shortcut listener unavailable".into()));
+            status = report;
+            if tid != 0 {
+                t.screen_tools_hotkeys = Some((tid, j));
+            } else {
                 let _ = j.join();
             }
         }
+        *app.state::<crate::screen_tools::ScreenToolsManager>()
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = status;
+        let _ = app.emit_to("settings", "screen-hotkeys:changed", ());
     }
     let dir = if !s.shelf_enabled || !s.shelf_watch_downloads {
         None

@@ -94,5 +94,57 @@
  for(const k of ['All','Bookmarks']){const b=button(k,()=>setFilter(k));b.dataset.active=String(k===filter);foot.append(b)}
  if(rows.some(r=>r.image&&!r.missing))foot.append(button('Merge into PDF',()=>picker()))
  }
- window.ShelfView={draw,draggable,cleanup,invalidate}
+ function tabs({node,button},header,current,select){
+   const pill=node('div','dt-tabs');
+   const shelf=button('Shelf',()=>select(null));
+   const recent=button('Downloads',()=>{if(!current)select({})});
+   shelf.setAttribute('aria-pressed',String(!current));
+   recent.setAttribute('aria-pressed',String(!!current));
+   pill.append(shelf,recent);
+   header.append(pill);
+ }
+ function downloads({node,button,flash,render,root},list,foot,state){
+   const invoke=(action,token)=>window.__TAURI__.core.invoke('downloads_action',{action,token});
+   const refresh=async()=>{
+     if(state.pending)return;
+     state.pending=true;
+     state.error='';
+     state.files=[];
+     render();
+     try{
+       const data=await invoke('list');
+       state.files=data.files;
+       state.connected=data.connected;
+     }catch(error){state.error=String(error)}
+     finally{state.pending=false;if(root.isConnected)render()}
+   };
+   if(!state.files){void refresh();return}
+   const reload=button('Refresh',refresh);
+   reload.disabled=!!state.pending;
+   foot.append(reload,node('small','',state.connected?'Phone connected':'Windows Downloads'));
+   if(!state.files.length)list.append(node('span','dt-empty',state.pending?'Reading Downloads…':state.error||'No finished downloads found'));
+   for(const file of state.files){
+     const row=node('div','dt-item dt-download');
+     const name=node('span','dt-name',file.name);
+     name.dir='auto';
+     name.title=file.name+' · '+new Date(file.modified_ms).toLocaleString();
+     row.append(name,node('small','',file.size_bytes<1024?file.size_bytes+' B':Math.ceil(file.size_bytes/1024).toLocaleString()+' KB'));
+     const actions=node('div','dt-actions');
+     for(const [action,label,glyph] of [['stage','Stage to Shelf','shelf'],['phone','Send to Phone','phone'],['reveal','Reveal in Explorer','reveal']]){
+       if(action==='phone'&&!state.connected)continue;
+       const control=button(label,async()=>{
+         control.disabled=true;
+         try{
+           await invoke(action,file.token);
+           if(action!=='reveal')flash(action==='stage'?'Staged to Shelf':'Queued for phone');
+         }catch(error){flash(error)}
+         finally{control.disabled=false}
+       },glyph);
+       actions.append(control);
+     }
+     row.append(actions);
+     list.append(row);
+   }
+ }
+ window.ShelfView={tabs,downloads,draw,draggable,cleanup,invalidate}
 })();

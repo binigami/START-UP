@@ -139,6 +139,7 @@ const handleSettings24 = async (cmd, args = {}, fallback) => {
     window.s24Ops.push({ cmd, mode: args.mode });
     return null;
   }
+  if (cmd === 'screen_hotkeys') return 'Alt+O unavailable';
   if (cmd === 'screen_tools_commit_color') {
     window.s24Ops.push({ cmd, hex: args.hex, formatted: args.formatted });
     window.s24Swatches = [args.hex, ...window.s24Swatches.filter(x => x !== args.hex)].slice(0, 12);
@@ -165,6 +166,8 @@ window.__TAURI__ = {{
   core: {{
     invoke: async (cmd, args = {{}}) => {{
       window.stOps.push({{ cmd, args: structuredClone(args) }});
+      if (cmd === 'pin_action' && args.action === 'load') return {{png:{QUADRANT_DATA_URL!r}.split(',')[1],opacity:70}};
+      if (cmd === 'screen_tools_crop' || cmd === 'pin_action') return null;
       if (cmd === 'screen_tools_session') {{
         return {{
           generation: 1,
@@ -207,6 +210,8 @@ with sync_playwright() as p:
     expect(page.locator("#island")).to_have_attribute("data-s", "expanded")
 
     # Quick tools buttons in Notch Bar Menu
+    for mode in ['ocr','pin']:
+        expect(page.locator(f"button[data-screen-tool='{mode}']")).to_be_visible()
     qt_dropper = page.locator("button[data-screen-tool='eyedropper']")
     expect(qt_dropper).to_be_visible()
     qt_dropper.click()
@@ -381,11 +386,45 @@ with sync_playwright() as p:
     save_op = [x for x in page_snip.evaluate("window.stOps") if x["cmd"] == "screen_tools_save_snip"][-1]
     assert save_op["args"]["pngBase64"].startswith("iVBORw0KGgo"), save_op["args"]["pngBase64"][:20]
 
+    page_snip.evaluate("window.ScreenToolsDebug.state.busy = false")
+    page_snip.locator('#st-pin').click()
+    assert page_snip.evaluate("stOps.find(x=>x.cmd==='screen_tools_crop').args.pngBase64") == copy_op['args']['pngBase64']
     page_snip.keyboard.press("Escape")
     page_snip.wait_for_timeout(60)
     assert any(x["cmd"] == "screen_tools_close" for x in page_snip.evaluate("window.stOps"))
     assert not errs_snip, f"Snip errors: {errs_snip}"
     ctx_snip.close()
+
+    for mode in ['ocr','pin']:
+        context = browser.new_context(viewport={'width':800,'height':600})
+        context.add_init_script(make_overlay_mock(mode))
+        crop = context.new_page()
+        errors = attach_strict_error_guards(crop)
+        crop.goto(url+'/screen-tools.html')
+        crop.wait_for_function("ScreenToolsDebug.state.ready")
+        expect(crop.locator('#st-banner-mode')).to_have_text('OCR' if mode=='ocr' else 'Pin Snip')
+        crop.mouse.move(400,300)
+        crop.mouse.down()
+        crop.mouse.move(100,60)
+        crop.mouse.up()
+        crop.wait_for_function("stOps.some(x=>x.cmd==='screen_tools_crop')")
+        args = crop.evaluate("stOps.find(x=>x.cmd==='screen_tools_crop').args")
+        assert (args['x'],args['y'],args['generation']) == (25,20,1)
+        assert crop.evaluate('''async png=>{const i=new Image(); i.src='data:image/png;base64,'+png; await i.decode();return [i.width,i.height]}''', args['pngBase64']) == [75,80]
+        expect(crop.locator('#st-toolbar')).to_be_hidden()
+        if mode=='pin':
+            crop.goto(url+'/pin-overlay.html')
+            expect(crop.locator('img')).to_have_css('opacity','0.7')
+            crop.mouse.move(120,120)
+            crop.mouse.wheel(0,80)
+            expect(crop.locator('img')).to_have_css('opacity','0.65')
+            crop.mouse.click(120,120)
+            for label in ['Copy PNG','OCR Text','Close']:
+                crop.get_by_role('button',name=label).click()
+            crop.keyboard.press('Escape')
+            assert crop.evaluate("stOps.map(x=>x.args.action)") == ['load','drag','copy','ocr','close','close']
+        assert not errors, errors
+        context.close()
 
     # 5. Settings -> Features -> Screen Tools (Recent Swatches + Hotkeys toggle)
     ctx_set = browser.new_context(viewport={"width": 1220, "height": 820})
@@ -399,6 +438,7 @@ with sync_playwright() as p:
     page_set.locator(".cv-feature-row", has_text="Screen Tools").click()
     expect(page_set.locator("[data-screen-tools-panel='true']")).to_be_visible()
 
+    expect(page_set.get_by_text("Alt+O unavailable")).to_be_visible()
     # Recent Swatches click-to-copy chips
     chip = page_set.locator("button.st-swatch-chip[data-swatch='#00CC88']")
     expect(chip).to_be_visible()

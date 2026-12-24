@@ -4,12 +4,40 @@ use std::{
     io,
     path::{Component, Path},
 };
+#[cfg(test)]
+pub(crate) fn test_download_entries(dir: &Path) {
+    use std::os::windows::fs::{OpenOptionsExt, symlink_file};
+    let hidden = dir.join("hidden.txt");
+    fs::OpenOptions::new().write(true).create_new(true).attributes(2).open(&hidden).unwrap();
+    assert!(crate::shelf::download_metadata(&hidden).is_none());
+    let target = dir.join("visible.txt");
+    fs::write(&target, "visible").unwrap();
+    let link = dir.join("link.txt");
+    match symlink_file(&target, &link) {
+        Ok(()) => assert!(crate::shelf::download_metadata(&link).is_none()),
+        Err(e) if e.raw_os_error() == Some(1314) => {
+            // Creating links needs Developer Mode or elevation on some machines.
+            assert!(linked_attributes(0x400));
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+pub(crate) fn hidden_download(m: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TEMPORARY};
+    m.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_TEMPORARY) != 0
+}
+
 pub(crate) fn linked(m: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     // A provider may mark a cloud file OFFLINE/RECALL before or without
     // REPARSE_POINT. Do not trigger background network activity just to
     // inspect a drop, choose an output, or detect an engine.
-    m.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) != 0 || m.is_symlink()
+    linked_attributes(m.file_attributes()) || m.is_symlink()
+}
+fn linked_attributes(attributes: u32) -> bool {
+    attributes & (0x400 | 0x1000 | 0x40000 | 0x400000) != 0
 }
 pub(crate) fn local_drive(path: &Path) -> Result<(), String> {
     use std::path::Prefix;

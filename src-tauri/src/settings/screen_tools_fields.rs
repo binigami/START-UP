@@ -1,6 +1,11 @@
 //! Lenient deserializers and validators for Step 24 Screen Tools settings.
 use serde::{Deserialize, Deserializer};
 
+pub fn opacity<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(crate::pin_overlay::opacity(value.as_i64().unwrap_or(100)))
+}
+
 pub const MAX_RECENT_COLOR_SWATCHES: usize = 12;
 
 pub fn bool_default_false<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {

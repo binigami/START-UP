@@ -62,8 +62,8 @@
 .st-notch-toast{max-width:94%;box-sizing:border-box}
 .st-notch-toast span:last-child{overflow:hidden;text-overflow:ellipsis}
 .sb9-quick-tools select option{background:#191b21;color:white}
-@container bar-menu (max-width:480px){.sb9-head:has(.sb9-quick-tools) .sb9-heading{display:none}.sb9-quick-tools .sb9-qt-btn{padding-inline:4px}}
-.sb9-quick-tools{display:flex;align-items:center;gap:4px;margin-left:auto;margin-right:4px}
+@container bar-menu (max-width:580px){.sb9-head:has(.sb9-quick-tools) .sb9-heading{display:none}.sb9-quick-tools .sb9-qt-btn{padding-inline:4px}}
+.sb9-quick-tools{display:flex;min-width:0;overflow-x:auto;scrollbar-width:none;align-items:center;gap:4px;margin-left:auto;margin-right:4px}
 .sb9-qt-btn{appearance:none;border:1px solid rgb(255 255 255/.14);background:rgb(255 255 255/.06);color:#e8ecf8;font:600 9.5px/1 'Segoe UI',system-ui,sans-serif;padding:4px 7px;border-radius:999px;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,transform .12s}
 .sb9-qt-btn:hover,.sb9-qt-btn:focus-visible{background:rgb(255 255 255/.16);border-color:var(--sb9-accent);color:#fff}
 .sb9-qt-btn:active{transform:scale(.95)}

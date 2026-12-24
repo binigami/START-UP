@@ -20,7 +20,7 @@
     title.append(heading);
     if(typeof options.onScreenTool==='function'){
       const qt=node('div','sb9-quick-tools');qt.setAttribute('role','group');qt.setAttribute('aria-label','Screen tools');
-      for(const [mode,label,tip] of [['eyedropper','Dropper','Screen Eyedropper (9x9 loupe)'],['ruler','Ruler','Pixel Ruler'],['snip','Snip','2-Click Markup Snip']]){
+      for(const [mode,label,tip] of [['eyedropper','Dropper','Screen Eyedropper (9x9 loupe)'],['ruler','Ruler','Pixel Ruler'],['snip','Snip','2-Click Markup Snip'],['ocr','OCR','OCR · Copy text'],['pin','Pin Snip','Pin Snip']]){
         const btn=node('button','sb9-qt-btn',label);btn.type='button';btn.dataset.screenTool=mode;btn.title=tip;btn.setAttribute('aria-label',tip);
         btn.addEventListener('click',()=>options.onScreenTool(mode));
         qt.append(btn);

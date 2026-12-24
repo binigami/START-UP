@@ -68,6 +68,15 @@ fn local_size(p: &Path) -> Option<u64> {
 fn valid(p: &Path) -> bool {
     local_size(p).is_some()
 }
+pub(crate) fn download_metadata(p: &Path) -> Option<fs::Metadata> {
+    if !finished(p) { return None; }
+    let meta = p.symlink_metadata().ok()?;
+    if !meta.is_file() || crate::platform::storage::linked(&meta) { return None; }
+    #[cfg(windows)]
+    if crate::platform::windows::storage::hidden_download(&meta) { return None; }
+    Some(meta)
+}
+
 pub fn finished(p: &Path) -> bool {
     let name = p
         .file_name()

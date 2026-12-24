@@ -2,7 +2,7 @@
 //! for Step 24 Desktop Power Tools (Eyedropper, Pixel Ruler, Markup Snip).
 //! Every HDC, HBITMAP, and HGDIOBJ is managed by an RAII guard.
 use image::ImageEncoder;
-use std::ptr::{null, null_mut};
+use std::ptr::null_mut;
 use tauri::AppHandle;
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
@@ -16,7 +16,7 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
         Input::KeyboardAndMouse::{
-            RegisterHotKey, UnregisterHotKey, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+            RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
         },
         WindowsAndMessaging::{
             DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, PeekMessageW,
@@ -216,6 +216,11 @@ pub fn capture_cursor_monitor() -> Result<MonitorCapture, String> {
     }
 }
 
+pub fn position_pin(win: &tauri::WebviewWindow, [x, y, w, h]: [i32; 4]) -> Result<(), String> {
+    let hwnd = win.hwnd().map_err(|e| e.to_string())?;
+    position_overlay(hwnd.0 as usize, x, y, w, h)
+}
+
 /// Positions the `screen-tools` overlay HWND at 1:1 physical pixels over the captured monitor
 /// with `WS_EX_TOOLWINDOW` and topmost z-order (never calling `SetWindowRgn`).
 pub fn position_overlay(hwnd_raw: usize, x: i32, y: i32, w: i32, h: i32) -> Result<(), String> {
@@ -246,58 +251,85 @@ pub fn position_overlay(hwnd_raw: usize, x: i32, y: i32, w: i32, h: i32) -> Resu
     Ok(())
 }
 
-/// Listens for optional global Screen Tools hotkeys (`Ctrl+Shift+C`, `Ctrl+Shift+S`, `Ctrl+Shift+R`)
-/// using the `PeekMessageW` queue-readiness pattern so `WM_QUIT` never races startup.
-pub fn listen_hotkeys(app: AppHandle, ready: std::sync::mpsc::Sender<Result<u32, String>>) {
+/// Block on the thread queue until a shortcut or shutdown message arrives.
+pub fn listen_hotkeys(
+    app: AppHandle,
+    enabled: [bool; 3],
+    ready: std::sync::mpsc::Sender<(u32, String)>,
+) {
     unsafe {
         let mut msg = MSG::default();
-        let _ = PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
-        let tid = GetCurrentThreadId();
-
-        let mods = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
-        let reg_eye = RegisterHotKey(null_mut(), HOTKEY_EYEDROPPER, mods, VK_C_KEY) != 0;
-        let reg_snip = RegisterHotKey(null_mut(), HOTKEY_SNIP, mods, VK_S_KEY) != 0;
-        let reg_ruler = RegisterHotKey(null_mut(), HOTKEY_RULER, mods, VK_R_KEY) != 0;
-
-        if !reg_eye && !reg_snip && !reg_ruler {
-            let _ = ready.send(Err(
-                "Screen Tools hotkeys are already registered by another app.".into(),
-            ));
-            return;
-        }
-        let _ = ready.send(Ok(tid));
-
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.message == WM_HOTKEY {
-                let mode = match msg.wParam as i32 {
-                    HOTKEY_EYEDROPPER => Some("eyedropper"),
-                    HOTKEY_SNIP => Some("snip"),
-                    HOTKEY_RULER => Some("ruler"),
-                    _ => None,
-                };
-                if let Some(tool_mode) = mode {
-                    let handle = app.clone();
-                    let _ = std::thread::Builder::new()
-                        .name("screen-tools-hotkey".into())
-                        .spawn(move || {
-                            let _ = crate::screen_tools::open_tool(&handle, tool_mode);
-                        });
-                }
+        PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+        let mods = MOD_CONTROL | MOD_SHIFT;
+        let mut registered = Vec::new();
+        let mut status = Vec::new();
+        for (on, id, modifier, key, mode, label) in [
+            (
+                enabled[0],
+                HOTKEY_EYEDROPPER,
+                mods,
+                VK_C_KEY,
+                "eyedropper",
+                "Ctrl+Shift+C",
+            ),
+            (
+                enabled[0],
+                HOTKEY_SNIP,
+                mods,
+                VK_S_KEY,
+                "snip",
+                "Ctrl+Shift+S",
+            ),
+            (
+                enabled[0],
+                HOTKEY_RULER,
+                mods,
+                VK_R_KEY,
+                "ruler",
+                "Ctrl+Shift+R",
+            ),
+            (enabled[1], 0x52B4, MOD_ALT, 0x4F, "ocr", "Alt+O"),
+            (enabled[2], 0x52B5, MOD_ALT, 0x50, "pin", "Alt+P"),
+        ] {
+            if !on {
+                continue;
+            }
+            if RegisterHotKey(null_mut(), id, modifier | MOD_NOREPEAT, key) != 0 {
+                registered.push((id, mode));
+                status.push(format!("{label} active"));
             } else {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+                status.push(format!(
+                    "{label} unavailable ({})",
+                    std::io::Error::last_os_error()
+                ));
             }
         }
-
-        if reg_eye {
-            UnregisterHotKey(null_mut(), HOTKEY_EYEDROPPER);
+        let tid = if registered.is_empty() {
+            0
+        } else {
+            GetCurrentThreadId()
+        };
+        if ready.send((tid, status.join(" · "))).is_ok() && tid != 0 {
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                if msg.message == WM_HOTKEY {
+                    if let Some(&(_, mode)) =
+                        registered.iter().find(|(id, _)| *id == msg.wParam as i32)
+                    {
+                        let handle = app.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("screen-tools-hotkey".into())
+                            .spawn(move || {
+                                let _ = crate::screen_tools::open_tool(&handle, mode);
+                            });
+                    }
+                } else {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
         }
-        if reg_snip {
-            UnregisterHotKey(null_mut(), HOTKEY_SNIP);
+        for (id, _) in registered {
+            UnregisterHotKey(null_mut(), id);
         }
-        if reg_ruler {
-            UnregisterHotKey(null_mut(), HOTKEY_RULER);
-        }
-        let _ = null::<u8>();
     }
 }

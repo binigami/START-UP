@@ -21,6 +21,7 @@ window.ops=[];
 const base=window.__TAURI__.core.invoke;
 window.__TAURI__.core.invoke=async(cmd,args={})=>{
  ops.push([cmd,args]);
+ if(cmd==='downloads_action')return args.action==='list'?{connected:true,files:[{name:'report.pdf',token:'recent-1',modified_ms:123,size_bytes:512}]}:null;
  if(cmd==='media_finish'){qa.publish({media_surface_finish:args.finish});return}
  if(cmd==='media_action'){
  if(args.command.action==='shuffle')throw Error("Player doesn't support shuffle");
@@ -149,6 +150,17 @@ def shelf(p):
     box=b.bounding_box()
     emit(p,'conversion:drag',dict(event,phase='drop',x=box['x']+box['width']/2,y=box['y']+box['height']/2))
     items=p.locator('.dt-item')
+    expect(items).to_have_count(8)
+    tabs=p.locator('.dt-tabs')
+    assert not p.evaluate("ops.some(([cmd])=>cmd==='downloads_action')")
+    click(tabs,'Downloads')
+    expect(items).to_have_count(1)
+    expect(items.first).to_contain_text('report.pdf')
+    for action in ['Stage to Shelf','Send to Phone','Reveal in Explorer']:
+        click(items.first,action)
+    click(p.locator('.dt-foot'),'Refresh')
+    assert p.evaluate("ops.filter(([cmd])=>cmd==='downloads_action').map(([,a])=>a.action)") == ['list','stage','phone','reveal','list']
+    click(tabs,'Shelf')
     expect(items).to_have_count(8)
     click(items.nth(2),'Pin')
     expect(items.first).to_have_attribute('data-id','2')

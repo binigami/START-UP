@@ -383,7 +383,7 @@
       rulerReadout.hidden = true;
     }
 
-    if (state.mode === 'snip') {
+    if (['snip','ocr','pin'].includes(state.mode)) {
       ctx.save();
       ctx.fillStyle = 'rgba(6, 8, 14, 0.52)';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -434,8 +434,8 @@
     const r = state.snipRect;
     const sx = state.imgW / Math.max(1, canvas.width);
     const sy = state.imgH / Math.max(1, canvas.height);
-    const outW = Math.max(1, Math.round(r.w * sx));
-    const outH = Math.max(1, Math.round(r.h * sy));
+    const outW = Math.max(1, Math.min(state.imgW, Math.round((r.x+r.w)*sx)) - Math.round(r.x*sx));
+    const outH = Math.max(1, Math.min(state.imgH, Math.round((r.y+r.h)*sy)) - Math.round(r.y*sy));
     const out = document.createElement('canvas');
     out.width = outW;
     out.height = outH;
@@ -459,7 +459,7 @@
   }
 
   function setMode(mode) {
-    state.mode = ['eyedropper', 'ruler', 'snip'].includes(mode) ? mode : 'eyedropper';
+    state.mode = ['eyedropper', 'ruler', 'snip', 'ocr', 'pin'].includes(mode) ? mode : 'eyedropper';
     state.phase = 'idle';
     state.rulerStart = null;
     state.rulerEnd = null;
@@ -480,6 +480,12 @@
       bannerMode.textContent = 'Pixel Ruler';
       bannerHint.textContent = 'Drag to measure · Release or press Enter/C to copy · Esc to cancel';
     } else {
+      if (state.mode !== 'snip') {
+        bannerMode.textContent = state.mode === 'ocr' ? 'OCR' : 'Pin Snip';
+        bannerHint.textContent = state.mode === 'ocr' ? 'Drag to copy text · Esc to cancel' : 'Drag to pin a reference · Esc to cancel';
+        render();
+        return;
+      }
       bannerMode.textContent = 'Markup Snip';
       bannerHint.textContent = 'Drag a region to annotate · Esc to cancel';
     }
@@ -491,6 +497,7 @@
     if (!session) return;
     const generation = ++decodeGeneration;
     state.ready = false;
+    state.generation = session.generation;
     state.scaleFactor = Number(session.scale_factor) || 1;
     setMode(session.mode);
     const img = new Image();
@@ -549,7 +556,7 @@
       return;
     }
 
-    if (state.mode === 'snip') {
+    if (['snip','ocr','pin'].includes(state.mode)) {
       if (state.phase === 'idle') {
         state.phase = 'selecting';
         root.dataset.phase = 'selecting';
@@ -588,7 +595,7 @@
       return;
     }
 
-    if (state.mode === 'snip') {
+    if (['snip','ocr','pin'].includes(state.mode)) {
       if (state.phase === 'selecting' && state.snipDragOrigin) {
         const ox = state.snipDragOrigin.x;
         const oy = state.snipDragOrigin.y;
@@ -629,9 +636,15 @@
       return;
     }
 
-    if (state.mode === 'snip') {
+    if (['snip','ocr','pin'].includes(state.mode)) {
       if (state.phase === 'selecting') {
         if (state.snipRect && state.snipRect.w >= 8 && state.snipRect.h >= 8) {
+          if (state.mode !== 'snip') {
+            state.snipDragOrigin = null;
+            state.phase = 'idle';
+            submitCrop();
+            return;
+          }
           state.phase = 'annotating';
           root.dataset.phase = 'annotating';
           bannerHint.textContent = 'Annotate your snip · Copy PNG or Save to Shelf · Esc to cancel';
@@ -682,6 +695,20 @@
       render();
     }
   });
+
+  function submitCrop() {
+    if (state.busy) return;
+    const pngBase64 = exportSnipBase64();
+    if (!pngBase64) return;
+    const x = Math.round(state.snipRect.x * state.imgW / canvas.width);
+    const y = Math.round(state.snipRect.y * state.imgH / canvas.height);
+    state.busy = true;
+    void invoke('screen_tools_crop', {generation: state.generation, pngBase64, x, y}).catch(err => {
+      state.busy = false;
+      showError(err);
+    });
+  }
+  document.getElementById('st-pin').addEventListener('click', submitCrop);
 
   copyBtn.addEventListener('click', () => {
     if (state.busy) return;

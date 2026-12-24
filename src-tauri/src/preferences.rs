@@ -34,6 +34,8 @@ fn watchers_changed(a: &Settings, b: &Settings) -> bool {
         || a.phone_bridge_enabled != b.phone_bridge_enabled
         || a.phone_clipboard_hotkeys_enabled != b.phone_clipboard_hotkeys_enabled
         || a.pc_notifications_enabled != b.pc_notifications_enabled
+        || a.screen_ocr_hotkey_enabled != b.screen_ocr_hotkey_enabled
+        || a.screen_pin_hotkey_enabled != b.screen_pin_hotkey_enabled
         || a.screen_tools_hotkeys_enabled != b.screen_tools_hotkeys_enabled
         || a.shelf_enabled != b.shelf_enabled
         || a.shelf_watch_downloads != b.shelf_watch_downloads

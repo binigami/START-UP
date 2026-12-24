@@ -9,6 +9,11 @@
 .dt-panel button[data-active=true],.dt-foot button:last-child{color:var(--dt-color)}
 .dt-panel svg{width:15px;height:15px;max-height:100%;flex:none}
 .dt-panel button:disabled{opacity:.48;cursor:default}
+.dt-tabs{display:flex;margin-inline:auto;background:#ffffff0c;border:1px solid #ffffff1a;border-radius:99px;font-size:11px}
+.dt-tabs button[aria-pressed=true]{background:#ffffff19;color:var(--dt-color)}
+.dt-download .dt-name{white-space:nowrap;text-overflow:ellipsis;padding-inline:6px}
+@container (width<420px){.dt-header:has(.dt-tabs){gap:1px}.dt-header:has(.dt-tabs) button{padding-inline:3px;font-size:10px}}
+@container (width<345px){.dt-header:has(.dt-tabs) button[title=Shelf]:has(svg){display:none}}
 .dt-caption{margin-right:auto;margin-left:5px;font-weight:600}
 .dt-items{overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;min-height:0}
 .dt-item{border-radius:8px;min-height:32px}

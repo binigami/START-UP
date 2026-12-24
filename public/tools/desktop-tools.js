@@ -11,11 +11,12 @@
  const native=window.__TAURI__,ac=new AbortController(),signal=ac.signal;
  let unlisteners=[],dead=false;
  let view='',seq=0,index=0,highlight='',busy=false,peek=false,timeout,noticeTimer,flashTimer,waiting,hover=false,peekingId=0;
+ let downloads=null;
  let rows=[],confirm=false,selected=[],search='',filter='All';
  const current=()=>view==='merge'?'shelf':view;
  const disabled=k=>get()?.[k+'_enabled']===false;
  const stop=()=>{clearTimeout(timeout);clearTimeout(noticeTimer);clearTimeout(waiting);peekingId++;peek=false};
- function close(){stop();view='';seq++;root.hidden=true;if(radial)root.classList.remove('mh','mh-wheel');window.ShelfView?.cleanup?.(root);root.replaceChildren();delete host.dataset.tools;selected=[];highlight='';busy=false}
+ function close(){downloads=null;stop();view='';seq++;root.hidden=true;if(radial)root.classList.remove('mh','mh-wheel');window.ShelfView?.cleanup?.(root);root.replaceChildren();delete host.dataset.tools;selected=[];highlight='';busy=false}
  function schedule(){
  clearTimeout(timeout);
  if(peek&&!hover&&!busy&&view==='shelf'&&!confirm&&!root.matches(':hover'))timeout=setTimeout(()=>{close();fold()},get().shelf_auto_close_ms||2500)
@@ -65,7 +66,7 @@
  if(!['shelf','clipboard'].includes(k))return;
  if(!auto){stop();highlight='';peek=false}
  media.close();host.dispatchEvent(new CustomEvent('tools:opened',{detail:k}));
- view=k;rows=[];index=0;filter='All';search='';selected=[];confirm=false;
+ downloads=null;view=k;rows=[];index=0;filter='All';search='';selected=[];confirm=false;
  if(radial)root.classList.add('mh','mh-wheel');host.dataset.tools=k;root.hidden=false;render();void refresh()
  }
  async function refresh(){
@@ -125,13 +126,17 @@
  for(const [k,title,glyph] of [['media','Media','music'],['shelf','Shelf','shelf'],['clipboard','Clipboard','clipboard'],...(get()?.focus_enabled!==false?[['focus','Focus','focus']]:[]),...(get()?.phone_bridge_enabled!==false?[['phone','Phone','phone']]:[]),['settings','Settings','settings']]){
  const b=button(title,()=>host.dispatchEvent(new CustomEvent('tool-tab',{bubbles:true,detail:k})),glyph);b.dataset.active=String(current()===k);header.append(b)
  }
- header.append(node('b','dt-caption',view==='merge'?'Merge PDF':view==='shelf'?'Shelf':'Clipboard'));
+ const tabs=view==='shelf'&&get().shelf_show_downloads_tab!==false&&!confirm&&!disabled('shelf');
+ if(!tabs)downloads=null;
+ if(tabs)ShelfView.tabs(ctx,header,downloads,value=>{downloads=value;render()});
+ else header.append(node('b','dt-caption',view==='merge'?'Merge PDF':view==='shelf'?'Shelf':'Clipboard'));
  if(disabled(current())){root.append(button('Enable '+view+' in Settings',settings));return}
  if(confirm){
  const panel=node('div','dt-confirm');
  panel.append(node('span','','Clear '+view+'?'),button('Cancel',back),button(view==='shelf'?'Keep saved':'Keep pinned',()=>act('clear')),button('Clear all items',()=>act('clear_all')));root.append(panel);return
  }
  const list=node('div','dt-items'),foot=node('div','dt-foot');root.append(list,foot);
+ if(downloads){ShelfView.downloads(ctx,list,foot,downloads);return}
  if(view!=='merge'&&rows.length)header.append(button('Clear All',()=>{confirm=true;render();schedule()}));
  if(view==='clipboard')ClipboardView.draw(ctx,list,foot);else {ShelfView.draw(ctx,list,foot,highlight);if(view==='merge')patchSelection()}
  if(!items.length)list.append(node('span','dt-empty',view==='shelf'?'Drop files on the Shelf target':view==='merge'?'No available images':'No matches'));
@@ -148,7 +153,7 @@
  window.addEventListener('keydown',e=>{if(view&&e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();back()}},{capture:true,signal});
  async function landed(payload){
  if(current()==='shelf')await refresh();
- if(!payload?.id||payload.origin==='download'||!get()?.shelf_enabled||radial&&get().bar_enabled||!radial&&get().bar_enabled===false)return;
+ if(!payload?.id||['download','downloads_tab'].includes(payload.origin)||!get()?.shelf_enabled||radial&&get().bar_enabled||!radial&&get().bar_enabled===false)return;
  if(payload.origin!=='dropped'&&get().shelf_auto_open_on_output===false)return;
  stop();const token=peekingId;
  const show=async()=>{
