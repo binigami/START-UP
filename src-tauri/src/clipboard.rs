@@ -246,6 +246,13 @@ pub async fn clipboard_action(
                         rows.remove(i);
                     }
                     #[cfg(windows)]
+                    "clean" => {
+                        let Content::Text(text) = &rows[i].content else { return Err("Link required".into()) };
+                        let link = crate::link_cleaner::clean(text).ok_or("Invalid HTTP link")?;
+                        crate::platform::windows::transfer::copy(&Content::Text(link))?;
+                        return Ok(serde_json::Value::Null);
+                    }
+                    #[cfg(windows)]
                     "copy" => {
                         crate::platform::windows::transfer::copy(&rows[i].content)?;
                         return Ok(serde_json::Value::Null);

@@ -17,7 +17,7 @@ use clipboard_vault::{
     MAX_CLIPBOARD_BYTES,
 };
 use continuity::{
-    is_privileged_phone_window, validate_handoff_url, CallAutopauseTracker, FileBeamQueue,
+    is_privileged_phone_window, CallAutopauseTracker, FileBeamQueue,
     IncomingFileBeamStore,
 };
 use gallery_store::{validate_image_magic, PendingGalleryFetches, MAX_GALLERY_TOTAL};
@@ -626,7 +626,7 @@ impl InnerState {
                 title,
                 source_app,
                 timestamp_sec,
-            } => match validate_handoff_url(&url) {
+            } => match continuity::handoff_link(&url) {
                 Ok(clean_url) => {
                     let phone_name = self.connected_phone_name();
                     self.pending_handoffs.retain(|row| row["op_id"] != op_id);
@@ -1463,12 +1463,12 @@ pub async fn phone_bridge_action(
         "notification_privacy" => crate::platform::windows::pc_notifications::open_privacy()?,
         "open_handoff_url" => {
             let raw_url = text.ok_or_else(|| "URL is required".to_string())?;
-            crate::platform::launcher::open_url(&raw_url)?;
+            crate::platform::launcher::open_url(continuity::handoff_link(&raw_url)?.as_str())?;
         }
         "copy_handoff_url" => {
             let raw_url = text.ok_or_else(|| "URL is required".to_string())?;
             let clean =
-                validate_handoff_url(&raw_url).map_err(|r| format!("Blocked unsafe URL ({r})"))?;
+                continuity::handoff_link(&raw_url).map_err(|r| format!("Blocked unsafe URL ({r})"))?;
             #[cfg(windows)]
             {
                 crate::platform::windows::transfer::copy(&crate::clipboard::Content::Text(clean))?;

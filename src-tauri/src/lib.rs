@@ -1,4 +1,7 @@
 mod clipboard;
+mod power_tools;
+mod inline_calc;
+mod link_cleaner;
 mod compression;
 mod conversion;
 mod converter;
@@ -48,6 +51,7 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     app.manage(skins::SkinStore::new(&data_dir));
     app.manage(shelf::Shelf::load(&config_dir));
     app.manage(clipboard::Vault::default());
+    power_tools::start(app, &saved);
     app.manage(focus::FocusTimer::default());
     app.manage(phone_bridge::PhoneBridge::load(&config_dir));
     phone_bridge::configure(app, &saved);
@@ -222,6 +226,8 @@ pub fn run() {
             taskbar::taskbar_open_notifications,
             taskbar::start_drawer_toggle,
             taskbar::start_drawer_apps,
+            inline_calc::inline_calc,
+            power_tools::power_action,
             taskbar::start_drawer_launch,
             taskbar::start_drawer_power,
             taskbar::start_drawer_open_settings,
@@ -280,6 +286,7 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 taskbar::begin_shutdown();
                 taskbar::restore_native_taskbar_and_workarea_sync(app);
+                power_tools::stop(app);
                 #[cfg(windows)] platform::windows::watchers::stop(app);
                 clipboard::clear_session(app);
                 focus::stop(app);

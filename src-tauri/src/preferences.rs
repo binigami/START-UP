@@ -175,6 +175,7 @@ pub(crate) fn change_on_main(
     if watchers_changed(&before, &value) {
         crate::platform::windows::watchers::configure(app, &value);
     }
+    crate::power_tools::configure(app, &before, &value);
     if media_changed(&before, &value) {
         crate::media_hud::configure(app, &value);
     }

@@ -60,7 +60,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  └─ icons/                    shell-icons.svg   (shared SVG symbol sheet)
 ├─ src/
 │  ├─ features/settings/   the live React Settings app (components, hooks, css, types)
-│  │  └─ components/       TaskbarStudio.tsx, PhoneFeatures.tsx, ScreenToolsFeatures.tsx, WidgetsStudio.tsx, WallpaperStudio.tsx, SkinsStudio.tsx and shared controls
+│  │  └─ components/       TaskbarStudio.tsx, PhoneFeatures.tsx, ScreenToolsFeatures.tsx, PowerToolsFeatures.tsx, WidgetsStudio.tsx, WallpaperStudio.tsx, SkinsStudio.tsx and shared controls
 │  └─ services/            thin TS wrappers over the Rust IPC bridge
 │     ├─ media.ts   loads /media/media-panel.css + /media/media-wheel.js
 │     ├─ shelf.ts  clipboard.ts  focus.ts  phone.ts  skins.ts  wallpaper.ts  widgets.ts  taskbar.ts  screenTools.ts  conversion.ts  tauri.ts  studio101.ts
@@ -167,6 +167,9 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 │     ├─ wallpaper_fields.rs live wallpaper defaults, bounds, and local media path validator
 │     └─ widget_fields.rs    desktop widgets defaults, placement clamping, 16 KiB scratchpad & pinned snippets
 ├─ preferences.rs settings commands, per-window privacy projection and monitor helpers
+├─ power_tools.rs Power Utilities settings, shortcut status, timer and shell commands
+├─ inline_calc.rs bounded offline Start search math and unit conversions
+├─ link_cleaner.rs HTTP(S) tracking parameter removal for handoffs and Clipboard Vault
 ├─ screen_tools.rs lazy Screen Tools engine (Eyedropper, Pixel Ruler, Markup Snip, PNG validation & no-clobber Shelf save)
 ├─ focus.rs       event-driven Focus / Pomodoro timer state machine + commands
 ├─ phone_bridge/  zero-cloud Phone Bridge (v3 OTP, v2 AES-256-GCM, DPAPI and 3-tier failover)
@@ -200,7 +203,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
    │              (adb.rs, audio_mixer.rs, audio_output.rs, autostart.rs, bluetooth.rs, crypto.rs,
    │               dialog.rs, engine_child.rs, engine_install.rs, health.rs,
    │               launcher.rs, media_sessions.rs, net.rs, pc_notifications.rs,
-   │               phone_hotkeys.rs, screen_tools.rs, storage.rs, taskbar_host.rs, transfer.rs, wallpaper_host.rs, watchers.rs, widgets_host.rs, window.rs)
+   │               phone_hotkeys.rs, power_tools_host.rs, screen_tools.rs, storage.rs, taskbar_host.rs, transfer.rs, wallpaper_host.rs, watchers.rs, widgets_host.rs, window.rs)
    │              taskbar_host.rs owns AppBar restore, Taskband PIDLs, AppsFolder, icons and deferred Win input.
    │              crypto.rs owns CNG/DPAPI. transfer.rs handles clipboard preservation.
    │              pc_notifications.rs owns UI Automation. adb.rs and net.rs isolate transport helpers.

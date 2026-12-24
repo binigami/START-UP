@@ -385,6 +385,13 @@ body {
   opacity: 0.92;
 }
 
+#sd-instant {
+  width:100%; margin-bottom:8px; padding:15px 18px; border-radius:16px;
+  background:linear-gradient(115deg,#88bdff35,#ffffff0c);
+  border:1px solid #ffffff38; color:inherit; text-align:left;
+  font:600 15px/1.4 "Segoe UI",sans-serif; cursor:pointer; overflow-wrap:anywhere;
+}
+#sd-instant:hover,#sd-instant:focus-visible { background-color:#ffffff16 }
 .sd-apps-section {
   flex: 1;
   min-height: 0;

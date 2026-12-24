@@ -39,6 +39,38 @@
     clockElement:island.querySelector('.bar-time-block'),remember:true,
     onSettings:()=>openTab('settings'),onClose:()=>dismiss('escape')
   });
+  const nativePower=window.__TAURI__;
+  const quick=menuHost.querySelector('.sb9-quick-tools');
+  if(quick && nativePower?.event?.listen && nativePower.core?.invoke){
+    const call=(action,minutes)=>nativePower.core.invoke('power_action',{action,minutes}).catch(()=>showScreenToolToast({text:'Power Utilities unavailable'}));
+    const mic=document.createElement('button'),awake=document.createElement('select');
+    mic.type='button';mic.textContent='Mic';mic.title='Toggle microphone';mic.onclick=()=>void call('mic');
+    mic.className=awake.className='sb9-qt-btn';
+    awake.setAttribute('aria-label','Keep Awake');
+    for(const [label,value] of [['Off',0],['30m',30],['1h',60],['2h',120],['Indefinite',1]])awake.add(new Option(label,String(value)));
+    const chip=new Option('Awake','current');chip.disabled=true;chip.selected=true;awake.add(chip,0);
+    awake.value='current';
+    awake.onchange=()=>{const duration=Number(awake.value);awake.value='current';void call('awake',duration)};
+    quick.append(mic,awake);
+    const lights=document.createElement('span');lights.className='power-lights';island.append(lights);
+    let until=0;
+    const hint=()=>{awake.title=until===1?'Awake indefinitely':until?'Awake · '+Math.max(0,Math.ceil((until-Date.now()/1000)/60))+' min remaining':'Keep Awake · Off';lights.title=awake.title};
+    awake.onmouseenter=lights.onmouseenter=hint;
+    const subscribe=(key,fn)=>nativePower.event.listen('power-tools:'+key,e=>fn(e.payload)).then(off=>signal.addEventListener('abort',off,{once:true}));
+    void Promise.all([
+      subscribe('hud',text=>showScreenToolToast({text,duration:1200})),
+      subscribe('mic-state',muted=>{
+        lights.classList.toggle('muted',muted===true);
+        mic.textContent=muted?'Unmute':'Mic';
+        mic.title=muted==null?'Microphone unavailable · retry':muted?'Unmute microphone':'Mute microphone';
+      }),
+      subscribe('state',state=>{
+        until=state.awake;lights.classList.toggle('awake',!!until);hint();
+        chip.text=until===1?'Always':until?'Awake ✓':'Awake';
+        awake.value='current';
+      })
+    ]).then(()=>call('status')).catch(()=>{});
+  }
   let stToastTimer=null,stToastUnlisten=null;
   function showScreenToolToast(payload){
     if(!payload||!payload.text)return;
@@ -50,7 +82,7 @@
     }
     const label=document.createElement('span');label.textContent=String(payload.text);toast.append(label);
     island.append(toast);
-    stToastTimer=setTimeout(()=>{toast.remove();stToastTimer=null},2800);
+    stToastTimer=setTimeout(()=>{toast.remove();stToastTimer=null},payload.duration||2800);
   }
   if(window.__TAURI__?.event?.listen){
     void window.__TAURI__.event.listen('screen-tools:toast',e=>showScreenToolToast(e?.payload)).then(u=>{stToastUnlisten=u}).catch(()=>{});

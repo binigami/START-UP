@@ -11,7 +11,7 @@
  const label=node('span','',item.name);label.dir='auto';title.replaceChildren(label);
  if(item.thumb){const img=node('img','dt-thumb');img.alt='Screenshot';img.src=item.thumb;title.prepend(img)}
  const pin=button(item.pinned?'Unpin':'Pin',()=>act('pin',item.id),'pin');pin.dataset.active=String(item.pinned);
- row.append(title,node('small','',item.kind.toUpperCase()),pin,button('Copy',()=>act('copy',item.id),'copy'),button('Delete',()=>act('remove',item.id),'remove'));list.append(row)
+ row.append(title,node('small','',item.kind.toUpperCase()),pin,...(item.kind==='link'?[button('Clean Link',()=>act('clean',item.id))]:[]),button('Copy',()=>act('copy',item.id),'copy'),button('Delete',()=>act('remove',item.id),'remove'));list.append(row)
  }
  }
  window.ClipboardView={draw}

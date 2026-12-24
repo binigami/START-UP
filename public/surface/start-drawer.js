@@ -443,7 +443,35 @@
     renderView();
   });
 
+  const instant = document.createElement("button");
+  instant.id = "sd-instant";
+  instant.hidden = true;
+  appsSection.prepend(instant);
+  let expression = "";
+  function updateInstant() {
+    instant.hidden = true;
+    expression = "";
+    const query = searchInput.value.trim();
+    if (!/\d/.test(query) || query.length > 180) return;
+    void tauriInvoke("inline_calc", {query, copy:false}).then(value => {
+      if (typeof value !== "string" || !value || query !== searchInput.value.trim()) return;
+      expression = query;
+      const display = value.replace(/^-?\d+(?:\.\d+)?(?= |$)/, n =>
+        Number(n).toLocaleString("en-US", {maximumFractionDigits:10}));
+      instant.textContent = "= " + display + "    ·    Press Enter or click to copy";
+      instant.hidden = false;
+    }).catch(()=>{});
+  }
+  instant.onclick = async () => {
+    const query = expression;
+    if (!query || query !== searchInput.value.trim()) return;
+    try {
+      await tauriInvoke("inline_calc", {query, copy:true});
+      if (expression === query) instant.textContent = "Copied";
+    } catch (_) { if (expression === query) instant.textContent = "Copy failed · Retry"; }
+  };
   searchInput.addEventListener("input", function () {
+    updateInstant();
     state.searchSeq += 1;
     applyFilter();
     const q = String(searchInput.value || "").trim();
@@ -484,6 +512,11 @@
       } else {
         closeDrawer();
       }
+      return;
+    }
+    if (e.key === "Enter" && e.target === searchInput && !instant.hidden && expression === searchInput.value.trim()) {
+      e.preventDefault();
+      instant.click();
       return;
     }
     const items = activeItems();

@@ -478,7 +478,7 @@ fn clipboard_sequence_and_handle_refusal() {
     assert!(!preservable(2) && !preservable(14) && !preservable(0x80));
     assert!(preservable(13) && preservable(15) && preservable(0xc001));
 }
-fn send_ctrl_v() -> Result<(), String> {
+pub(super) fn send_ctrl_v() -> Result<(), String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
         VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RMENU, VK_RSHIFT, VK_SHIFT, VK_V,

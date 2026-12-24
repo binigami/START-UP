@@ -46,6 +46,7 @@
  }
  }
  await call(action,id);
+ if(action==='clean'){flash('Clean link copied');return}
  action=action.replace(/^confirmed_/,'');
  if(action==='remove'&&Array.isArray(id))id=id[0];
  if(current()==='shelf')ShelfView.invalidate(action,id);

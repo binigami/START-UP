@@ -989,6 +989,7 @@
             const openBtn = el('button', 'ph-btn ph-btn-sm', 'Open');
             openBtn.onclick = () => void dispatch('open_handoff_url', { text: link.url });
             const copyBtn = el('button', 'ph-btn ph-btn-sm', 'Copy');
+            copyBtn.title = link.url;
             copyBtn.onclick = () => void dispatch('copy_handoff_url', { text: link.url });
             row.append(label, openBtn, copyBtn);
             list.append(row);

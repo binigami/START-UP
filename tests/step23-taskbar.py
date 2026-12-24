@@ -151,6 +151,9 @@ window.buildStateForSkin = function buildStateForSkin(skinId, shape, extra) {{
   return structuredClone(window.mockTaskbarState);
 }};
 const handleTaskbarMock = async (cmd, args = {{}}, fallback) => {{
+  if (cmd === 'settings_get' && location.pathname.endsWith('/index.html')) {{
+    return {{...await fallback(cmd,args),bar_open_on_launch:true}};
+  }}
   if (cmd === 'skins_list') return structuredClone(MOCK_PACKS);
   if (cmd === 'skins_apply_slot') {{
     window.tbOps.push({{ cmd, ...args }});
@@ -205,6 +208,14 @@ const handleTaskbarMock = async (cmd, args = {{}}, fallback) => {{
   if (cmd === 'start_drawer_pin_toggle') {{
     window.tbOps.push({{ cmd, ...args }});
     return structuredClone(window.mockTaskbarState);
+  }}
+  if (cmd === 'power_action') {{
+    window.tbOps.push({{cmd,...args}});
+    return null;
+  }}
+  if (cmd === 'inline_calc') {{
+    window.tbOps.push({{cmd,...args}});
+    return args.query === '1850 * 0.85' ? '1572.5' : null;
   }}
   if (cmd === 'start_drawer_apps') {{
     const q = String((args && args.query) || '').trim().toLowerCase();
@@ -433,6 +444,16 @@ def test_start_drawer_surface_search_skins_and_escape(page):
     after_scroll = page.evaluate("document.getElementById('sd-shelf-strip').scrollLeft")
     assert after_scroll > before_scroll, f"expected wheel to scroll shelf horizontally: {before_scroll} -> {after_scroll}"
 
+    search.fill("1850 * 0.85")
+    result = page.locator("#sd-instant")
+    expect(result).to_contain_text("= 1,572.5")
+    search.press("Enter")
+    expect(result).to_have_text("Copied")
+    result.click()
+    assert page.evaluate("tbOps.filter(o=>o.cmd==='inline_calc' && o.copy).length===2")
+    search.fill("")
+    expect(result).to_be_hidden()
+
     # Toggle Pinned -> All apps list cleanly
     page.locator("[data-testid='sd-view-toggle']").click()
     expect(drawer).to_have_attribute("data-view", "all")
@@ -489,6 +510,13 @@ def test_skins_studio_all_six_surfaces_unlocked(page):
 
 def test_taskbar_studio_island_shapes_wave_hide_native_and_restore(page):
     s9.ready(page, url, "settings.html")
+    s9.tab(page, "Features")
+    utilities = page.locator("[data-testid='power-tools']")
+    expect(utilities.get_by_role("switch")).to_have_count(5)
+    expect(utilities.get_by_role("group", name="Keep Awake").get_by_role("button")).to_have_count(5)
+    caps = utilities.get_by_role("switch", name="Caps Lock HUD")
+    caps.click()
+    expect(caps).to_have_attribute("aria-checked", "false")
     s9.tab(page, "Taskbar & Start")
 
     studio = page.locator("[data-testid='taskbar-studio']")
@@ -553,8 +581,25 @@ def test_taskbar_studio_island_shapes_wave_hide_native_and_restore(page):
     assert any(op["cmd"] == "taskbar_revert_now" for op in ops), f"expected taskbar_revert_now in {ops}"
 
 
+def test_notch_power_utilities(page):
+    page.goto(url + "/index.html", wait_until="networkidle")
+    page.evaluate("qa.emit('shell:visibility', true)")
+    expect(page.locator("#island")).to_have_attribute("data-s", "expanded")
+    page.evaluate("qa.emit('power-tools:mic-state', true)")
+    expect(page.locator(".power-lights.muted")).to_have_count(1)
+    page.get_by_role("button", name="Unmute", exact=True).click()
+    page.get_by_role("combobox", name="Keep Awake").select_option("30")
+    assert page.evaluate("tbOps.some(o=>o.action==='mic') && tbOps.some(o=>o.action==='awake' && o.minutes===30)")
+    page.evaluate("qa.emit('power-tools:state', {awake:1})")
+    expect(page.locator(".power-lights.awake")).to_have_count(1)
+    page.evaluate("qa.emit('power-tools:hud', 'CAPS LOCK ON')")
+    expect(page.locator(".st-notch-toast")).to_have_text("CAPS LOCK ON")
+    expect(page.locator(".st-notch-toast")).to_have_count(0, timeout=2500)
+
+
 def main():
     tests = [
+        ("notch_power_utilities", test_notch_power_utilities),
         ("taskbar_island_wave_icons_media_status_shapes_and_skins", test_taskbar_island_wave_icons_media_status_shapes_and_skins),
         ("start_drawer_surface_search_skins_and_escape", test_start_drawer_surface_search_skins_and_escape),
         ("skins_studio_all_six_surfaces_unlocked", test_skins_studio_all_six_surfaces_unlocked),

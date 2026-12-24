@@ -11,6 +11,7 @@ pub(crate) mod audio_output;
 pub(crate) mod audio_mixer;
 
 pub(crate) mod transfer;
+pub(crate) mod power_tools_host;
 pub(crate) mod watchers;
 pub(crate) mod bluetooth;
 pub(crate) mod adb;

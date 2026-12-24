@@ -71,6 +71,7 @@ export type Accent = keyof typeof accentNames;
 export type Tab = "bar" | "bar_menu" | "dock" | "wheel" | "skins" | "wallpaper" | "widgets" | "taskbar" | "system" | "about" | "shortcuts" | "features";
 export type ShellPreset = "clr"|"pil"|"spl"|"shf"|"prm";
 export interface Settings extends MenuSettings,ShelfSettings,ClipboardSettings,MediaSettings,FocusSettings,PhoneSettings,SkinSettings,WallpaperSettings,WidgetSettings,TaskbarSettings,ScreenToolsSettings {
+  mic_hotkey:boolean; pin_hotkey:boolean; plain_paste_hotkey:boolean; caps_hud:boolean; clean_tracking_links:boolean; awake_until:number;
   bar_shell_preset:ShellPreset|null;
   dock_shell_preset:ShellPreset|null;
   surface_crossfade_ms:number;
@@ -160,6 +161,7 @@ export interface Display {
   scale: number;
 }
 export const defaults: Settings = {
+  mic_hotkey:true, pin_hotkey:true, plain_paste_hotkey:true, caps_hud:true, clean_tracking_links:true, awake_until:0,
   ...mediaDefaults,...shelfDefaults,...clipboardDefaults,...focusDefaults,...phoneDefaults,...skinDefaults,...wallpaperDefaults,...widgetsDefaults,...taskbarDefaults,...screenToolsDefaults,
   ...menuDefaults,
   bar_shell_preset:null,dock_shell_preset:null,surface_crossfade_ms:300,

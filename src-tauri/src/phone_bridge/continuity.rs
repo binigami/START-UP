@@ -710,6 +710,16 @@ pub fn validate_handoff_url(raw: &str) -> Result<String, &'static str> {
     Ok(raw.to_string())
 }
 
+pub(crate) static CLEAN_LINKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn handoff_link(raw: &str) -> Result<String, &'static str> {
+    let valid = validate_handoff_url(raw)?;
+    if CLEAN_LINKS.load(std::sync::atomic::Ordering::Relaxed) {
+        return crate::link_cleaner::clean(&valid).ok_or("invalid_url");
+    }
+    Ok(valid)
+}
+
 /// Extracts a clean display domain from a validated `http(s)://` URL.
 pub fn extract_handoff_domain(url: &str) -> String {
     let after_scheme = url.find("://").map(|i| &url[i + 3..]).unwrap_or(url);
