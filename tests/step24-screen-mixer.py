@@ -228,6 +228,22 @@ with sync_playwright() as p:
     expect(page.locator(".mh-mixer-row[data-session-id='sess:spotify']")).to_be_visible()
 
     # Adjust Chrome slider -> exact IPC payload
+    page.evaluate("""() => {
+      const list=document.querySelector('.mh-mixer-list');
+      list.style.maxHeight='32px';
+      window.focusSlider=list.querySelector('input');
+      focusSlider.focus();
+      list.scrollTop=8;
+      window.pollCount=mixerOps.filter(o=>o.cmd==='audio_mixer_list').length;
+    }""")
+    for _ in range(60):
+        page.wait_for_timeout(100)
+        if page.evaluate("mixerOps.filter(o=>o.cmd==='audio_mixer_list').length>pollCount"):
+            break
+    else:
+        raise AssertionError("Mixer refresh did not run")
+    assert page.evaluate("document.activeElement===focusSlider && document.querySelector('.mh-mixer-list').scrollTop===8")
+    page.locator(".mh-mixer-list").evaluate("el=>el.style.maxHeight=''")
     chrome_slider = page.locator("input.mh-mixer-slider[data-session-id='sess:chrome']")
     chrome_slider.evaluate("el => { el.value = '40'; el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); }")
     page.wait_for_timeout(80)

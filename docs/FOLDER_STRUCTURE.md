@@ -111,10 +111,10 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
   entry **and** the Rust `tauri::WebviewUrl::App("settings.html")` target
   (`src-tauri/src/studio.rs:98`). Moving it would break the build input *and* require
   touching Rust.
-- **`public/` pages stay at root** (`index.html`, `dock.html`, root `settings.html`).
-  The shell assets sit one level below in subfolders — all `<script>`/`<link>` refs in
-  all three pages were updated to the new subfolder paths. Vite copies `public/`
-  verbatim into `dist/`, so the three pages stay co-located with their assets.
+- **Eight HTML entry pages share the output root.** Vite copies the seven static pages
+  from `public/` (`index.html`, `dock.html`, `wallpaper.html`, `widgets.html`,
+  `start-drawer.html`, `taskbar-island.html`, `screen-tools.html`) and builds the
+  root React entry `settings.html` into the same `dist/` directory.
 - **`public/cat_sleeping.json` and `public/vendor/lottie.min.js` stay at their exact
   root paths** (`git diff --stat` on both must stay empty). `pets.js`'s
   `fetch("./cat_sleeping.json")` is document-base-relative and stays valid.
@@ -141,9 +141,8 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 | `icons/` | Shared SVG symbol sheet (`shell-icons.svg`) |
 | `vendor/` | Protected third-party assets (`lottie.min.js`) |
 
-All three HTML pages load these by sibling-relative path from their own page URL —
-`index.html`, `dock.html`, `settings.html` all live at root, so subfolder prefixes
-apply uniformly across all three.
+The static pages reference assets by sibling-relative paths. The same subfolder prefixes
+apply across the seven static pages. Vite resolves the Settings imports.
 
 ---
 

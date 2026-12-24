@@ -202,6 +202,10 @@ const handleTaskbarMock = async (cmd, args = {{}}, fallback) => {{
     window.mockTaskbarState.start_drawer_open = args.open !== undefined ? Boolean(args.open) : !window.mockTaskbarState.start_drawer_open;
     return window.mockTaskbarState.start_drawer_open;
   }}
+  if (cmd === 'start_drawer_pin_toggle') {{
+    window.tbOps.push({{ cmd, ...args }});
+    return structuredClone(window.mockTaskbarState);
+  }}
   if (cmd === 'start_drawer_apps') {{
     const q = String((args && args.query) || '').trim().toLowerCase();
     if (!q) return structuredClone(MOCK_APPS);
@@ -406,6 +410,13 @@ def test_start_drawer_surface_search_skins_and_escape(page):
     page.goto(url + "/start-drawer.html", wait_until="domcontentloaded")
     drawer = page.locator("#start-drawer")
     expect(drawer).to_be_visible()
+    launch = page.locator(".sd-pin-launch").first
+    launch.focus()
+    page.keyboard.press("Tab")
+    page.keyboard.press("Enter")
+    assert page.evaluate("tbOps.filter(o=>o.cmd==='start_drawer_pin_toggle').length===1 && !tbOps.some(o=>o.cmd==='start_drawer_launch')")
+    launch.press("Enter")
+    assert page.evaluate("tbOps.filter(o=>o.cmd==='start_drawer_launch').length===1")
 
     # Rounded search pill, seeded Pinned 6-column grid with real icon <img> slots, and Shelf strip
     search = page.locator("#sd-search-input")

@@ -144,21 +144,29 @@ pub(crate) fn change_on_main(
         let next = update(&old)?.normalize();
         let previous = old.live_video_cache_key.clone();
         #[cfg(windows)]
-        {
-            let should_sync_autostart = next.start_with_windows != old.start_with_windows
-                || (explicit_autostart
-                    && next.start_with_windows
-                        != crate::platform::windows::autostart::is_enabled());
-            if should_sync_autostart {
+        let prior = if explicit_autostart || next.start_with_windows != old.start_with_windows {
+            let enabled = crate::platform::windows::autostart::is_enabled();
+            if enabled != next.start_with_windows {
                 crate::platform::windows::autostart::set_enabled(next.start_with_windows)?;
+                Some(enabled)
+            } else {
+                None
             }
-        }
+        } else {
+            None
+        };
         #[cfg(not(windows))]
         let _ = explicit_autostart;
         if next != *old {
-            store
-                .save(next.clone())
-                .map_err(|e| format!("write settings: {e}"))?;
+            if let Err(e) = store.save(next.clone()) {
+                #[cfg(windows)]
+                if let Some(enabled) = prior {
+                    crate::platform::windows::autostart::set_enabled(enabled).map_err(
+                        |rollback| format!("write settings: {e}, autostart rollback: {rollback}"),
+                    )?;
+                }
+                return Err(format!("write settings: {e}"));
+            }
             *old = next.clone();
         }
         (before, next, previous)
@@ -315,6 +323,7 @@ pub fn settings_patch(
 }
 fn reset_visuals(old: &Settings) -> Settings {
     Settings {
+        onboarding_dismissed: old.onboarding_dismissed,
         scratchpad_text: old.scratchpad_text.clone(),
         pinned_snippets: old.pinned_snippets.clone(),
         start_drawer_pinned: old.start_drawer_pinned.clone(),
@@ -403,6 +412,7 @@ mod conversion_save_tests {
     #[test]
     fn reset_keeps_content() {
         let s = Settings {
+            onboarding_dismissed: true,
             scratchpad_text: "memo".into(),
             phone_save_folder_path: "D:/beam".into(),
             phone_save_to_folder_enabled: true,
@@ -418,6 +428,7 @@ mod conversion_save_tests {
             ..Default::default()
         };
         let r = super::reset_visuals(&s);
+        assert!(r.onboarding_dismissed);
         assert_eq!(r.scratchpad_text, s.scratchpad_text);
         assert_eq!(r.pinned_snippets, s.pinned_snippets);
         assert_eq!(r.start_drawer_pinned, s.start_drawer_pinned);

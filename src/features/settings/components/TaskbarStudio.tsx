@@ -446,6 +446,7 @@ export function TaskbarStudio({
               on={s.start_menu_win_key ?? true}
               change={(v) => change({ start_menu_win_key: v })}
             />
+            <p>Note: Windows blocks Start-key interception while an Administrator window has focus.</p>
             <GlassToggle
               label="Also enable Alt+Space"
               hint="Keep Alt+Space registered as a secondary keyboard shortcut for opening the Start Menu"

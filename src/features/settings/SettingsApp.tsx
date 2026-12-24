@@ -154,6 +154,11 @@ export default function SettingsApp() {
         }
       : {}),
   } as CSSProperties;
+  useEffect(() => {
+    const open = () => setTab("skins");
+    window.addEventListener("studio-open-skins", open);
+    return () => window.removeEventListener("studio-open-skins", open);
+  }, []);
   const controlProps = {
       s,
       change: p.update,
@@ -198,6 +203,13 @@ export default function SettingsApp() {
                 {code} <i>/ 11</i>
               </span>
             </header>
+            {!s.onboarding_dismissed && tab === "bar" && (
+              <aside className="tray-note">
+                <strong>Quick Start &amp; Safety Guide</strong>
+                <span>Drop a sample file on the Notch ? Find Settings via System Tray or right-click ^ ? Restore Native Taskbar / Quit anytime.</span>
+                <button type="button" onClick={() => p.update({ onboarding_dismissed: true })}>Dismiss</button>
+              </aside>
+            )}
             {p.recovery && <aside className="tray-note" role="status">{p.recovery}</aside>}
             {p.syncWarning && <aside className="tray-note" role="status">Live updates unavailable. Retrying…</aside>}
             {!p.applied.bar_enabled && !p.applied.dock_enabled && (

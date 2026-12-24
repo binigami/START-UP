@@ -164,6 +164,7 @@
 
   function closeDrawer() {
     setPowerOpen(false);
+    state.wasOpen = false;
     drawer.setAttribute("data-open", "false");
     const call = tauriInvoke("start_drawer_toggle", { open: false });
     if (call && typeof call.catch === "function") {
@@ -249,20 +250,12 @@
     state.pinned.forEach(function (app, idx) {
       const card = document.createElement("div");
       card.className = "sd-pin-card" + (state.view === "pinned" && idx === state.selectedIndex ? " is-selected" : "");
-      card.setAttribute("role", "button");
-      card.setAttribute("tabindex", "0");
       card.setAttribute("data-pinned-app", app.name);
-      card.addEventListener("click", function () {
-        launchApp(app.target);
-      });
-      card.addEventListener("keydown", function (e) {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          launchApp(app.target);
-        }
-      });
-
-      card.appendChild(createIconEl(app, "sd-pin-badge"));
+      const launch = document.createElement("button");
+      launch.type = "button";
+      launch.className = "sd-pin-launch";
+      launch.addEventListener("click", () => launchApp(app.target));
+      launch.appendChild(createIconEl(app, "sd-pin-badge"));
 
       const label = document.createElement("span");
       label.className = "sd-pin-name";
@@ -278,7 +271,8 @@
         togglePin(app.name, app.target);
       });
 
-      card.appendChild(label);
+      launch.appendChild(label);
+      card.appendChild(launch);
       card.appendChild(unpin);
       pinnedGrid.appendChild(card);
     });
@@ -482,6 +476,7 @@
   });
 
   window.addEventListener("keydown", function (e) {
+    if (e.defaultPrevented || (["Enter", " "].includes(e.key) && e.target.closest?.("button"))) return;
     if (e.key === "Escape") {
       e.preventDefault();
       if (state.powerOpen) {
@@ -555,7 +550,7 @@
   tauriListen("taskbar:updated", function (payload) {
     applySkinTokens(payload);
     const isOpen = Boolean(payload && payload.start_drawer_open);
-    if (isOpen && !state.wasOpen) {
+    if (isOpen && (!state.wasOpen || drawer.dataset.open !== "true")) {
       drawer.setAttribute("data-open", "true");
       state.searchSeq += 1;
       window.clearTimeout(state.searchTimer);

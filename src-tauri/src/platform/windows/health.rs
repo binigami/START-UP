@@ -262,7 +262,7 @@ pub fn suspend_webview(win: &WebviewWindow) {
 
 /// Resumes a previously suspended WebView2 renderer via `ICoreWebView2_3::Resume`.
 pub fn resume_webview(win: &WebviewWindow) {
-    let wallpaper = win.label() == "wallpaper";
+    let restore_visibility = matches!(win.label(), "wallpaper" | "start-drawer");
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
     use windows_core::Interface;
     let _ = win.with_webview(move |w| unsafe {
@@ -271,7 +271,7 @@ pub fn resume_webview(win: &WebviewWindow) {
                 let _ = v.Resume();
             }
         }
-        if wallpaper { let _ = w.controller().SetIsVisible(true); }
+        if restore_visibility { let _ = w.controller().SetIsVisible(true); }
     });
 }
 

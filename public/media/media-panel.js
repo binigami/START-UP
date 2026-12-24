@@ -200,7 +200,10 @@
  root.dataset.finish=s.media_surface_finish||'adaptive';
  root.dataset.playing=String(t.playing&&!document.hidden);root.dataset.fluid=String(s.motion_profile==='fluid');
  root.dataset.view=output?'output':'player';
- root.replaceChildren();root.dataset.style=s.media_progress_style||'wave';
+ const previous=mixerOpen&&!output?root.querySelector('.mh-mixer-drawer'):null;
+ const listScroll=previous?.querySelector('.mh-mixer-list')?.scrollTop||0;
+ for(const child of [...root.children])if(child!==previous)child.remove();
+ root.dataset.style=s.media_progress_style||'wave';
  const motionMode=s.reduce_motion_mode??document.documentElement.dataset.motionMode;
  root.dataset.quiet=String(motionMode==='on'||s.motion_profile==='battery'||document.documentElement.dataset.quiet==='true'||document.documentElement.dataset.coreReduced==='true'||(motionMode!=='off'&&matchMedia('(prefers-reduced-motion: reduce)').matches));
  root.dataset.omni=String(s.dock_skin==='omnitrix'&&s.wheel_omnitrix_green_ring!==false);
@@ -352,24 +355,43 @@
  if(s.media_output_switcher_enabled!==false){const out=button('output');out.replaceChildren(icon('devices'));controls.append(out)}
  controls.append(node('span','mh-total'));
  const accessible=node('span','mh-time mh-sr');controls.append(accessible);
- root.append(strip,row,progress(false),controls);
+ root.prepend(strip,row,progress(false),controls);
  if(mixerOpen){
-  const drawer=node('div','mh-mixer-drawer');drawer.setAttribute('role','region');drawer.setAttribute('aria-label','Per-app volume mixer');
+  const drawer=previous||node('div','mh-mixer-drawer');drawer.setAttribute('role','region');drawer.setAttribute('aria-label','Per-app volume mixer');
   drawer.dataset.shellNoDrag='';
+  if(!previous){
   const mhead=node('div','mh-mixer-head');
   mhead.append(node('strong','','App Mixer'));
   const mActs=node('div','mh-mixer-head-acts');
   const mRef=node('button','mh-mixer-act','Refresh');mRef.type='button';mRef.onclick=()=>void loadMixer(true);
   const mClose=node('button','mh-mixer-act','Done');mClose.type='button';mClose.onclick=()=>closeMixer(true);
   mActs.append(mRef,mClose);mhead.append(mActs);drawer.append(mhead);
+  }
+  drawer.querySelector('.mh-mixer-error')?.remove();
   if(mixerError)drawer.append(node('div','mh-mixer-error',mixerError));
-  const mList=node('div','mh-mixer-list');
+  const mList=drawer.querySelector('.mh-mixer-list')||node('div','mh-mixer-list');
+  const sessions=new Map(mixerRows.map(item=>[String(item.session_id),item]));
+  for(const line of [...mList.children]){
+   const item=sessions.get(line.dataset.sessionId);
+   if(!item){line.remove();continue}
+   sessions.delete(line.dataset.sessionId);
+   line.dataset.active=String(!!item.active);
+   const slider=line.querySelector('input'),mute=line.querySelector('button');
+   slider.value=String(Math.round(item.volume*100));
+   slider.oninput();
+   slider.onchange=()=>{dragging=false;void setMixerVolume(item,Number(slider.value))};
+   mute.dataset.muted=String(!!item.muted);
+   mute.title=item.muted?'Unmute':'Mute';
+   mute.setAttribute('aria-label',mute.title+' '+(item.name||'App'));
+   mute.replaceChildren(icon(item.muted?'muted':'output'));
+   mute.onclick=()=>void setMixerMute(item);
+  }
   if(mixerLoading&&!mixerRows.length){
    mList.append(node('span','mh-mixer-empty','Loading app sessions…'));
   }else if(!mixerRows.length){
    mList.append(node('span','mh-mixer-empty',mixerError?'Could not load app sessions.':'No active app audio sessions.'));
   }else{
-   for(const item of mixerRows){
+   for(const item of sessions.values()){
     const line=node('div','mh-mixer-row');line.dataset.sessionId=item.session_id;line.dataset.active=String(!!item.active);
     const badge=node('span','mh-mixer-badge',(item.name||'A').slice(0,1).toUpperCase());
     const nameEl=node('span','mh-mixer-name',item.name||'App');nameEl.title=item.name||'App';
@@ -390,7 +412,9 @@
     line.append(badge,nameEl,slider,pct,mBtn);mList.append(line);
    }
   }
-  drawer.append(mList);root.append(drawer);
+  if(!mList.parentNode)drawer.append(mList);
+  if(!previous)root.append(drawer);
+  mList.scrollTop=listScroll;
  }
  }}
  if(error)root.append(node('div','mh-error',error));
@@ -404,7 +428,7 @@
  root.addEventListener('wheel',e=>{if(radial&&output){e.preventDefault();const n=W.pages(devices.length);index=(index+Math.sign(e.deltaY)+n)%n;render()}},{passive:false,signal});
  (preview?root:window).addEventListener('keydown',e=>{
  if(!active||e.defaultPrevented||e.target.tagName==='SELECT'&&e.key!=='Escape')return;
- if(e.key==='Escape'){const pop=root.querySelector('.mh-pop');if(pop)pop.remove();else back()}else if(e.target.tagName==='INPUT')return;else if(e.key===' '&&(e.target.tagName==='BUTTON'||e.target.closest?.('button')))return;else if(!output&&[' ','ArrowLeft','ArrowRight'].includes(e.key))send(e.key===' '?'play':e.key==='ArrowLeft'?'prev':'next');else return;
+ if(e.key==='Escape'){const pop=root.querySelector('.mh-pop');if(pop)pop.remove();else back()}else if(e.target.tagName==='INPUT'||e.target.closest?.('.mh-mixer-list'))return;else if(e.key===' '&&(e.target.tagName==='BUTTON'||e.target.closest?.('button')))return;else if(!output&&[' ','ArrowLeft','ArrowRight'].includes(e.key))send(e.key===' '?'play':e.key==='ArrowLeft'?'prev':'next');else return;
  e.preventDefault();e.stopImmediatePropagation()
  },{capture:true,signal});
  listeners.add(render);connect();if(preview===true)open();

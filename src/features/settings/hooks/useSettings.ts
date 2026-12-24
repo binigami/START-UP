@@ -301,15 +301,6 @@ export function useSettings() {
       for (const k of keysToClear) {
         delete z.queue[k];
       }
-      if (!ownedKeys || ownedKeys.includes("wallpaper_custom_path")) {
-        delete z.queue.wallpaper_custom_path;
-      }
-      if (!ownedKeys || ownedKeys.includes("live_video_path")) {
-        delete z.queue.live_video_path;
-      }
-      if (!ownedKeys || ownedKeys.includes("live_video_cache_key")) {
-        delete z.queue.live_video_cache_key;
-      }
       render();
     },
     [render],

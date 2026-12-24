@@ -57,9 +57,9 @@ use windows_sys::{
         },
         UI::{
             Input::KeyboardAndMouse::{
-                GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0,
-                INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOD_ALT,
-                MOD_NOREPEAT, VK_LBUTTON, VK_LWIN, VK_RBUTTON, VK_RWIN,
+                GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD,
+                KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOD_ALT, MOD_NOREPEAT,
+                SetFocus, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN,
             },
             Shell::{
                 SHAppBarMessage, SHGetFileInfoW, SHParseDisplayName, ShellExecuteW, ABM_GETSTATE,
@@ -72,7 +72,8 @@ use windows_sys::{
                 GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
                 GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
                 PeekMessageW, PostMessageW, SendMessageTimeoutW, SetForegroundWindow,
-                SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
+                SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
+                ShowWindow, SwitchToThisWindow, LWA_ALPHA,
                 SystemParametersInfoW, TranslateMessage, UnhookWindowsHookEx, DI_MASK, DI_NORMAL,
                 GWL_EXSTYLE, GW_OWNER, HHOOK, HICON, HWND_BROADCAST, HWND_TOPMOST, KBDLLHOOKSTRUCT,
                 MSG, PM_NOREMOVE, SMTO_ABORTIFHUNG, SPIF_SENDCHANGE, SPI_SETWORKAREA,
@@ -94,7 +95,6 @@ const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
 const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 const ACCENT_FLAG_DRAW_ALL_BORDERS: u32 = 2;
 
-const DWMWA_CLOAK: u32 = 13;
 const DWMWA_CLOAKED: u32 = 14;
 const SW_SHOWNOACTIVATE: i32 = 4;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
@@ -209,9 +209,10 @@ extern "system" {
 static SWCA_FN: OnceLock<Option<SetWindowCompositionAttributeFn>> = OnceLock::new();
 static NATIVE_TASKBAR_HIDDEN: AtomicBool = AtomicBool::new(false);
 static HIDDEN_TRAY_HWND: AtomicUsize = AtomicUsize::new(0);
+static NEXT_OVERFLOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static OVERFLOW_CLEANUP: Mutex<Option<TrayStyle>> = Mutex::new(None);
 static OVERFLOW_KEEP_VISIBLE_GEN: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
-static TRANSITIONS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 static WINKEY_DEBUG: OnceLock<bool> = OnceLock::new();
 static WORK_AREA_RECLAIMED: AtomicBool = AtomicBool::new(false);
 static ORIGINAL_APPBAR: Mutex<Option<u32>> = Mutex::new(None);
@@ -475,6 +476,7 @@ fn ensure_panic_restore_hook() {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             if NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire)
+                || OVERFLOW_KEEP_VISIBLE_GEN.load(Ordering::Acquire) != 0
                 || WORK_AREA_RECLAIMED.load(Ordering::Acquire)
             {
                 restore_native_taskbar();
@@ -489,6 +491,9 @@ fn ensure_panic_restore_hook() {
 pub fn set_native_taskbar_visible(visible: bool) -> bool {
     if !visible {
         ensure_panic_restore_hook();
+        if OVERFLOW_KEEP_VISIBLE_GEN.load(Ordering::Acquire) != 0 {
+            return true;
+        }
         if let Some(hwnd) = find_primary_taskbar_hwnd() {
             unsafe {
                 ShowWindow(hwnd, SW_HIDE);
@@ -533,9 +538,12 @@ pub fn restore_work_area_only() -> bool {
     let Some(hwnd) = find_primary_taskbar_hwnd() else {
         return false;
     };
+    let _cleanup = OVERFLOW_CLEANUP.lock().unwrap_or_else(|e| e.into_inner());
     let appbar_ok = restore_appbar(hwnd);
-    unsafe {
-        ShowWindow(hwnd, SW_HIDE);
+    if OVERFLOW_KEEP_VISIBLE_GEN.load(Ordering::Acquire) == 0 {
+        unsafe {
+            ShowWindow(hwnd, SW_HIDE);
+        }
     }
     HIDDEN_TRAY_HWND.store(hwnd as usize, Ordering::Release);
     NATIVE_TASKBAR_HIDDEN.store(true, Ordering::Release);
@@ -615,19 +623,13 @@ unsafe extern "system" fn restore_secondary_tray_cb(hwnd: HWND, _lparam: LPARAM)
 /// Restore our primary taskbar and matching work area. Secondary bars are untouched except during explicit rescue.
 /// Never relies on cached HWNDs or in-memory `was_hidden` flags.
 pub fn restore_native_taskbar() -> bool {
+    let mut saved = OVERFLOW_CLEANUP.lock().unwrap_or_else(|e| e.into_inner());
+    let style_ok = finish_overflow(&mut saved);
     let Some(hwnd) = find_primary_taskbar_hwnd() else {
         return false;
     };
     let appbar_ok = restore_appbar(hwnd);
-    OVERFLOW_KEEP_VISIBLE_GEN.store(0, Ordering::Release);
-    let cloak_off = 0u32;
     unsafe {
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_CLOAK,
-            (&cloak_off as *const u32).cast(),
-            std::mem::size_of::<u32>() as u32,
-        );
         ShowWindow(hwnd, SW_SHOW);
         SetWindowPos(
             hwnd,
@@ -644,7 +646,7 @@ pub fn restore_native_taskbar() -> bool {
             return false;
         }
     }
-    if !appbar_ok || !restore_primary_work_area() {
+    if !appbar_ok || !restore_primary_work_area() || !style_ok {
         return false;
     }
     *ORIGINAL_APPBAR.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -1090,6 +1092,98 @@ pub fn hide_taskbar_island(hwnd: usize) {
     }
 }
 
+pub fn drawer_visible(hwnd: usize) -> bool {
+    hwnd != 0 && unsafe { IsWindowVisible(hwnd as HWND) != 0 }
+}
+
+pub fn drawer_focused(hwnd: usize) -> bool {
+    hwnd != 0 && unsafe { GetForegroundWindow() as usize == hwnd }
+}
+
+pub fn external_foreground() -> Option<(usize, u32)> {
+    unsafe {
+        let h = GetForegroundWindow();
+        let mut pid = 0;
+        if GetWindowThreadProcessId(h, &mut pid) == 0
+            || pid == std::process::id()
+            || find_primary_taskbar_hwnd() == Some(h)
+        {
+            return None;
+        }
+        Some((h as usize, pid))
+    }
+}
+
+fn foreground_unlock_input() -> INPUT {
+    key_input(VK_MENU, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP)
+}
+
+fn focus_start_drawer(h: HWND) {
+    use windows_sys::Win32::{
+        System::Threading::AttachThreadInput, UI::WindowsAndMessaging::BringWindowToTop,
+    };
+    // The swallowed Win press did not grant foreground permission. Never send Alt down.
+    inject_keys(&[foreground_unlock_input()]);
+    unsafe {
+        let drawer = GetWindowThreadProcessId(h, null_mut());
+        let fg = GetWindowThreadProcessId(GetForegroundWindow(), null_mut());
+        let attached = fg != 0 && fg != drawer && AttachThreadInput(drawer, fg, 1) != 0;
+        BringWindowToTop(h);
+        SetWindowPos(
+            h,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        SetForegroundWindow(h);
+        SetFocus(h);
+        if attached {
+            AttachThreadInput(drawer, fg, 0);
+        }
+        if GetForegroundWindow() != h {
+            SwitchToThisWindow(h, 1);
+        }
+    }
+}
+
+fn raise_foreground(h: HWND) {
+    use windows_sys::Win32::{
+        System::Threading::AttachThreadInput, UI::WindowsAndMessaging::BringWindowToTop,
+    };
+    unsafe {
+        // The dispatch worker may have no input queue yet.
+        PeekMessageW(&mut MSG::default(), null_mut(), 0, 0, PM_NOREMOVE);
+        let current = GetCurrentThreadId();
+        let fg = GetWindowThreadProcessId(GetForegroundWindow(), null_mut());
+        let attached = fg != 0 && fg != current && AttachThreadInput(current, fg, 1) != 0;
+        let target = GetWindowThreadProcessId(h, null_mut());
+        let joined = target != 0
+            && target != fg
+            && target != current
+            && AttachThreadInput(current, target, 1) != 0;
+        BringWindowToTop(h);
+        SetForegroundWindow(h);
+        if joined {
+            AttachThreadInput(current, target, 0);
+        }
+        if attached {
+            AttachThreadInput(current, fg, 0);
+        }
+    }
+}
+
+pub fn restore_foreground((hwnd, pid): (usize, u32)) {
+    if verify_target(hwnd as HWND, pid).is_ok()
+        && drawer_visible(hwnd)
+        && find_primary_taskbar_hwnd() != Some(hwnd as HWND)
+    {
+        raise_foreground(hwnd as HWND);
+    }
+}
+
 /// Positions the Living-Glass Start Menu centered just above the Floating Island Taskbar
 /// (or above the native taskbar work area when the Island is off), applying real DWM blur
 /// and `WS_EX_TOOLWINDOW`.
@@ -1115,7 +1209,8 @@ pub fn position_and_show_start_drawer(
     unsafe {
         crate::platform::windows::window::apply_borderless_transparent_hwnd(h);
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-        let next_ex = crate::platform::windows::window::sanitize_overlay_exstyle(ex);
+        let next_ex = crate::platform::windows::window::sanitize_overlay_exstyle(ex)
+            & !(WS_EX_NOACTIVATE | WS_EX_TRANSPARENT);
         SetWindowLongPtrW(h, GWL_EXSTYLE, next_ex as isize);
         SetWindowPos(
             h,
@@ -1130,8 +1225,8 @@ pub fn position_and_show_start_drawer(
     apply_start_drawer_backdrop(hwnd, style, backdrop_abgr);
     unsafe {
         ShowWindow(h, SW_SHOWNORMAL);
-        let _ = SetForegroundWindow(h);
     }
+    focus_start_drawer(h);
 }
 
 /// Hides the Living-Glass Start Drawer window cleanly.
@@ -1324,7 +1419,7 @@ pub fn enumerate_running_apps() -> Vec<RunningApp> {
 }
 
 /// Focuses, restores, or minimizes a running top-level window cleanly.
-pub fn focus_or_toggle_window(hwnd: usize, focus_only: bool) -> Result<(), String> {
+pub fn focus_or_toggle_window(hwnd: usize, expected: u32, focus_only: bool) -> Result<(), String> {
     if hwnd == 0 {
         return Err("Invalid window handle.".into());
     }
@@ -1333,21 +1428,40 @@ pub fn focus_or_toggle_window(hwnd: usize, focus_only: bool) -> Result<(), Strin
         if IsWindow(h) == 0 {
             return Err("Window is no longer open.".into());
         }
-        let fg = GetForegroundWindow();
-        if !focus_only && fg == h && IsIconic(h) == 0 {
+        verify_target(h, expected)?;
+        if !focus_only && GetForegroundWindow() == h && IsIconic(h) == 0 {
             ShowWindow(h, SW_MINIMIZE);
-        } else if IsIconic(h) != 0 {
-            ShowWindow(h, SW_RESTORE);
-            let _ = SetForegroundWindow(h);
+            if IsIconic(h) == 0 {
+                return Err(CONTROL_DENIED.into());
+            }
         } else {
-            let _ = SetForegroundWindow(h);
+            if IsIconic(h) != 0 {
+                ShowWindow(h, SW_RESTORE);
+            }
+            verify_target(h, expected)?;
+            if SetForegroundWindow(h) == 0 {
+                return Err(CONTROL_DENIED.into());
+            }
         }
     }
     Ok(())
 }
 
+const CONTROL_DENIED: &str = "Windows denied the action. The app may be running as Administrator.";
+
+fn verify_target(h: HWND, expected: u32) -> Result<(), String> {
+    let mut pid = 0;
+    if unsafe { GetWindowThreadProcessId(h, &mut pid) } == 0
+        || pid != expected
+        || pid == std::process::id()
+    {
+        return Err("Window changed or closed. Try again.".into());
+    }
+    Ok(())
+}
+
 /// Requests a running top-level window to close cleanly via `WM_CLOSE`.
-pub fn close_window(hwnd: usize) -> Result<(), String> {
+pub fn close_window(hwnd: usize, expected: u32) -> Result<(), String> {
     if hwnd == 0 {
         return Err("Invalid window handle.".into());
     }
@@ -1356,11 +1470,10 @@ pub fn close_window(hwnd: usize) -> Result<(), String> {
         if IsWindow(h) == 0 {
             return Err("Window is no longer open.".into());
         }
-        let mut pid = 0u32;
-        if GetWindowThreadProcessId(h, &mut pid) != 0 && pid == std::process::id() {
-            return Err("Cannot close Start Up internal window.".into());
+        verify_target(h, expected)?;
+        if PostMessageW(h, WM_CLOSE, 0, 0) == 0 {
+            return Err(CONTROL_DENIED.into());
         }
-        let _ = PostMessageW(h, WM_CLOSE, 0, 0);
     }
     Ok(())
 }
@@ -2349,7 +2462,7 @@ enum KeyAction {
 impl WinKeyStateMachine {
     /// Processes a low-level keyboard event.
     /// `our_injected` is true ONLY when `dwExtraInfo == INPUT_TAG` (our own `Win+A`, `Win+N`,
-    /// `Win+B`, or deferred chord `Win` injections).
+    /// or deferred chord `Win` injections).
     fn event(&mut self, down: bool, vk: u16, our_injected: bool) -> KeyAction {
         use KeyAction::*;
         if our_injected {
@@ -2398,9 +2511,19 @@ fn key_input(vk: u16, flags: u32) -> INPUT {
     }
 }
 
+#[cfg(test)]
+thread_local! { static SEND_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 fn inject_keys(inputs: &[INPUT]) -> bool {
+    #[cfg(test)]
+    {
+        let _ = inputs;
+        SEND_CALLS.set(SEND_CALLS.get() + 1);
+        true
+    }
+    #[cfg(not(test))]
     unsafe {
-        SendInput(
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::SendInput(
             inputs.len() as u32,
             inputs.as_ptr(),
             std::mem::size_of::<INPUT>() as i32,
@@ -2442,8 +2565,8 @@ fn invoke_win11_chevron_uia(tray_hwnd: HWND) -> bool {
     use windows::Win32::{
         System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
         UI::Accessibility::{
-            CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, IUIAutomationTogglePattern,
-            TreeScope_Subtree, UIA_ButtonControlTypeId, UIA_InvokePatternId, UIA_TogglePatternId,
+            CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, TreeScope_Subtree,
+            UIA_ClassNamePropertyId, UIA_InvokePatternId,
         },
     };
     let _com = ComThreadGuard::new();
@@ -2452,48 +2575,29 @@ fn invoke_win11_chevron_uia(tray_hwnd: HWND) -> bool {
             let unk: IUnknown = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
             let uia: IUIAutomation = unk.cast()?;
             let root = uia.ElementFromHandle(windows::Win32::Foundation::HWND(tray_hwnd))?;
-            let cond = uia.CreateTrueCondition()?;
+            let cond = uia.CreatePropertyCondition(
+                UIA_ClassNamePropertyId,
+                &windows::Win32::System::Variant::VARIANT::from("SystemTray.NormalButton"),
+            )?;
             let arr = root.FindAll(TreeScope_Subtree, &cond)?;
-            let len = arr.Length()?.clamp(0, 160);
-            for i in 0..len {
-                let Ok(el) = arr.GetElement(i) else {
+            let mut fallback = None;
+            for i in 0..arr.Length()? {
+                let Ok(el) = arr.GetElement(i) else { continue };
+                let Ok(inv) = el
+                    .GetCurrentPattern(UIA_InvokePatternId)
+                    .and_then(|p| p.cast::<IUIAutomationInvokePattern>())
+                else {
                     continue;
                 };
-                if el.CurrentControlType().ok() != Some(UIA_ButtonControlTypeId) {
-                    continue;
-                }
-                let aid = el
-                    .CurrentAutomationId()
-                    .map(|s| s.to_string())
-                    .unwrap_or_default();
-                let name = el
+                if el
                     .CurrentName()
-                    .map(|s| s.to_string().to_ascii_lowercase())
-                    .unwrap_or_default();
-                let is_chevron = aid == "SystemTrayIcon"
-                    || aid.eq_ignore_ascii_case("Chevron")
-                    || aid.contains("Overflow")
-                    || name.contains("hidden icons")
-                    || name.contains("notification chevron");
-                if !is_chevron {
-                    continue;
+                    .is_ok_and(|s| s.to_string().eq_ignore_ascii_case("Show Hidden Icons"))
+                {
+                    return Ok(inv.Invoke().is_ok());
                 }
-                if let Ok(pat) = el.GetCurrentPattern(UIA_InvokePatternId) {
-                    if let Ok(inv) = pat.cast::<IUIAutomationInvokePattern>() {
-                        if inv.Invoke().is_ok() {
-                            return Ok(true);
-                        }
-                    }
-                }
-                if let Ok(pat) = el.GetCurrentPattern(UIA_TogglePatternId) {
-                    if let Ok(tog) = pat.cast::<IUIAutomationTogglePattern>() {
-                        if tog.Toggle().is_ok() {
-                            return Ok(true);
-                        }
-                    }
-                }
+                fallback.get_or_insert(inv);
             }
-            Ok(false)
+            Ok(fallback.is_some_and(|inv| inv.Invoke().is_ok()))
         }
     };
     run().unwrap_or(false)
@@ -2520,112 +2624,125 @@ fn is_overflow_flyout_visible() -> bool {
     false
 }
 
-pub fn open_tray_overflow() -> Result<(), String> {
-    let hwnd = find_primary_taskbar_hwnd().ok_or("Windows Explorer is unavailable.")?;
-    let was_hidden = NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire);
-    let cloak_on = 1u32;
-    let cloak_off = 0u32;
-    // Temporarily cloak Shell_TrayWnd (100% invisible, zero flash) and reveal with
-    // SW_SHOWNOACTIVATE so Windows allows invoking the XAML tray chevron even while
-    // our custom Island Taskbar hides the native taskbar.
-    let session_gen = if was_hidden {
-        let gen_id = OVERFLOW_KEEP_VISIBLE_GEN
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1)
-            .max(1);
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAK,
-                (&cloak_on as *const u32).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(35));
-        gen_id
-    } else {
-        0
-    };
+struct TrayStyle {
+    hwnd: usize,
+    pid: u32,
+    exstyle: isize,
+    alpha_applied: bool,
+}
 
-    let result = invoke_overflow(hwnd);
-    if was_hidden {
-        if result.is_err() {
-            if OVERFLOW_KEEP_VISIBLE_GEN.load(Ordering::Acquire) == session_gen {
-                OVERFLOW_KEEP_VISIBLE_GEN.store(0, Ordering::Release);
-                if NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire) {
-                    unsafe {
-                        ShowWindow(hwnd, SW_HIDE);
-                        let _ = DwmSetWindowAttribute(
-                            hwnd,
-                            DWMWA_CLOAK,
-                            (&cloak_off as *const u32).cast(),
-                            std::mem::size_of::<u32>() as u32,
-                        );
-                    }
-                }
+// Called under OVERFLOW_CLEANUP by both the watcher and synchronous shell rescue.
+fn finish_overflow(saved: &mut Option<TrayStyle>) -> bool {
+    let Some(style) = saved.as_ref() else {
+        return true;
+    };
+    let h = style.hwnd as HWND;
+    if verify_target(h, style.pid).is_ok() {
+        unsafe {
+            ShowWindow(h, SW_HIDE);
+            let opaque = SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA) != 0;
+            SetWindowLongPtrW(h, GWL_EXSTYLE, style.exstyle);
+            // Retain the snapshot for rescue if Explorer rejected the restoration.
+            if GetWindowLongPtrW(h, GWL_EXSTYLE) != style.exstyle
+                || (style.alpha_applied && !opaque && style.exstyle as u32 & WS_EX_LAYERED != 0)
+            {
+                return false;
             }
-        } else {
-            let raw_hwnd = hwnd as usize;
-            let _ = std::thread::Builder::new()
-                .name("tray-overflow-watch".into())
-                .spawn(move || {
-                    // Poll every 120 ms up to 30 s until the overflow flyout is dismissed,
-                    // then hide Shell_TrayWnd and clear DWMWA_CLOAK.
-                    let mut seen_open = false;
-                    for tick in 0..250 {
-                        std::thread::sleep(std::time::Duration::from_millis(120));
-                        if OVERFLOW_KEEP_VISIBLE_GEN.load(Ordering::Acquire) != session_gen {
-                            return;
-                        }
-                        if !NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire) {
-                            OVERFLOW_KEEP_VISIBLE_GEN.store(0, Ordering::Release);
-                            unsafe {
-                                let h = raw_hwnd as HWND;
-                                if IsWindow(h) != 0 {
-                                    let _ = DwmSetWindowAttribute(
-                                        h,
-                                        DWMWA_CLOAK,
-                                        (&cloak_off as *const u32).cast(),
-                                        std::mem::size_of::<u32>() as u32,
-                                    );
-                                }
-                            }
-                            return;
-                        }
-                        if is_overflow_flyout_visible() {
-                            seen_open = true;
-                        } else if seen_open || tick >= 10 {
-                            break;
-                        }
-                    }
-                    if OVERFLOW_KEEP_VISIBLE_GEN.load(Ordering::Acquire) == session_gen {
-                        OVERFLOW_KEEP_VISIBLE_GEN.store(0, Ordering::Release);
-                        if NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire) {
-                            unsafe {
-                                let h = raw_hwnd as HWND;
-                                if IsWindow(h) != 0 {
-                                    ShowWindow(h, SW_HIDE);
-                                    let _ = DwmSetWindowAttribute(
-                                        h,
-                                        DWMWA_CLOAK,
-                                        (&cloak_off as *const u32).cast(),
-                                        std::mem::size_of::<u32>() as u32,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                });
         }
     }
-    result
+    *saved = None;
+    OVERFLOW_KEEP_VISIBLE_GEN.store(0, Ordering::Release);
+    true
+}
+
+struct OverflowSession {
+    generation: u64,
+}
+
+impl Drop for OverflowSession {
+    fn drop(&mut self) {
+        let mut saved = OVERFLOW_CLEANUP.lock().unwrap_or_else(|e| e.into_inner());
+        if OVERFLOW_KEEP_VISIBLE_GEN.load(Ordering::Acquire) != self.generation {
+            return;
+        }
+        if !finish_overflow(&mut saved) {
+            drop(saved);
+            restore_native_taskbar();
+        }
+    }
+}
+
+pub fn open_tray_overflow() -> Result<(), String> {
+    let hwnd = find_primary_taskbar_hwnd().ok_or("Windows Explorer is unavailable.")?;
+    if !NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire) {
+        return invoke_overflow(hwnd);
+    }
+    let mut pid = 0;
+    if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 {
+        return Err("Windows Explorer is unavailable.".into());
+    }
+    let generation = NEXT_OVERFLOW.fetch_add(1, Ordering::Relaxed).max(1);
+    {
+        let mut saved = OVERFLOW_CLEANUP.lock().unwrap_or_else(|e| e.into_inner());
+        if !NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire)
+            || OVERFLOW_KEEP_VISIBLE_GEN
+                .compare_exchange(0, generation, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return Ok(());
+        }
+        unsafe {
+            let exstyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let style = saved.insert(TrayStyle {
+                hwnd: hwnd as usize,
+                pid,
+                exstyle,
+                alpha_applied: false,
+            });
+            SetWindowLongPtrW(
+                hwnd,
+                GWL_EXSTYLE,
+                exstyle | (WS_EX_LAYERED | WS_EX_TRANSPARENT) as isize,
+            );
+            // Explorer can reject alpha changes. Still let UIA invoke the chevron.
+            style.alpha_applied = SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA) != 0;
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+    let session = OverflowSession { generation };
+    invoke_overflow(hwnd)?;
+    std::thread::Builder::new()
+        .name("tray-overflow-watch".into())
+        .spawn(move || {
+            let _session = session;
+            let mut seen = false;
+            for tick in 0..250 {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                if OVERFLOW_KEEP_VISIBLE_GEN.load(Ordering::Acquire) != generation {
+                    break;
+                }
+                if is_overflow_flyout_visible() {
+                    seen = true;
+                } else if seen || tick >= 10 {
+                    break;
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn invoke_overflow(hwnd: HWND) -> Result<(), String> {
     // 1. Modern Windows 11 XAML Taskbar chevron via UIAutomation
-    if invoke_win11_chevron_uia(hwnd) {
-        return Ok(());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
+    loop {
+        if invoke_win11_chevron_uia(hwnd) {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 
     // 2. Classic TrayNotifyWnd -> Button fallback
@@ -2657,20 +2774,7 @@ fn invoke_overflow(hwnd: HWND) -> Result<(), String> {
         }
     }
 
-    // 3. Tagged Win+B + Space fallback ONLY if UIA invoke did not succeed
-    if !send_tagged_win_chord(b'B' as u16) {
-        return Err("Could not open Windows tray overflow.".into());
-    }
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    let ok = inject_keys(&[
-        key_input(VK_SPACE_KEY as u16, 0),
-        key_input(VK_SPACE_KEY as u16, KEYEVENTF_KEYUP),
-    ]);
-    if ok {
-        Ok(())
-    } else {
-        Err("Could not open Windows tray overflow.".into())
-    }
+    Err("Could not open Windows tray overflow.".into())
 }
 
 fn chord_forward_inputs(win: u16) -> [INPUT; 3] {
@@ -2693,15 +2797,31 @@ fn chord_release_inputs(win: u16) -> [INPUT; 3] {
     ]
 }
 
-fn winkey_debug_enabled() -> bool {
+pub fn winkey_debug_enabled() -> bool {
     *WINKEY_DEBUG.get_or_init(|| std::env::var_os("STARTUP_WINKEY_DEBUG").is_some_and(|v| v == "1"))
+}
+
+enum StartDispatch {
+    Toggle(Option<std::time::Instant>),
+    Trace(&'static str, &'static str),
 }
 
 thread_local! {
     static HOOK_STATE: std::cell::Cell<WinKeyStateMachine> =
         const { std::cell::Cell::new(WinKeyStateMachine { win_held: None, chord_forwarded: false }) };
-    static HOOK_TOGGLE_TX: std::cell::RefCell<Option<std::sync::mpsc::SyncSender<()>>> =
+    static PRESS_START: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    static HOOK_TOGGLE_TX: std::cell::RefCell<Option<std::sync::mpsc::SyncSender<StartDispatch>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+fn trace_win(event: &'static str, action: &'static str) {
+    if WINKEY_DEBUG.get() == Some(&true) {
+        HOOK_TOGGLE_TX.with(|slot| {
+            if let Some(tx) = slot.borrow().as_ref() {
+                let _ = tx.try_send(StartDispatch::Trace(event, action));
+            }
+        });
+    }
 }
 
 /// Zero-lock, zero-blocking `WH_KEYBOARD_LL` processor. Never acquires a mutex, never spawns
@@ -2716,6 +2836,10 @@ fn deferred_event_on_hook_thread(
     }
     let action = HOOK_STATE.with(|cell| {
         let mut st = cell.get();
+        if down && matches!(vk, VK_LWIN | VK_RWIN) && st.win_held.is_none() {
+            PRESS_START.set(Some(std::time::Instant::now()));
+            trace_win("WinDown", "swallow");
+        }
         let act = st.event(down, vk, false);
         cell.set(st);
         act
@@ -2735,13 +2859,14 @@ fn deferred_event_on_hook_thread(
             false
         }
         KeyAction::ReleaseChord(win) => {
+            trace_win("WinUp", "release_chord");
             let _ = inject_keys(&chord_release_inputs(win));
             true
         }
         KeyAction::Toggle => {
             HOOK_TOGGLE_TX.with(|slot| {
                 if let Some(tx) = slot.borrow().as_ref() {
-                    let _ = tx.try_send(());
+                    let _ = tx.try_send(StartDispatch::Toggle(PRESS_START.take()));
                 }
             });
             true
@@ -2757,25 +2882,14 @@ unsafe extern "system" fn win_key_ll_proc(code: i32, w: WPARAM, l: LPARAM) -> LR
         if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP) {
             let vk = kb.vkCode as u16;
             // Synthetic focus/modifier events cannot start a physical chord.
-            let foreign_injection =
-                (kb.flags & LLKHF_INJECTED_MASK) != 0 && !matches!(vk, VK_LWIN | VK_RWIN);
-            let (action, swallowed) = deferred_event_on_hook_thread(
+            let injected = kb.flags & LLKHF_INJECTED_MASK != 0;
+            let bypass =
+                injected && (kb.dwExtraInfo == INPUT_TAG || !matches!(vk, VK_LWIN | VK_RWIN));
+            let (_, swallowed) = deferred_event_on_hook_thread(
                 matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN),
                 vk,
-                foreign_injection || kb.dwExtraInfo == INPUT_TAG,
+                bypass,
             );
-            if WINKEY_DEBUG.get() == Some(&true) {
-                if matches!(vk, VK_LWIN | VK_RWIN) {
-                    TRANSITIONS[usize::from(matches!(msg, WM_KEYUP | WM_SYSKEYUP))]
-                        .fetch_add(1, Ordering::Relaxed);
-                }
-                if matches!(action, KeyAction::Forward(_)) {
-                    TRANSITIONS[2].fetch_add(1, Ordering::Relaxed);
-                }
-                if swallowed {
-                    TRANSITIONS[3].fetch_add(1, Ordering::Relaxed);
-                }
-            }
             if swallowed {
                 return 1;
             }
@@ -2804,14 +2918,24 @@ pub fn listen_start_hotkey(
     enable_alt_space: bool,
     ready: std::sync::mpsc::Sender<Result<u32, String>>,
 ) {
-    let (toggle_tx, toggle_rx) = std::sync::mpsc::sync_channel::<()>(16);
+    let (toggle_tx, toggle_rx) = std::sync::mpsc::sync_channel::<StartDispatch>(32);
     let dispatch_handle = if enable_win_key || enable_alt_space {
         let app_dispatch = app.clone();
         std::thread::Builder::new()
             .name("start-drawer-toggle-dispatch".into())
             .spawn(move || {
-                while toggle_rx.recv().is_ok() {
-                    let _ = crate::taskbar::toggle_start_drawer_from_winkey(&app_dispatch);
+                while let Ok(message) = toggle_rx.recv() {
+                    match message {
+                        StartDispatch::Toggle(press) => {
+                            let _ = crate::taskbar::toggle_start_drawer_from_winkey(
+                                &app_dispatch,
+                                press,
+                            );
+                        }
+                        StartDispatch::Trace(event, action) => {
+                            crate::taskbar::trace_win_state(&app_dispatch, event, action);
+                        }
+                    }
                 }
             })
             .ok()
@@ -2839,18 +2963,7 @@ pub fn listen_start_hotkey(
 
         let mut hhook: HHOOK = null_mut();
         if enable_win_key {
-            if winkey_debug_enabled() {
-                static LOG: std::sync::Once = std::sync::Once::new();
-                LOG.call_once(|| {
-                    std::thread::spawn(|| loop {
-                        std::thread::sleep(std::time::Duration::from_secs(5));
-                        let counts = TRANSITIONS.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
-                        if counts != [0; 4] {
-                            eprintln!("[winkey] WinDown/WinUp/ChordForward/Swallow {counts:?}");
-                        }
-                    });
-                });
-            }
+            winkey_debug_enabled();
             HOOK_STATE.with(|cell| cell.set(WinKeyStateMachine::default()));
             HOOK_TOGGLE_TX.with(|slot| *slot.borrow_mut() = Some(toggle_tx.clone()));
             hhook = SetWindowsHookExW(
@@ -2892,7 +3005,7 @@ pub fn listen_start_hotkey(
                 && msg.message == WM_HOTKEY
                 && (msg.wParam as i32) == HOTKEY_START_DRAWER
             {
-                let _ = toggle_tx.try_send(());
+                let _ = toggle_tx.try_send(StartDispatch::Toggle(None));
             } else {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -2938,6 +3051,16 @@ pub fn stop_hotkey_thread(tid: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_unlock_is_tagged_extended_alt_up() {
+        let input = foreground_unlock_input();
+        assert_eq!(input.r#type, INPUT_KEYBOARD);
+        let key = unsafe { input.Anonymous.ki };
+        assert_eq!(key.wVk, VK_MENU);
+        assert_eq!(key.dwFlags, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+        assert_eq!(key.dwExtraInfo, INPUT_TAG);
+    }
 
     #[test]
     fn scale_dip_and_island_rect_scale_across_dpis() {
@@ -3091,6 +3214,38 @@ mod tests {
         assert!(!surface_hit(960., 1009., pill));
         assert!(!surface_hit(600., 1010., pill));
         assert!(!surface_hit(500., 1040., pill));
+    }
+
+    #[test]
+    fn click_open_then_solo_win_close_open_close() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(3);
+        HOOK_TOGGLE_TX.with(|slot| *slot.borrow_mut() = Some(tx));
+        SEND_CALLS.set(0);
+        let mut open = true;
+        let mut forwarded = 0;
+        for (key, expected) in [(VK_LWIN, false), (VK_RWIN, true), (VK_LWIN, false)] {
+            let kb = KBDLLHOOKSTRUCT {
+                vkCode: key.into(),
+                ..Default::default()
+            };
+            let events = if key == VK_RWIN {
+                [WM_SYSKEYDOWN, WM_SYSKEYUP]
+            } else {
+                [WM_KEYDOWN, WM_KEYUP]
+            };
+            for msg in events {
+                let result =
+                    unsafe { win_key_ll_proc(0, msg as WPARAM, &kb as *const _ as LPARAM) };
+                forwarded += usize::from(result != 1);
+            }
+            assert!(rx
+                .try_iter()
+                .any(|event| matches!(event, StartDispatch::Toggle(Some(_)))));
+            open = crate::taskbar::should_open_drawer(open, false);
+            assert_eq!(open, expected);
+        }
+        HOOK_TOGGLE_TX.with(|slot| *slot.borrow_mut() = None);
+        assert_eq!((forwarded, SEND_CALLS.get()), (0, 0));
     }
 
     #[test]

@@ -51,10 +51,9 @@ export function SurfaceOptions({ s, dock, action }: Props) {
           </GlassButton>
         </div>
         <div className="s81-import">
-          <Icon name="lock" size={12} />
-          <span>
-            <b>Import Local Skin Pack</b> · Not available yet.
-          </span>
+          <GlassButton className="s81-tool" onClick={() => window.dispatchEvent(new Event("studio-open-skins"))}>
+            Import Local Skin Pack in Skins
+          </GlassButton>
         </div>
       </section>
     );

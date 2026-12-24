@@ -288,6 +288,19 @@ body {
   padding: 2px 0;
 }
 
+.sd-pin-launch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: inherit;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
 .sd-pin-card {
   position: relative;
   display: flex;

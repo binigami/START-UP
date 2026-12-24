@@ -30,6 +30,10 @@ export function WallpaperStudio({
   sync?: (snapshot: Partial<Settings>) => void;
   monitors: Display[];
 }) {
+  const [packs, setPacks] = useState(BUILTIN_SKINS);
+  useEffect(() => {
+    void skinsApi.list().then(rows => setPacks(rows.filter(pack => pack.surfaces.includes("wallpaper"))));
+  }, []);
   const [liveState, setLiveState] = useState<WallpaperState | null>(null);
   const [power, setPower] = useState<WallpaperPowerState>({
     paused: false,
@@ -71,7 +75,7 @@ export function WallpaperStudio({
   }, []);
 
   const skinId = s.skin_slots?.wallpaper ?? "default";
-  const activeSkin = BUILTIN_SKINS.find((p) => p.id === skinId) ?? BUILTIN_SKINS[0];
+  const activeSkin = packs.find((p) => p.id === skinId) ?? BUILTIN_SKINS[0];
   const preset = liveState?.preset ?? activeSkin.wallpaper?.builtin_preset ?? "default";
   const customFile = liveState?.custom_filename ?? filenameFromPath(s.wallpaper_custom_path);
   const statusText = formatWallpaperStatus(s.wallpaper_enabled, power);
@@ -85,7 +89,7 @@ export function WallpaperStudio({
       const updated = await wallpaperApi.pickMedia<Partial<Settings>>();
       if (updated && typeof updated === "object") {
         const next: Partial<Settings> = {
-          ...updated,
+          wallpaper_custom_path: updated.wallpaper_custom_path,
           wallpaper_mode: "custom",
         };
         if (sync) {
@@ -110,11 +114,8 @@ export function WallpaperStudio({
     setBusy(true);
     setError(null);
     try {
-      const updated = await wallpaperApi.clearMedia<Partial<Settings>>();
-      const next: Partial<Settings> =
-        updated && typeof updated === "object"
-          ? { ...updated, wallpaper_custom_path: null, wallpaper_mode: "skin" }
-          : { wallpaper_custom_path: null, wallpaper_mode: "skin" };
+      await wallpaperApi.clearMedia();
+      const next = { wallpaper_custom_path: null, wallpaper_mode: "skin" as const };
       if (sync) {
         sync(next);
       } else {
@@ -134,7 +135,7 @@ export function WallpaperStudio({
 
   async function onToggleManualPause() {
     setError(null);
-    const nextPaused = !power.paused;
+    const nextPaused = power.reason !== "manual";
     if (browserPreview) {
       setPower({ paused: nextPaused, reason: nextPaused ? "manual" : "active" });
       return;
@@ -142,8 +143,8 @@ export function WallpaperStudio({
     try {
       const next = await wallpaperApi.setPaused(nextPaused);
       setPower(next);
-    } catch {
-      setPower({ paused: nextPaused, reason: nextPaused ? "manual" : "active" });
+    } catch (e) {
+      setError(String(e));
     }
   }
 
@@ -180,7 +181,7 @@ export function WallpaperStudio({
             data-status={statusTone}
           >
             <i aria-hidden="true" />
-            {statusText}
+            {s.wallpaper_enabled && power.paused && power.reason !== "manual" ? "Paused by " + power.reason + " policy" : statusText}
           </span>
         </div>
 
@@ -257,7 +258,7 @@ export function WallpaperStudio({
                 value={skinId}
                 onChange={(e) => void onChangeWallpaperSkin(e.target.value)}
               >
-                {BUILTIN_SKINS.map((pack) => (
+                {packs.map((pack) => (
                   <option key={pack.id} value={pack.id}>
                     {pack.name} — {pack.wallpaper?.label ?? "Preset"}
                   </option>
@@ -353,10 +354,10 @@ export function WallpaperStudio({
           </div>
           <GlassButton
             data-testid="wallpaper-pause-btn"
-            aria-pressed={power.paused}
+            aria-pressed={power.reason === "manual"}
             onClick={() => void onToggleManualPause()}
           >
-            {power.paused ? "Resume Motion" : "Pause Motion"}
+            {power.reason === "manual" ? "Resume Motion" : "Pause Motion"}
           </GlassButton>
         </div>
       </section>

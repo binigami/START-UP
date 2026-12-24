@@ -259,11 +259,15 @@ def test_wallpaper_studio_controls_and_live_status(page):
 
     # Power/fullscreen/battery auto-pause events update live badge
     page.evaluate("qa.emit('wallpaper:power_state', { paused: true, reason: 'fullscreen' })")
-    expect(badge).to_have_text("Paused (Fullscreen)")
+    expect(badge).to_have_text("Paused by fullscreen policy")
     page.evaluate("qa.emit('wallpaper:power_state', { paused: true, reason: 'battery' })")
-    expect(badge).to_have_text("Paused (Battery)")
+    expect(badge).to_have_text("Paused by battery policy")
 
-    # Manual resume via button
+    # Manual pause is independent of the policy flag.
+    pause = page.locator("[data-testid='wallpaper-pause-btn']")
+    expect(pause).to_have_attribute("aria-pressed", "false")
+    pause.click()
+    expect(badge).to_have_text("Paused (Manual)")
     page.locator("[data-testid='wallpaper-pause-btn']").click()
     expect(badge).to_have_text("Active")
 

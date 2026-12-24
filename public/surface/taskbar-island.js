@@ -207,7 +207,7 @@
           running: true,
           is_active: Boolean(r.is_active),
           is_minimized: Boolean(r.is_minimized),
-          hwnd: r.hwnd, windows: r.windows,
+          hwnd: r.hwnd, pid: r.pid, windows: r.windows,
           icon_data_url: r.icon_data_url || pin.icon_data_url || null,
         });
       } else {
@@ -237,7 +237,7 @@
         running: true,
         is_active: Boolean(r.is_active),
         is_minimized: Boolean(r.is_minimized),
-        hwnd: r.hwnd, windows: r.windows,
+        hwnd: r.hwnd, pid: r.pid, windows: r.windows,
         icon_data_url: r.icon_data_url || null,
       });
     });
@@ -267,7 +267,7 @@
 
   function statusSummaryText() {
     const parts = [];
-    parts.push(state.status.wifi_connected ? "Wi-Fi" : "Offline");
+    if (state.status.wifi_connected != null) parts.push(state.status.wifi_connected ? "Wi-Fi" : "Offline");
     if (typeof state.status.volume_pct === "number") {
       parts.push(state.status.muted ? "Volume Muted" : "Volume " + state.status.volume_pct + "%");
     } else {
@@ -351,9 +351,9 @@
     for (const win of item.windows) {
       const row = document.createElement("div");
       row.className = "ti-window-row";
-      const focus = actionButton(win.title, "taskbar_focus_window", { hwnd: win.hwnd, focusOnly: true });
+      const focus = actionButton(win.title, "taskbar_focus_window", { pid: win.pid, hwnd: win.hwnd, focusOnly: true });
       focus.title = win.title;
-      const close = actionButton("\u00d7", "taskbar_close_window", { hwnd: win.hwnd });
+      const close = actionButton("\u00d7", "taskbar_close_window", { pid: win.pid, hwnd: win.hwnd });
       close.setAttribute("aria-label", "Close " + win.title);
       row.append(focus, close);
       flyout.append(row);
@@ -430,8 +430,8 @@
         if (item.windows?.length > 1) {
           showWindows(item, btn);
         } else if (item.running && item.hwnd) {
-          const call = tauriInvoke("taskbar_focus_window", { hwnd: item.hwnd });
-          if (call && typeof call.catch === "function") call.catch(function () {});
+          const call = tauriInvoke("taskbar_focus_window", { hwnd: item.hwnd, pid: item.pid });
+          call?.catch(err => showTooltip(String(err), btn));
         } else if (item.target) {
           tauriInvoke("start_drawer_launch", { target: item.target })?.catch(err => showTooltip(String(err), btn));
         }
@@ -470,7 +470,8 @@
     volWave.hidden = muted;
     volMute.hidden = !muted;
 
-    const pct = typeof state.status.battery_pct === "number" ? state.status.battery_pct : 100;
+    const pct = typeof state.status.battery_pct === "number" ? state.status.battery_pct : 0;
+    batteryFill.ownerSVGElement.style.display = state.status.battery_pct == null ? "none" : "";
     const fillWidth = Math.max(2, Math.round((pct / 100) * 13));
     batteryFill.setAttribute("width", String(fillWidth));
     batteryBolt.hidden = !state.status.charging;
@@ -873,8 +874,8 @@
     const item = state.ctxTarget;
     closeContextMenu();
     if (!item || !item.hwnd) return;
-    const call = tauriInvoke("taskbar_close_window", { hwnd: item.hwnd });
-    if (call && typeof call.catch === "function") call.catch(function () {});
+    const call = tauriInvoke("taskbar_close_window", { hwnd: item.hwnd, pid: item.pid });
+    call?.catch(err => showTooltip(String(err), trayBtn));
   });
 
   window.addEventListener("mousedown", function (e) {

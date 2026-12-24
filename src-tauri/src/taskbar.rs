@@ -193,6 +193,7 @@ pub struct PinnedAppWithIcon {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WindowEntry {
+    pub pid: u32,
     pub hwnd: usize,
     pub title: String,
 }
@@ -224,12 +225,13 @@ pub struct MergedTaskbarItem {
     pub is_active: bool,
     pub is_minimized: bool,
     pub hwnd: Option<usize>,
+    pub pid: Option<u32>,
     pub icon_data_url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SystemStatus {
-    pub wifi_connected: bool,
+    pub wifi_connected: Option<bool>,
     pub volume_pct: Option<u8>,
     pub muted: bool,
     pub battery_pct: Option<u8>,
@@ -303,6 +305,7 @@ pub fn merge_pinned_and_running(
                 is_active: r.is_active,
                 is_minimized: r.is_minimized,
                 hwnd: Some(r.hwnd),
+                pid: Some(r.pid),
                 icon_data_url: r
                     .icon_data_url
                     .clone()
@@ -321,6 +324,7 @@ pub fn merge_pinned_and_running(
                 is_active: false,
                 is_minimized: false,
                 hwnd: None,
+                pid: None,
                 icon_data_url: pin.icon_data_url.clone(),
             });
         }
@@ -342,6 +346,7 @@ pub fn merge_pinned_and_running(
             is_active: r.is_active,
             is_minimized: r.is_minimized,
             hwnd: Some(r.hwnd),
+            pid: Some(r.pid),
             icon_data_url: r.icon_data_url.clone(),
         });
     }
@@ -446,7 +451,8 @@ struct Inner {
     drawer_hide_gen: u64,
     drawer_hwnd: usize,
     last_blur_hide_at: Option<Instant>,
-    last_win_toggle_at: Option<Instant>,
+    drawer_shown_at: Option<Instant>,
+    previous_foreground: Option<(usize, u32)>,
     watcher_stop: Option<Arc<AtomicBool>>,
     watcher_thread: Option<JoinHandle<()>>,
     hotkey_tid: u32,
@@ -461,6 +467,17 @@ struct Inner {
 }
 
 impl Inner {
+    fn visible_drawer(&self) -> bool {
+        #[cfg(windows)]
+        {
+            host::drawer_visible(self.drawer_hwnd)
+        }
+        #[cfg(not(windows))]
+        {
+            self.drawer_open
+        }
+    }
+
     fn take_watcher(&mut self) -> (Option<Arc<AtomicBool>>, Option<JoinHandle<()>>) {
         (self.watcher_stop.take(), self.watcher_thread.take())
     }
@@ -737,7 +754,7 @@ pub fn build_state(app: &AppHandle, s: &Settings) -> TaskbarState {
     let mgr = app.state::<TaskbarManager>();
     let (any_maximized, drawer_open) = {
         let g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
-        (g.any_maximized, g.drawer_open)
+        (g.any_maximized, g.visible_drawer())
     };
     let (
         effective_tint_hex,
@@ -1100,6 +1117,7 @@ fn group_windows(rows: impl Iterator<Item = TaskbarRunningApp>) -> Vec<TaskbarRu
     let mut groups: Vec<TaskbarRunningApp> = Vec::new();
     for mut row in rows {
         let child = WindowEntry {
+            pid: row.pid,
             hwnd: row.hwnd,
             title: row.title.clone(),
         };
@@ -1223,7 +1241,7 @@ fn read_system_status_platform() -> SystemStatus {
     {
         let st = crate::platform::windows::taskbar_host::read_system_status();
         SystemStatus {
-            wifi_connected: st.wifi_connected,
+            wifi_connected: Some(st.wifi_connected),
             volume_pct: st.volume_pct,
             muted: st.muted,
             battery_pct: st.battery_pct,
@@ -1235,13 +1253,13 @@ fn read_system_status_platform() -> SystemStatus {
     #[cfg(not(windows))]
     {
         SystemStatus {
-            wifi_connected: true,
+            wifi_connected: None,
             volume_pct: None,
             muted: false,
-            battery_pct: Some(100),
-            charging: true,
-            time_label: "12:00 pm".into(),
-            date_label: "01/01/2026".into(),
+            battery_pct: None,
+            charging: false,
+            time_label: String::new(),
+            date_label: String::new(),
         }
     }
 }
@@ -1374,7 +1392,7 @@ fn ensure_taskbar_watcher(app: &AppHandle) {
                                 let st =
                                     crate::platform::windows::taskbar_host::read_system_status_in_com();
                                 SystemStatus {
-                                    wifi_connected: st.wifi_connected,
+                                    wifi_connected: Some(st.wifi_connected),
                                     volume_pct: st.volume_pct,
                                     muted: st.muted,
                                     battery_pct: st.battery_pct,
@@ -1662,14 +1680,14 @@ pub fn restore_native_taskbar_action(app: &AppHandle) -> Result<(), String> {
 
 fn hide_start_drawer_internal(app: &AppHandle, from_blur: bool) {
     let mgr = app.state::<TaskbarManager>();
-    let (hwnd, hide_gen) = {
+    let (hwnd, hide_gen, previous) = {
         let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
         if from_blur {
-            if !g.drawer_open {
+            if !g.drawer_open || !g.visible_drawer() {
                 return;
             }
-            if g.last_win_toggle_at
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
+            if g.drawer_shown_at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(350))
             {
                 return;
             }
@@ -1682,16 +1700,25 @@ fn hide_start_drawer_internal(app: &AppHandle, from_blur: bool) {
         } else {
             g.last_blur_hide_at = None;
         }
-        (g.drawer_hwnd, g.drawer_hide_gen)
+        (
+            g.drawer_hwnd,
+            g.drawer_hide_gen,
+            g.previous_foreground.take(),
+        )
     };
     #[cfg(windows)]
     if hwnd != 0 {
-        crate::platform::windows::taskbar_host::hide_start_drawer(hwnd);
+        let restore = !from_blur && host::drawer_focused(hwnd);
+        host::hide_start_drawer(hwnd);
+        if let Some(target) = previous.filter(|_| restore) {
+            host::restore_foreground(target);
+        }
     }
     #[cfg(not(windows))]
-    let _ = hwnd;
+    let _ = (hwnd, previous);
 
     if let Some(win) = app.get_webview_window("start-drawer") {
+        #[cfg(not(windows))]
         let _ = win.hide();
         crate::studio::memory_target(&win, true);
         crate::studio::suspend_webview(&win);
@@ -1704,7 +1731,7 @@ fn hide_start_drawer_internal(app: &AppHandle, from_blur: bool) {
                     thread::sleep(Duration::from_secs(1));
                     let still_idle = app_clone.try_state::<TaskbarManager>().is_some_and(|m| {
                         let g = m.inner.lock().unwrap_or_else(|e| e.into_inner());
-                        !g.drawer_open && g.drawer_hide_gen == hide_gen
+                        !g.visible_drawer() && g.drawer_hide_gen == hide_gen
                     });
                     if !still_idle {
                         return;
@@ -1712,7 +1739,7 @@ fn hide_start_drawer_internal(app: &AppHandle, from_blur: bool) {
                 }
                 let should_destroy = app_clone.try_state::<TaskbarManager>().is_some_and(|m| {
                     let mut g = m.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    if !g.drawer_open && g.drawer_hide_gen == hide_gen {
+                    if !g.visible_drawer() && g.drawer_hide_gen == hide_gen {
                         g.drawer_hwnd = 0;
                         g.drawer_gen = g.drawer_gen.wrapping_add(1);
                         true
@@ -1743,16 +1770,108 @@ pub fn hide_start_drawer(app: &AppHandle) {
     hide_start_drawer_internal(app, false);
 }
 
-/// Called by the solo Win-key / Alt+Space dispatcher thread so a focus-loss bounce
-/// within 250 ms cannot double-toggle or re-open the drawer.
-pub fn toggle_start_drawer_from_winkey(app: &AppHandle) -> Result<bool, String> {
-    if let Some(mgr) = app.try_state::<TaskbarManager>() {
-        mgr.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .last_win_toggle_at = Some(Instant::now());
+#[cfg(windows)]
+pub fn trace_win_state(app: &AppHandle, event: &str, action: &str) {
+    let mgr = app.state::<TaskbarManager>();
+    let (open, focused) = {
+        let g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (g.visible_drawer(), host::drawer_focused(g.drawer_hwnd))
+    };
+    eprintln!("[winkey] event={event} action={action} drawer_was_open={open} drawer_now_open={open} show_ok=na fg_ok={focused}");
+}
+
+#[cfg(windows)]
+pub fn toggle_start_drawer_from_winkey(
+    app: &AppHandle,
+    press: Option<Instant>,
+) -> Result<bool, String> {
+    let mgr = app.state::<TaskbarManager>();
+    let before = mgr
+        .inner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .visible_drawer();
+    let result = toggle_drawer(app, press);
+    if press.is_some() && host::winkey_debug_enabled() {
+        let g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = g.visible_drawer();
+        let action = if before { "close" } else { "open" };
+        let show_ok = result.is_ok() && now != before;
+        let fg_ok = host::drawer_focused(g.drawer_hwnd) == now;
+        eprintln!("[winkey] event=WinUp action={action} drawer_was_open={before} drawer_now_open={now} show_ok={show_ok} fg_ok={fg_ok}");
     }
-    toggle_start_drawer(app)
+    result
+}
+
+#[cfg(windows)]
+fn show_drawer(
+    app: &AppHandle,
+    win: &WebviewWindow,
+    island: bool,
+    style: &str,
+    tint: u32,
+) -> Result<(), String> {
+    // Wry executes inline on the UI thread. Both worker paths need the actual
+    // result before publishing visibility and sampling foreground ownership.
+    let (done, result) = std::sync::mpsc::channel();
+    let window = win.clone();
+    let style = style.to_owned();
+    app.run_on_main_thread(move || {
+        let _ = done.send(show_drawer_on_main(&window, island, &style, tint));
+    })
+    .map_err(|e| e.to_string())?;
+    result
+        .recv_timeout(Duration::from_secs(2))
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(windows)]
+fn show_drawer_on_main(
+    win: &WebviewWindow,
+    island: bool,
+    style: &str,
+    tint: u32,
+) -> Result<(), String> {
+    let app = win.app_handle();
+    win.set_focusable(true).map_err(|e| e.to_string())?;
+    win.set_ignore_cursor_events(false)
+        .map_err(|e| e.to_string())?;
+    let hwnd = win.hwnd().map_err(|e| e.to_string())?.0 as usize;
+    let mgr = app.state::<TaskbarManager>();
+    {
+        let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.drawer_hwnd = hwnd;
+        g.drawer_shown_at = Some(Instant::now());
+        g.drawer_hide_gen = g.drawer_hide_gen.wrapping_add(1);
+    }
+    host::position_and_show_start_drawer(
+        hwnd,
+        START_DRAWER_WIDTH,
+        START_DRAWER_HEIGHT,
+        island,
+        style,
+        tint,
+    );
+    if host::drawer_focused(hwnd) {
+        // Route typing from the native host into the WebView2 search field.
+        let _ = win.as_ref().set_focus();
+    }
+    let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+    g.drawer_open = g.visible_drawer();
+    g.drawer_shown_at = Some(Instant::now());
+    crate::wallpaper::set_interaction_pause(app, "start-drawer", g.drawer_open);
+    if !g.drawer_open {
+        return Err("Windows did not show the Start Menu.".into());
+    }
+    Ok(())
+}
+
+// A blur during this press has already performed the close. A blur before
+// Win-down belongs to a previous interaction, even on a very quick reopen.
+fn blur_closed_this_press(blur: Option<Instant>, press: Option<Instant>) -> bool {
+    blur.is_some_and(|at| {
+        press.map_or_else(|| at.elapsed() < Duration::from_millis(250), |down| at >= down)
+    })
 }
 
 pub(crate) fn should_open_drawer(is_open: bool, recent_blur: bool) -> bool {
@@ -1761,12 +1880,15 @@ pub(crate) fn should_open_drawer(is_open: bool, recent_blur: bool) -> bool {
 
 /// Lazily opens or hides the Living-Glass Start Drawer with real Win32 DWM blur backdrop.
 pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
+    toggle_drawer(app, None)
+}
+
+fn toggle_drawer(app: &AppHandle, press: Option<Instant>) -> Result<bool, String> {
     let mgr = app.state::<TaskbarManager>();
     let (is_open, recent_blur) = {
         let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let recent = !g.drawer_open
-            && g.last_blur_hide_at
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(250));
+        g.drawer_open = g.visible_drawer();
+        let recent = !g.drawer_open && blur_closed_this_press(g.last_blur_hide_at, press);
         if recent {
             g.last_blur_hide_at = None;
         }
@@ -1779,6 +1901,14 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
         return Ok(false);
     }
 
+    #[cfg(windows)]
+    {
+        let previous = host::external_foreground();
+        mgr.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .previous_foreground = previous;
+    }
     let (island_active, drawer_style, backdrop_abgr) = if let Some(store) = app.try_state::<Store>()
     {
         let s = store
@@ -1805,24 +1935,7 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
         crate::studio::resume_webview(&win);
         crate::studio::memory_target(&win, false);
         #[cfg(windows)]
-        if let Ok(raw_hwnd) = win.hwnd() {
-            let hwnd = raw_hwnd.0 as usize;
-            {
-                let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
-                g.drawer_hwnd = hwnd;
-                g.drawer_open = true;
-                crate::wallpaper::set_interaction_pause(app, "start-drawer", true);
-                g.drawer_hide_gen = g.drawer_hide_gen.wrapping_add(1);
-            }
-            crate::platform::windows::taskbar_host::position_and_show_start_drawer(
-                hwnd,
-                START_DRAWER_WIDTH,
-                START_DRAWER_HEIGHT,
-                island_active,
-                &drawer_style,
-                backdrop_abgr,
-            );
-        }
+        show_drawer(app, &win, island_active, &drawer_style, backdrop_abgr)?;
         #[cfg(not(windows))]
         {
             let _ = (island_active, &drawer_style, backdrop_abgr);
@@ -1855,7 +1968,8 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
     };
 
     let app_clone = app.clone();
-    let _ = thread::Builder::new()
+    let (complete, ready) = std::sync::mpsc::channel();
+    thread::Builder::new()
         .name("start-drawer-spawn".into())
         .spawn(move || {
             #[allow(unused_mut)]
@@ -1872,6 +1986,7 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
             .resizable(false)
             .shadow(false)
             .visible(false)
+            .focused(false)
             .inner_size(
                 f64::from(START_DRAWER_WIDTH),
                 f64::from(START_DRAWER_HEIGHT),
@@ -1911,22 +2026,14 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
                         let _ = crate::platform::windows::window::configure_overlay_window(&win);
                     }
                     #[cfg(windows)]
-                    if let Ok(raw_hwnd) = win.hwnd() {
-                        let hwnd = raw_hwnd.0 as usize;
-                        {
-                            let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
-                            g.drawer_hwnd = hwnd;
-                            g.drawer_open = true;
-                            crate::wallpaper::set_interaction_pause(&app_clone, "start-drawer", true);
-                        }
-                        crate::platform::windows::taskbar_host::position_and_show_start_drawer(
-                            hwnd,
-                            START_DRAWER_WIDTH,
-                            START_DRAWER_HEIGHT,
-                            island_active,
-                            &drawer_style,
-                            backdrop_abgr,
-                        );
+                    if let Err(e) = show_drawer(
+                        &app_clone,
+                        &win,
+                        island_active,
+                        &drawer_style,
+                        backdrop_abgr,
+                    ) {
+                        eprintln!("[taskbar] {e}");
                     }
                     #[cfg(not(windows))]
                     {
@@ -1957,8 +2064,24 @@ pub fn toggle_start_drawer(app: &AppHandle) -> Result<bool, String> {
                         .drawer_spawning = false;
                 }
             }
-        });
-
+            let _ = complete.send(());
+        })
+        .map_err(|e| {
+            mgr.inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .drawer_spawning = false;
+            e.to_string()
+        })?;
+    // Only the dispatcher may wait for WebView creation. Never block the UI thread.
+    if press.is_some() {
+        let _ = ready.recv_timeout(Duration::from_secs(2));
+        return Ok(mgr
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .visible_drawer());
+    }
     Ok(true)
 }
 
@@ -2046,6 +2169,7 @@ pub fn taskbar_system_status(window: WebviewWindow) -> Result<SystemStatus, Stri
 pub fn taskbar_focus_window(
     window: WebviewWindow,
     hwnd: usize,
+    pid: u32,
     focus_only: Option<bool>,
 ) -> Result<(), String> {
     drawer_island_or_settings(&window)?;
@@ -2053,6 +2177,7 @@ pub fn taskbar_focus_window(
     {
         crate::platform::windows::taskbar_host::focus_or_toggle_window(
             hwnd,
+            pid,
             focus_only.unwrap_or(false),
         )
     }
@@ -2064,11 +2189,11 @@ pub fn taskbar_focus_window(
 }
 
 #[tauri::command]
-pub fn taskbar_close_window(window: WebviewWindow, hwnd: usize) -> Result<(), String> {
+pub fn taskbar_close_window(window: WebviewWindow, hwnd: usize, pid: u32) -> Result<(), String> {
     drawer_island_or_settings(&window)?;
     #[cfg(windows)]
     {
-        crate::platform::windows::taskbar_host::close_window(hwnd)
+        crate::platform::windows::taskbar_host::close_window(hwnd, pid)
     }
     #[cfg(not(windows))]
     {
@@ -2263,7 +2388,7 @@ pub fn start_drawer_toggle(
                 .inner
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .drawer_open;
+                .visible_drawer();
             if is_open {
                 Ok(true)
             } else {
@@ -2621,6 +2746,16 @@ mod tests {
         assert!(read_recovery_marker(&path).is_some());
         clear_recovery_marker(&path);
         assert!(read_recovery_marker(&path).is_none());
+    }
+
+    #[test]
+    fn win_press_ignores_old_blur_but_never_bounces_after_mid_press_blur() {
+        let down = Instant::now();
+        let old = down - Duration::from_millis(1);
+        let during = down + Duration::from_millis(1);
+        assert!(!blur_closed_this_press(Some(old), Some(down)));
+        assert!(blur_closed_this_press(Some(during), Some(down)));
+        assert!(!blur_closed_this_press(None, Some(down)));
     }
 
     #[test]
