@@ -512,7 +512,11 @@ def test_taskbar_studio_island_shapes_wave_hide_native_and_restore(page):
     s9.ready(page, url, "settings.html")
     s9.tab(page, "Features")
     utilities = page.locator("[data-testid='power-tools']")
-    expect(utilities.get_by_role("switch")).to_have_count(8)
+    expect(utilities.get_by_role("switch")).to_have_count(9)
+    push = utilities.get_by_role("switch",name="Send selection to phone")
+    expect(push).to_have_attribute("aria-checked","false")
+    push.click()
+    expect(push).to_have_attribute("aria-checked","true")
     # Sprint 30A additions: Safe Mode (privacy) plus the two power tools.
     expect(utilities.get_by_role("switch", name="Screen-Share Safe Mode")).to_have_count(1)
     expect(utilities.get_by_role("switch", name="Pause on headphone disconnect")).to_have_count(1)

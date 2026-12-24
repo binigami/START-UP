@@ -1333,3 +1333,8 @@
     transition: none !important;
   }
 }
+
+.ph-reply{display:flex;align-items:center;gap:5px;padding:4px;background:#ffffff10;border-radius:10px}
+.ph-reply input{flex:1;min-width:55px;border:0;border-radius:7px;background:#0004;color:white;padding:6px}
+.ph-reply span{font-size:11px;overflow-wrap:anywhere;max-width:42%}
+.share-safe .ph-reply,.share-safe [data-reply]{display:none}

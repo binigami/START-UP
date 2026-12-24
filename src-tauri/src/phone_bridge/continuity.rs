@@ -689,7 +689,7 @@ pub fn validate_handoff_url(raw: &str) -> Result<String, &'static str> {
     if raw.is_empty() {
         return Err("invalid_url");
     }
-    if raw.len() > MAX_HANDOFF_URL_LEN {
+    if raw.chars().count() > MAX_HANDOFF_URL_LEN {
         return Err("url_too_long");
     }
     if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
@@ -704,13 +704,78 @@ pub fn validate_handoff_url(raw: &str) -> Result<String, &'static str> {
         return Err("unsupported_scheme");
     };
     let host_part = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if host_part.is_empty() || host_part.starts_with('.') || host_part.contains('@') {
+    if host_part.is_empty()
+        || host_part.starts_with('.')
+        || host_part.contains('@')
+        || raw.contains('\\')
+        || !tauri::Url::parse(raw).is_ok_and(|u| u.has_host())
+    {
         return Err("invalid_url");
     }
     Ok(raw.to_string())
 }
 
-pub(crate) static CLEAN_LINKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub(crate) static CLEAN_LINKS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+pub(super) fn reply_text(raw: &str) -> Result<String, &'static str> {
+    let text: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let text = text.trim();
+    if text.is_empty() || text.chars().count() > 1024 {
+        return Err("Reply must contain 1–1024 characters");
+    }
+    Ok(text.into())
+}
+pub(super) fn phone_target(action: &str, raw: &str) -> Result<String, &'static str> {
+    if !matches!(action, "dial" | "whatsapp") {
+        return Err("Unsupported phone action");
+    }
+    let number: String = raw
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '(' | ')'))
+        .collect();
+    let digits = number.strip_prefix('+').unwrap_or(&number);
+    if !(7..=15).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Invalid phone number");
+    }
+    Ok(number)
+}
+pub(super) fn outbound_link(
+    op_id: String,
+    raw: &str,
+) -> Result<super::protocol::BridgeMessage, &'static str> {
+    Ok(super::protocol::BridgeMessage::HandoffOpen {
+        op_id,
+        url: handoff_link(raw)?,
+        title: None,
+        source_app: None,
+        timestamp_sec: None,
+    })
+}
+#[test]
+fn outbound_validation() {
+    assert_eq!(reply_text(" hi\n").unwrap(), "hi");
+    for bad in ["", "  ", "\n\t", &"a".repeat(1025)] {
+        assert!(reply_text(bad).is_err())
+    }
+    assert!(reply_text(&"界".repeat(1024)).is_ok());
+    for a in ["dial", "whatsapp"] {
+        assert_eq!(phone_target(a, "+92 300-1234567").unwrap(), "+923001234567")
+    }
+    for bad in [
+        "tel:foo",
+        "javascript:1234567",
+        "12",
+        "1234567890123456",
+        "123+4567",
+    ] {
+        assert!(phone_target("dial", bad).is_err())
+    }
+    assert!(phone_target("sms", "1234567").is_err());
+    assert!(
+        matches!(outbound_link("x".into(),"https://example.org/a?utm_source=x&b=1").unwrap(),super::protocol::BridgeMessage::HandoffOpen{url,..} if url=="https://example.org/a?b=1")
+    );
+}
 
 pub fn handoff_link(raw: &str) -> Result<String, &'static str> {
     let valid = validate_handoff_url(raw)?;

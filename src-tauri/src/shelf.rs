@@ -232,6 +232,27 @@ impl Shelf {
         confirmed: &[String],
     ) -> Result<(), String> {
         self.change(limit, |rows| {
+            if matches!(action, "clean_missing" | "keep_managed" | "clear") {
+                rows.retain(|row| local_stat(&row.path).is_some());
+                if action == "clean_missing" {
+                    return Ok(());
+                }
+                if action == "keep_managed" {
+                    let dir = self
+                        .path
+                        .parent()
+                        .ok_or("Missing Shelf directory")?
+                        .join("phone_gallery");
+                    rows.retain(|r| {
+                        r.pinned
+                            || r.bookmark
+                            || crate::phone_bridge::gallery_store::is_direct_managed_file(
+                                &dir, &r.path,
+                            )
+                    });
+                    return Ok(());
+                }
+            }
             if matches!(action, "remove" | "clear" | "clear_all") {
                 let dir = self
                     .path
@@ -350,7 +371,14 @@ pub fn stage(
             "Shelf is disabled or staging was declined".into(),
         ));
     }
-    let selection=if picker {paths.iter().map(|p|crate::clipboard::hash(p.to_string_lossy().as_bytes())).collect::<Vec<_>>()}else{vec![]};
+    let selection = if picker {
+        paths
+            .iter()
+            .map(|p| crate::clipboard::hash(p.to_string_lossy().as_bytes()))
+            .collect::<Vec<_>>()
+    } else {
+        vec![]
+    };
     let id = app
         .state::<Shelf>()
         .insert(paths, origin, s.shelf_max_items.into())?;
@@ -532,6 +560,39 @@ mod tests {
         }
         assert!(!dir.join("1.bin").exists());
         assert!(dir.join("2.bin").exists());
+    }
+    #[test]
+    fn managed_clear() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Shelf::load(d.path());
+        let dir = d.path().join("phone_gallery");
+        fs::create_dir(&dir).unwrap();
+        let a = dir.join("phone.jpg");
+        let b = d.path().join("link.jpg");
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        let id = s.insert(std::slice::from_ref(&a), "phone", 20).unwrap();
+        let link = s.insert(std::slice::from_ref(&b), "dropped", 20).unwrap();
+        s.modify("bookmark", &link, 20, &[]).unwrap();
+        fs::remove_file(&b).unwrap();
+        s.modify("keep_managed", "", 20, &[]).unwrap();
+        assert_eq!(s.rows.lock().unwrap().len(), 1);
+        assert!(a.exists());
+        s.modify("pin", &id, 20, &[]).unwrap();
+        s.modify("clear", "", 20, &[]).unwrap();
+        assert!(s.modify("clear_all", "", 20, &[]).is_err());
+        s.modify("clear_all", "", 20, &[id]).unwrap();
+        assert!(!a.exists());
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        let copy = s.insert(std::slice::from_ref(&a), "phone", 20).unwrap();
+        s.insert(std::slice::from_ref(&b), "dropped", 20).unwrap();
+        s.modify("keep_managed", "", 20, &[]).unwrap();
+        assert_eq!(s.rows.lock().unwrap().len(), 1);
+        assert!(b.exists() && a.exists());
+        s.modify("clear", "", 20, &[copy]).unwrap();
+        assert!(b.exists() && !a.exists());
+        assert!(s.rows.lock().unwrap().is_empty());
     }
     #[test]
     fn ordering() {

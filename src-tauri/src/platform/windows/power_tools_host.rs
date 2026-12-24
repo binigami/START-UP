@@ -313,7 +313,7 @@ unsafe fn dispatch(app: AppHandle) {
     let mut msg = MSG::default();
     let mut hook: HHOOK = null_mut();
     let mut caps = GetKeyState(VK_CAPITAL.into()) & 1 != 0;
-    let mut registered = [false; 3];
+    let mut registered = [false; 4];
     let mut timer_id = 0;
     let mut until = 0;
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -337,6 +337,14 @@ unsafe fn dispatch(app: AppHandle) {
             }
             WM_HOTKEY if msg.wParam == 2 => {
                 toast(&app, &pin(&app));
+                continue;
+            }
+            WM_HOTKEY if msg.wParam == 4 => {
+                let handle = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let result = crate::phone_bridge::push_selection(&handle);
+                    toast(&handle, result.err().as_deref().unwrap_or("Sent to Phone"));
+                });
                 continue;
             }
             WM_HOTKEY if msg.wParam == 3 => {
@@ -364,7 +372,7 @@ unsafe fn dispatch(app: AppHandle) {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let mut status = ["Off"; 3];
+        let mut status = ["Off"; 4];
         for (i, (enabled, mods, key)) in [
             (s.mic_hotkey, MOD_ALT, VK_M),
             (s.pin_hotkey, MOD_CONTROL | MOD_ALT, VK_T),
@@ -372,6 +380,11 @@ unsafe fn dispatch(app: AppHandle) {
                 s.plain_paste_hotkey,
                 MOD_CONTROL | MOD_ALT | MOD_SHIFT,
                 VK_V,
+            ),
+            (
+                s.push_selection_hotkey && s.phone_bridge_enabled,
+                MOD_CONTROL | MOD_SHIFT,
+                VK_C,
             ),
         ]
         .into_iter()
@@ -441,7 +454,7 @@ unsafe fn dispatch(app: AppHandle) {
     if !hook.is_null() {
         UnhookWindowsHookEx(hook);
     }
-    for i in 1..=3 {
+    for i in 1..=4 {
         UnregisterHotKey(null_mut(), i);
     }
 }

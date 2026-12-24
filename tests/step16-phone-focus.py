@@ -267,7 +267,7 @@ def test_phone_tab_states_and_peek(page):
               { kind: 'text', id: 'pc2', text: 'Hello from phone', timestamp: 101, sensitive: false, direction: 'from_phone' }
             ],
             notifications: [
-              { id: 'n1', app: 'Messages', title: 'Sam', text: 'On my way!', timestamp: 102, icon_b64: thumb, accent_hex: '#25D366' }
+              { id: 'n1', can_reply:true, app: 'Messages', title: 'Sam', text: 'On my way!', timestamp: 102, icon_b64: thumb, accent_hex: '#25D366' }
             ],
             pc_notifications: [
               { id: 'pc-1', source: 'pc', app: 'Slack', title: 'Deploy Ready', text: 'v1.0.0 build passed', timestamp: 105 }
@@ -310,6 +310,16 @@ def test_phone_tab_states_and_peek(page):
     panel.locator("[data-notif-filter='phone']").click()
     expect(panel.locator(".ph-notif-item")).to_have_count(1)
     expect(panel.locator(".ph-notif-item img.ph-app-img")).to_be_visible()
+    panel.get_by_role("button", name="Reply", exact=True).click()
+    field=panel.locator(".ph-reply input")
+    field.press("Escape")
+    expect(field).to_have_count(0)
+    panel.get_by_role("button", name="Reply", exact=True).click()
+    field.fill("See you soon")
+    field.press("Enter")
+    expect(panel.locator(".ph-reply span")).to_have_text("Sent")
+    assert page.evaluate("phoneOps.some(o=>o.action==='notification_reply'&&o.id==='n1'&&o.text==='See you soon')")
+    expect(field).to_have_count(0)
     panel.locator("[data-phone-dismiss='n1']").click()
     expect(panel.locator(".ph-notif-item")).to_have_count(0)
     expect(panel.locator(".ph-calm-empty")).to_contain_text("All caught up")
@@ -326,6 +336,10 @@ def test_phone_tab_states_and_peek(page):
     expect(vault.locator("[data-clip-kind='image']")).to_contain_text("Screenshot")
     expect(vault.locator("[data-clip-kind='text']")).to_contain_text("Hello from phone")
 
+    page.evaluate("""window.phoneState.phone_clipboard_history.push({id:'url',kind:'text',text:'https://example.org/'});
+      qa.emit('phone:updated',structuredClone(window.phoneState))""")
+    vault.get_by_role("button",name="Open on Phone").click()
+    assert page.evaluate("phoneOps.some(o=>o.action==='open_on_phone'&&o.text==='https://example.org/')")
     # Switch to Photos sub-tab: Save to Shelf shows pending "Saving…" until durable receipt arrives
     panel.locator("[data-phone-subtab='gallery']").click()
     expect(panel.locator("[data-phone-gallery='true'] .ph-thumb")).to_have_count(1)
@@ -406,7 +420,7 @@ def test_phone_tab_states_and_peek(page):
     page.evaluate(
         """(icon) => {
           qa.emit('notch:notification', {
-            id: 'n2',
+            id: 'n2', can_reply:true,
             source: 'phone',
             app: 'WhatsApp',
             title: 'Maya',
@@ -438,6 +452,7 @@ def test_phone_tab_states_and_peek(page):
     assert peek_rect is not None and peek_rect["width"] >= 340, (
         f"Expected wide notification peek >= 340px, got {peek_rect}"
     )
+    expect(opener.get_by_role("button",name="Reply",exact=True)).to_be_visible()
     # Dismissing #1 advances cleanly to #2 (PC notification)
     opener.locator(".ph-peek-close").click()
     expect(island).to_have_attribute("data-phone-peek", "true")
@@ -579,8 +594,12 @@ def main():
                 ctx = browser.new_context(viewport={"width": 1100, "height": 760})
                 ctx.add_init_script((desktop.STUDIO if is_studio else desktop.SHELL) + MOCK_BRIDGE)
                 page = ctx.new_page()
+                errors = []
+                page.on("pageerror",lambda e:errors.append(str(e)))
+                page.on("console",lambda m:errors.append(m.text) if m.type=="error" else None)
                 try:
                     fn(page)
+                    assert not errors, (name,errors)
                     passed += 1
                     print(f"PASS {name}", flush=True)
                 finally:

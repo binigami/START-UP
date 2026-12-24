@@ -241,6 +241,15 @@ pub async fn clipboard_action(
                     .position(|x| x.id == id)
                     .ok_or("Clipboard entry unavailable")?;
                 match action.as_str() {
+                    "open_on_phone" | "dial" | "whatsapp" => {
+                        let Content::Text(text) = &rows[i].content else {
+                            return Err("Text required".into());
+                        };
+                        let text = text.clone();
+                        drop(rows);
+                        crate::phone_bridge::send_action(&app, &action, "", &text)?;
+                        return Ok(serde_json::Value::Null);
+                    }
                     "pin" => rows[i].pinned = !rows[i].pinned,
                     "remove" => {
                         rows.remove(i);
@@ -251,7 +260,7 @@ pub async fn clipboard_action(
                             return Err("Link required".into());
                         };
                         let link = crate::link_cleaner::clean(text).ok_or("Invalid HTTP link")?;
-                        let removed=crate::link_cleaner::removed(text,&link);
+                        let removed = crate::link_cleaner::removed(text, &link);
                         crate::platform::windows::transfer::copy(&Content::Text(link))?;
                         if removed > 0 {
                             crate::usage_receipt::add(

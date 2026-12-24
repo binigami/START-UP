@@ -478,10 +478,86 @@ fn clipboard_sequence_and_handle_refusal() {
     assert!(!preservable(2) && !preservable(14) && !preservable(0x80));
     assert!(preservable(13) && preservable(15) && preservable(0xc001));
 }
+static PASTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub fn selection_text() -> Result<String, String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+    let _serial = PASTE.try_lock().map_err(|_| "Clipboard busy")?;
+    let hwnd = PasteWindow(hidden());
+    let foreground = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() || !open(hwnd.0) {
+        return Err(PROTECTED.into());
+    }
+    let lock = ClipboardLock;
+    let saved = snapshot_clipboard()?;
+    let before = unsafe { GetClipboardSequenceNumber() };
+    drop(lock);
+    if !still_ours(before, unsafe { GetClipboardSequenceNumber() }) {
+        return Err("Clipboard changed".into());
+    }
+    if foreground.is_null() || foreground != unsafe { GetForegroundWindow() } {
+        return Err("Active window changed".into());
+    }
+    send_ctrl_key(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_C)?;
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(150) {
+        let current = unsafe { GetClipboardSequenceNumber() };
+        if current != before && unsafe { OpenClipboard(hwnd.0) } != 0 {
+            let _lock = ClipboardLock;
+            unsafe {
+                let mut pid = 0;
+                let mut owner = 0;
+                GetWindowThreadProcessId(foreground, &mut pid);
+                GetWindowThreadProcessId(GetClipboardOwner(), &mut owner);
+                if pid == 0 || owner != pid || !still_ours(current, GetClipboardSequenceNumber()) {
+                    return Err("Clipboard changed".into());
+                }
+            }
+            let has_text = unsafe { IsClipboardFormatAvailable(13) } != 0;
+            let selected = bytes(13, 524290);
+            restore_formats(&saved)?;
+            if has_text && selected.is_none() {
+                return Err("Selection too large or unavailable".into());
+            }
+            if let Some(data) = selected {
+                let text = decode_selection(&data);
+                if !text.trim().is_empty() {
+                    return Ok(text);
+                }
+            }
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+    // Use the original snapshot so an unrelated clipboard update cannot be sent.
+    let previous = saved
+        .iter()
+        .find(|(kind, _)| *kind == 13)
+        .ok_or("No text to send")?;
+    let text = decode_selection(&previous.1);
+    if text.trim().is_empty() {
+        return Err("No text to send".into());
+    }
+    Ok(text)
+}
+fn decode_selection(data: &[u8]) -> String {
+    let words = data
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| u16::from_le_bytes(*p))
+        .take_while(|n| *n != 0)
+        .collect::<Vec<_>>();
+    String::from_utf16_lossy(&words)
+}
 pub(super) fn send_ctrl_v() -> Result<(), String> {
+    send_ctrl_key(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_V)
+}
+fn send_ctrl_key(key: u16) -> Result<(), String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-        VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RMENU, VK_RSHIFT, VK_SHIFT, VK_V,
+        VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RMENU, VK_RSHIFT, VK_SHIFT,
     };
 
     let make_key = |vk: u16, up: bool| INPUT {
@@ -499,7 +575,7 @@ pub(super) fn send_ctrl_v() -> Result<(), String> {
 
     let mut inputs = Vec::with_capacity(10);
     unsafe {
-        // Release Shift/Alt if user triggered via Ctrl+Shift+V or Ctrl+Alt+V so target sees plain Ctrl+V.
+        // Release modifier keys from the global shortcut before issuing plain copy or paste.
         for vk in [VK_LSHIFT, VK_RSHIFT, VK_SHIFT, VK_LMENU, VK_RMENU, VK_MENU] {
             if GetAsyncKeyState(i32::from(vk)) < 0 {
                 inputs.push(make_key(vk, true));
@@ -509,8 +585,8 @@ pub(super) fn send_ctrl_v() -> Result<(), String> {
         if !ctrl_held {
             inputs.push(make_key(VK_CONTROL, false));
         }
-        inputs.push(make_key(VK_V, false));
-        inputs.push(make_key(VK_V, true));
+        inputs.push(make_key(key, false));
+        inputs.push(make_key(key, true));
         if !ctrl_held {
             inputs.push(make_key(VK_CONTROL, true));
         }
@@ -520,7 +596,7 @@ pub(super) fn send_ctrl_v() -> Result<(), String> {
             std::mem::size_of::<INPUT>() as i32,
         ) != inputs.len() as u32
         {
-            return Err("Windows blocked paste into the active app".into());
+            return Err("Windows blocked the keyboard shortcut".into());
         }
         Ok(())
     }
@@ -540,7 +616,7 @@ pub fn paste_restore_safe(payload: PastePayload) -> Result<(), String> {
         )],
         PastePayload::Image(raw) => image_formats_from_bytes(&raw)?,
     };
-    static PASTE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     let _serial = PASTE.lock().map_err(|_| PROTECTED)?;
     let before = unsafe { GetClipboardSequenceNumber() };
     let hwnd = PasteWindow(hidden());

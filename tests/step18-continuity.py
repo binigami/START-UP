@@ -261,7 +261,8 @@ def test_ring_my_phone_sonar_toggle(page):
       {op_id:'incoming',url:'https://example.org/link',title:'Shared while expanded'}]})""")
     inbox = page.locator("[data-handoff-inbox='incoming']")
     expect(inbox).to_be_visible()
-    inbox.get_by_text("Open").click()
+    expect(inbox.get_by_text("Open on Phone",exact=True)).to_be_visible()
+    inbox.get_by_text("Open",exact=True).click()
     assert page.evaluate("phoneOps.some(o=>o.action==='open_handoff_url' && o.text==='https://example.org/link')")
     ring_btn = page.locator("[data-phone-action='ring_toggle']")
     expect(ring_btn).to_be_visible()
@@ -297,6 +298,7 @@ def main():
                 page = ctx.new_page()
                 errors = []
                 page.on("pageerror", lambda e: errors.append(str(e)))
+                page.on("console",lambda m:errors.append(m.text) if m.type=="error" else None)
                 fn(page)
                 assert not errors, f"Page errors in {name}: {errors}"
                 ctx.close()

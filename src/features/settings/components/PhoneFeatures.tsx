@@ -298,7 +298,7 @@ export function PhoneFeatures({
         />
         <GlassToggle
           label="Phone clipboard hotkeys"
-          hint="Reserve Ctrl+Shift+V and Ctrl+Alt+V only while a phone is paired and Phone Bridge is enabled."
+          hint="Reserve Ctrl+Shift+V and Ctrl+Alt+V while paired. Enable Ctrl+Shift+C separately in Power Utilities."
           on={s.phone_clipboard_hotkeys_enabled ?? true}
           change={(v) => change({ phone_clipboard_hotkeys_enabled: v })}
         />

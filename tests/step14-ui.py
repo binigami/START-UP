@@ -37,6 +37,13 @@ window.__TAURI__.core.invoke=async(cmd,args={})=>{
  case 'pin':item.pinned=!item.pinned;list.sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned));break;
  case 'bookmark':item.bookmark=!item.bookmark;break;
  case 'remove':list.splice(list.indexOf(item),1);break;
+ case 'confirmed_remove':list.splice(list.indexOf(item),1);break;
+ case 'clean_missing':for(let i=list.length-1;i>=0;i--)if(list[i].missing)list.splice(i,1);break;
+ case 'confirmed_clear_all':list.length=0;break;
+ case 'keep_managed':
+ case 'confirmed_clear':
+ for(let i=list.length-1;i>=0;i--){const r=list[i];if(r.missing||(!r.pinned&&!r.bookmark&&(!r.managed||args.action==='confirmed_clear')))list.splice(i,1)}
+ break;
  case 'clear_all':list.length=0;break;
  case 'merge':list.unshift({id:'pdf',name:'Merged images.pdf'});break;
  }
@@ -141,6 +148,8 @@ def return_from_drop(p):
     expect(p.locator('#dock-wheel')).to_have_attribute('data-phase','open')
 
 def shelf(p):
+    dialogs=[]
+    p.on('dialog',lambda d:(dialogs.append(d.type),d.dismiss()))
     ready(p,'bar')
     event=dict(token='981',count=2,x=0,y=0,targets=[dict(id='shelf',label='Shelf',enabled=True,placeholder=False)])
     emit(p,'conversion:drag',dict(event,phase='enter'))
@@ -174,9 +183,10 @@ def shelf(p):
     p.evaluate("files[0].bytes=4096;qa.emit('shelf:changed',null)")
     s9.baseline.wait_js(p, f"{reads}==={before+1}")
     shot(p,'shelf')
-    expect(items.first).to_contain_text('Linked file')
+    expect(items.first.locator('small')).to_have_count(0)
     p.evaluate("files[0].managed=true;qa.emit('shelf:changed',null)")
-    expect(items.first).to_contain_text('Phone copy (managed)')
+    expect(items.first.locator('.dt-phone-badge')).to_have_attribute('title','Phone copy (managed)')
+    expect(items.first).not_to_contain_text('Phone copy (managed)')
     click(items.first,'Remove from Shelf')
     expect(p.get_by_text('Save Copy…', exact=True)).to_be_visible()
     click(p.locator('.dt-confirm'),'Cancel')
@@ -200,11 +210,30 @@ def shelf(p):
     expect(items).to_have_count(9)
     assert p.evaluate("ops.find(([k,a])=>a.action==='merge')[1].ids")==['1','0']
     expect(p.locator('.dt-media-grid .dt-item')).to_have_count(8)
+    p.locator('.dt-items').evaluate('e=>e.scrollTop=e.scrollHeight')
+    assert p.evaluate("document.querySelector('.dt-items > .dt-item').getBoundingClientRect().bottom<=document.querySelector('.dt-foot').getBoundingClientRect().top")
     click(p.locator('.dt-items > .dt-item'),'Remove from Shelf')
     expect(items).to_have_count(8)
     click(p,'Clear All')
-    click(p,'Clear all items')
+    expect(p.locator('.dt-confirm')).to_be_visible()
+    click(p,'Cancel')
+    p.evaluate("files[0].pinned=files[0].bookmark=false;files.push({id:'gone',name:'missing.txt',missing:true});qa.emit('shelf:changed',null)")
+    expect(items).to_have_count(9)
+    click(p,'Clear All')
+    click(p,'Keep Phone Copies')
+    expect(items).to_have_count(1)
+    expect(items.locator('.dt-phone-badge')).to_be_visible()
+    click(p,'Clear All')
+    click(p.locator('.dt-confirm'),'Clear All')
     expect(items).to_have_count(0)
+    p.evaluate("files.push({id:'p',name:'pinned.txt',pinned:true},{id:'m',name:'missing.txt',missing:true});qa.emit('shelf:changed',null)")
+    click(p,'Clean Missing')
+    expect(items).to_have_count(1)
+    click(p,'Clear All')
+    expect(p.locator('.dt-confirm')).to_contain_text('pinned items kept')
+    click(p,'Clear Including Pinned')
+    expect(items).to_have_count(0)
+    assert not dialogs
 
 def clipboard(p):
     ready(p,'bar')
@@ -212,6 +241,10 @@ def clipboard(p):
     click(p,'Clipboard')
     items=p.locator('.dt-item')
     expect(items).to_have_count(8)
+    p.evaluate("clips[5].name='+92 300-1234567';qa.emit('clipboard:changed',null)")
+    for label in ['Call on Phone','WhatsApp','Open on Phone']:
+        click(p,label)
+    assert p.evaluate("['dial','whatsapp','open_on_phone'].every(a=>ops.some(([k,v])=>k==='clipboard_action'&&v.action===a))")
     click(p,'Images')
     expect(items).to_contain_text('Screenshot')
     click(p,'Copy')
@@ -278,6 +311,7 @@ try:
                 p=ctx.new_page()
                 errors=[]
                 p.on('pageerror',lambda e:errors.append(e.stack))
+                p.on('console',lambda m:errors.append(m.text) if m.type=='error' else None)
                 p.set_default_timeout(4000)
                 try:
                     fn(p)

@@ -91,6 +91,7 @@ export interface PhoneBridgeSnapshot {
   bt_verified: boolean;
   paired: PairedPhoneDevice | null;
   notifications: Array<{
+    can_reply?: boolean;
     id: string;
     app: string;
     title: string;

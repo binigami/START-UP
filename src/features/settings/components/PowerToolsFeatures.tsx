@@ -9,6 +9,7 @@ const tools = [
   ["mic_hotkey","Mute microphone","Alt+M"],
   ["pin_hotkey","Pin foreground window","Ctrl+Alt+T"],
   ["plain_paste_hotkey","Paste plain text","Ctrl+Alt+Shift+V · replaces clipboard formatting"],
+  ["push_selection_hotkey","Send selection to phone","Ctrl+Shift+C · falls back to current clipboard text"],
   ["caps_hud","Caps Lock HUD","Show a brief indicator on the Notch"],
   ["clean_tracking_links","Auto-clean tracking links","Remove tracking parameters from phone handoffs"]
 ,["media_unplug_autopause","Pause on headphone disconnect","Offer Resume for six seconds"],
@@ -36,7 +37,7 @@ export function PowerToolsFeatures({s,change}:{s:Settings;change:Patch}){
     <GlassToggle label="Screen-Share Safe Mode" hint="Hide previews and pause wallpaper until switched off or you quit" on={safe}
       change={value=>{if(isTauri())void sharePrivacy(value).then(setSafe).catch(()=>{});else setSafe(value)}}/>
     {tools.map(([key,label,hint],i)=><GlassToggle key={key} label={label} on={s[key]}
-      hint={[hint,i<3?live?.shortcuts[i]:i===3&&s.caps_hud&&live&&!live.caps?"Unavailable":""].filter(Boolean).join(" · ")}
+      hint={[hint,i<4?live?.shortcuts[i]:i===4&&s.caps_hud&&live&&!live.caps?"Unavailable":""].filter(Boolean).join(" · ")}
       change={v=>change({[key]:v})}/>)}
     {s.battery_alerts_enabled&&(["battery_low_alert_pct","battery_high_alert_pct"] as const).map((key,i)=><label key={key}>{i?"Charged":"Low"} · {s[key]}%
       <input type="range" min={i?51:1} max={i?100:49} value={s[key]} onChange={e=>change({[key]:Number(e.target.value)})}/></label>)}

@@ -136,6 +136,7 @@
       playback();api?.geometry(effectDuration()+60);
     },
     onModeChange:mode=>{if(mode)island.dataset.phoneMode=mode;else delete island.dataset.phoneMode;api?.geometry(effectDuration()+60)},
+    onEditChange:editing=>{if(editing)stopFold();else if(!over&&!island.matches(':hover'))scheduleFold()},
     onOpenFromPeek:async targetSubtab=>{if(!open)await expand('click',true);if(open){openTab('phone');if(targetSubtab)phoneHud.setSubtab?.(targetSubtab)}},
     onOpenClipboardVault:async()=>{if(!open)await expand('keyboard',true);if(open){openTab('phone');phoneHud.setSubtab?.('clipboard')}},
     onOpenNotifications:async()=>{if(!open)await expand('keyboard',true);if(open){openTab('alerts')}}
@@ -283,8 +284,8 @@
     suppressUntilLeave=over;collapse(reason);
   }
   function scheduleFold(){
-    stopFold();if(open&&!tools.hold&&!focusHud.editing&&!api.settings.bar_pin_open&&!api.menuOpen&&!api.dragging)
-      fold=setTimeout(()=>{if(!over&&!tools.hold&&!focusHud.editing&&!api.settings.bar_pin_open)collapse()},api.settings.auto_collapse_delay_ms);
+    stopFold();if(open&&!tools.hold&&!phoneHud.editing&&!focusHud.editing&&!api.settings.bar_pin_open&&!api.menuOpen&&!api.dragging)
+      fold=setTimeout(()=>{if(!over&&!tools.hold&&!phoneHud.editing&&!focusHud.editing&&!api.settings.bar_pin_open)collapse()},api.settings.auto_collapse_delay_ms);
   }
   function hover(inside,ctx){
     api=ctx;over=inside;tools.hover(inside);stopDwell();if(conversion?.active)return;

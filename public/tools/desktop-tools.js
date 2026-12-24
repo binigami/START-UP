@@ -34,19 +34,11 @@
  async function act(action,id){
  interact(true);
  try{
- if(current()==='shelf' && !action.startsWith('confirmed_') && ['remove','clear','clear_all'].includes(action)){
- const affected=rows.filter(r=>r.managed&&(action==='remove'?r.id===id:action==='clear_all'||(!r.pinned&&!r.bookmark)));
- if(affected.length){
- confirm=true;
- root.querySelectorAll('.dt-confirm,.dt-items,.dt-foot').forEach(el=>el.remove());
- const panel=node('div','dt-confirm');
- panel.append(node('span','','Delete '+affected.length+' managed phone file(s) from this PC?'),button('Cancel',back),
- button('Save Copy…',async()=>{try{for(const r of affected)if(!await call('save_copy',r.id))return;back();flash('Copy saved')}catch(e){flash(e)}}),
- button('Delete files',()=>act('confirmed_'+action,affected.map(r=>r.id))));
- root.append(panel);return
- }
+ if(current()==='shelf'&&action==='remove'&&rows.some(r=>r.id===id&&r.managed)){
+ confirm={id};render();schedule();return
  }
  const removed=await call(action,id);
+ if(['dial','whatsapp','open_on_phone'].includes(action)){flash('Sent to Phone');return}
  if(action==='clean'){flash(ClipboardView.cleanFeedback(removed));return}
  action=action.replace(/^confirmed_/,'');
  if(action==='remove'&&Array.isArray(id))id=id[0];
@@ -54,6 +46,7 @@
  if(action==='copy'||action==='drag'||action==='reveal'){if(action==='copy')flash('Copied');return}
  if(action==='merge'){selected=[];view='shelf'}
  confirm=false;await refresh();
+ if(view==='shelf'&&['clear','keep_managed'].includes(action)&&rows.length&&rows.every(r=>!r.missing&&(r.pinned||r.bookmark))){confirm=true;render();schedule()}
  }catch(e){flash(e)}finally{interact(false)}
  }
  function back(){
@@ -132,6 +125,26 @@
  if(tabs)ShelfView.tabs(ctx,header,downloads,value=>{downloads=value;render()});
  else header.append(node('b','dt-caption',view==='merge'?'Merge PDF':view==='shelf'?'Shelf':'Clipboard'));
  if(disabled(current())){root.append(button('Enable '+view+' in Settings',settings));return}
+ if(confirm&&view==='shelf'){
+ const panel=node('div','dt-confirm');
+ root.append(panel);
+ if(confirm.id){
+ const item=rows.find(r=>r.id===confirm.id);
+ if(!item){back();return}
+ panel.append(node('span','','Remove managed copy '+item.name+'?'),
+ button('Save Copy…',async()=>{try{if(await call('save_copy',item.id)){back();flash('Copy saved')}}catch(e){flash(e)}}),
+ button('Remove',()=>act('confirmed_remove',[item.id])),button('Cancel',back));return
+ }
+ const eligible=rows.filter(r=>r.missing||(!r.pinned&&!r.bookmark));
+ const pinned=!eligible.length;
+ const targets=pinned?rows:eligible;
+ const ids=targets.filter(r=>r.managed).map(r=>r.id);
+ panel.append(node('span','',pinned?rows.length+' pinned items kept':'Clear '+targets.length+' items'+(ids.length?' ('+ids.length+' managed phone copies)':'')+'?'));
+ if(ids.length)panel.append(node('small','','Also removes '+ids.length+' phone copies'));
+ panel.append(button(pinned?'Clear Including Pinned':'Clear All',()=>act(pinned?'confirmed_clear_all':'confirmed_clear',ids)));
+ if(ids.length&&!pinned)panel.append(button('Keep Phone Copies',()=>act('keep_managed')));
+ panel.append(button(pinned?'Done':'Cancel',back));return
+ }
  if(confirm){
  const panel=node('div','dt-confirm');
  panel.append(node('span','','Clear '+view+'?'),button('Cancel',back),button(view==='shelf'?'Keep saved':'Keep pinned',()=>act('clear')),button('Clear all items',()=>act('clear_all')));root.append(panel);return

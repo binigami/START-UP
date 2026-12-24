@@ -243,3 +243,22 @@ Only `notch` and `settings` receive full `phone:state` and `phone:updated` snaps
 - `phone:beam_progress`: `{ "transfer_id", "name", "sent_bytes", "total_bytes", "pct", "state": "sending" | "sent" | "failed" | "cancelled", "phone_name"?, "saved_path"?, "reason"? }`.
 - `phone:handoff`: `{ "op_id", "url", "title"?, "source_app"?, "domain"?, "timestamp_sec"?, "phone_name", "auto_opened": bool, "timestamp" }`.
 - `phone:call_state`: `{ "state": "ringing" | "active" | "disconnected_during_call" | "ended", "caller_name"?, "number_hint"?, "timestamp", "media_paused": bool }`.
+
+## Sprint 31A · Desktop to phone actions (v2)
+
+Use the existing authenticated encrypted JSON channel. No version change or offline retry is required. A missing `can_reply` on `notification_post` means false. Set it to true only while the notification has a usable reply action. The desktop hides replies in Safe Mode.
+
+| Direction | Example payload |
+| --- | --- |
+| Phone → PC | `{"type":"notification_post","id":"n1","app":"Chat","title":"Sam","text":"Ready?","timestamp":1770000000,"can_reply":true}` |
+| PC → Phone | `{"type":"notification_reply","op_id":"reply-1","id":"n1","text":"Yes"}` |
+| Phone → PC | `{"type":"notification_reply_ack","op_id":"reply-1","id":"n1","ok":true}` |
+| PC → Phone | `{"type":"phone_action","op_id":"phone-2","action":"dial","target":"+923001234567"}` |
+| PC → Phone | `{"type":"phone_action","op_id":"phone-3","action":"whatsapp","target":"+923001234567"}` |
+| Phone → PC | `{"type":"phone_action_ack","op_id":"phone-3","ok":false,"reason":"app_unavailable"}` |
+| PC → Phone | `{"type":"handoff_open","op_id":"link-4","url":"https://example.org/"}` |
+| Phone → PC | `{"type":"handoff_ack","op_id":"link-4","ok":true}` |
+
+Echo the exact opaque `op_id` and, for replies, the notification `id`. All three acknowledgments accept an optional string `reason`. Acknowledge success only after Android accepts the action. Reject stale notification IDs. Strip control characters and trim reply text, then require 1–1024 Unicode scalar values. Only `dial` and `whatsapp` are valid. The wire target is an optional leading plus followed by 7–15 ASCII digits. Open the dialer or WhatsApp conversation for user completion. Never treat the target as a URI.
+
+Links use HTTP(S) only, up to 2048 characters, with tracking parameters removed when enabled. Selection push uses the existing `clipboard_push` and clipboard acknowledgment. Unknown operations on older peers can time out. The desktop waits eight seconds for reply, phone action or handoff acknowledgment and drops pending operations on session loss or revocation.

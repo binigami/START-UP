@@ -71,7 +71,7 @@ export type Accent = keyof typeof accentNames;
 export type Tab = "bar" | "bar_menu" | "dock" | "wheel" | "skins" | "wallpaper" | "widgets" | "taskbar" | "system" | "about" | "shortcuts" | "features";
 export type ShellPreset = "clr"|"pil"|"spl"|"shf"|"prm";
 export interface Settings extends MenuSettings,ShelfSettings,ClipboardSettings,MediaSettings,FocusSettings,PhoneSettings,SkinSettings,WallpaperSettings,WidgetSettings,TaskbarSettings,ScreenToolsSettings {
-  mic_hotkey:boolean; pin_hotkey:boolean; plain_paste_hotkey:boolean; caps_hud:boolean; clean_tracking_links:boolean; media_unplug_autopause:boolean; battery_alerts_enabled:boolean; battery_low_alert_pct:number; battery_high_alert_pct:number; awake_until:number;
+  mic_hotkey:boolean; pin_hotkey:boolean; push_selection_hotkey:boolean; plain_paste_hotkey:boolean; caps_hud:boolean; clean_tracking_links:boolean; media_unplug_autopause:boolean; battery_alerts_enabled:boolean; battery_low_alert_pct:number; battery_high_alert_pct:number; awake_until:number;
   bar_shell_preset:ShellPreset|null;
   dock_shell_preset:ShellPreset|null;
   surface_crossfade_ms:number;
@@ -161,7 +161,7 @@ export interface Display {
   scale: number;
 }
 export const defaults: Settings = {
-  mic_hotkey:true, pin_hotkey:true, plain_paste_hotkey:true, caps_hud:true, clean_tracking_links:true, media_unplug_autopause:true, battery_alerts_enabled:true, battery_low_alert_pct:15, battery_high_alert_pct:85, awake_until:0,
+  mic_hotkey:true, pin_hotkey:true, push_selection_hotkey:false, plain_paste_hotkey:true, caps_hud:true, clean_tracking_links:true, media_unplug_autopause:true, battery_alerts_enabled:true, battery_low_alert_pct:15, battery_high_alert_pct:85, awake_until:0,
   ...mediaDefaults,...shelfDefaults,...clipboardDefaults,...focusDefaults,...phoneDefaults,...skinDefaults,...wallpaperDefaults,...widgetsDefaults,...taskbarDefaults,...screenToolsDefaults,
   ...menuDefaults,
   bar_shell_preset:null,dock_shell_preset:null,surface_crossfade_ms:300,

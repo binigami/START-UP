@@ -51,12 +51,16 @@ pub fn configure(app: &AppHandle, a: &Settings, b: &Settings) {
         a.mic_hotkey,
         a.pin_hotkey,
         a.plain_paste_hotkey,
+        a.push_selection_hotkey,
+        a.phone_bridge_enabled,
         a.caps_hud,
         a.awake_until,
     ) != (
         b.mic_hotkey,
         b.pin_hotkey,
         b.plain_paste_hotkey,
+        b.push_selection_hotkey,
+        b.phone_bridge_enabled,
         b.caps_hud,
         b.awake_until,
     ) {

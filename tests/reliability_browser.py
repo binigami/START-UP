@@ -181,7 +181,7 @@ def exercise(browser, url, width, height):
     wait_for(p, "document.querySelector('#bar-video').dataset.lvState==='palette' && !document.querySelector('video')")
     close(p)
     assert not errors, errors
-    print(f"PASS {width}x{height}: black still → green playing frame → cached collapsed tint; zero console errors/CSP violations")
+    print(f"PASS {width}x{height}: black still -> green playing frame -> cached collapsed tint; zero console errors/CSP violations")
 
 
 if __name__ == "__main__":

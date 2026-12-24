@@ -88,6 +88,8 @@ pub enum TransportKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhoneNotification {
+    #[serde(default)]
+    pub can_reply: bool,
     pub id: String,
     pub app: String,
     pub title: String,
@@ -260,7 +262,32 @@ pub enum BridgeMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         preview: Option<String>,
     },
+    NotificationReply {
+        op_id: String,
+        id: String,
+        text: String,
+    },
+    NotificationReplyAck {
+        op_id: String,
+        id: String,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    PhoneAction {
+        op_id: String,
+        action: String,
+        target: String,
+    },
+    PhoneActionAck {
+        op_id: String,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     NotificationPost {
+        #[serde(default)]
+        can_reply: bool,
         id: String,
         app: String,
         title: String,

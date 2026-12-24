@@ -481,6 +481,78 @@
       }
     }
 
+    let editor = null;
+    const safe = () => document.documentElement.classList.contains('share-safe');
+    function replyButton(parent, n, peek = false) {
+      if (!n.can_reply || !n.id || n.source === 'pc' || safe()) return;
+      const b = el('button', peek ? 'ph-peek-copy-btn' : 'ph-btn ph-btn-sm', 'Reply');
+      b.dataset.reply = 'true';
+      b.onclick = async e => {
+        e.stopPropagation();
+        if (peek) {
+          clearPeek(true);
+          await hooks.onOpenFromPeek?.('notifications');
+        }
+        if (!active || safe()) return;
+        notifFilter = 'phone';
+        const form = el('div', 'ph-reply');
+        const input = el('input');
+        input.placeholder = 'Reply to ' + (n.title || n.app || 'phone');
+        input.setAttribute('aria-label', 'Reply');
+        const send = el('button','ph-btn ph-btn-sm','Send');
+        const status = el('span');
+        status.role = 'status';
+        const cancel = el('button','ph-btn ph-btn-sm','×');
+        cancel.title = 'Cancel reply';
+        cancel.onclick = endReply;
+        input.onkeydown = ev => {
+          ev.stopPropagation();
+          if (ev.key === 'Enter' && !ev.isComposing) send.click();
+          if (ev.key === 'Escape') endReply();
+        };
+        send.onclick = async () => {
+          const text = input.value.trim();
+          if (!text || [...text].length > 1024) { status.textContent = 'Enter 1–1024 characters'; return; }
+          if (safe()) return endReply();
+          send.disabled = input.disabled = true;
+          status.textContent = 'Sending…';
+          try {
+            await native.core.invoke('phone_bridge_action',{action:'notification_reply',id:n.id,text,offset:null});
+            status.textContent = 'Sent';
+            setTimeout(() => { if (editor === form) endReply(); }, 1300);
+          } catch (err) {
+            status.textContent = String(err);
+            input.disabled = send.disabled = false;
+            input.focus();
+          }
+        };
+        form.append(input,send,status,cancel);
+        editor = form;
+        editor.dataset.notificationId = n.id;
+        hooks.onEditChange?.(true);
+        render();
+        input.focus();
+      };
+      parent.append(b);
+    }
+    function endReply() {
+      editor = null;
+      render();
+      hooks.onEditChange?.(false);
+    }
+    function openOnPhone(parent, text) {
+      if (!/^https?:\/\/[^\s]+$/i.test(text?.trim() || '') || safe()) return;
+      const b = el('button','ph-btn ph-btn-sm','Open on Phone');
+      b.onclick = async e => {
+        e.stopPropagation();
+        try {
+          await native.core.invoke('phone_bridge_action',{action:'open_on_phone',text,id:null,offset:null});
+          flash('Opened on Phone');
+        } catch (err) { flash(String(err)); }
+      };
+      parent.append(b);
+    }
+
     function renderActivePeek(item) {
       const island = document.getElementById('island');
       const opener = document.getElementById('bar-opener');
@@ -590,6 +662,7 @@
         if (item.id && item.source !== 'pc') void dispatch('dismiss_notification', { id: item.id });
         advancePeekQueue();
       };
+      replyButton(rightCol,item,true);
       rightCol.append(dismiss);
 
       peek.addEventListener('pointerenter', () => peekHover(true));
@@ -702,6 +775,9 @@
           : state.phone_clipboard_history,
         ringing: typeof next.ringing === 'boolean' ? next.ringing : state.ringing,
       };
+      if (safe()) editor = null;
+      if (next.connection && next.connection.status !== 'connected') editor = null;
+      if (editor && Array.isArray(next.notifications) && !next.notifications.some(n => n.id === editor.dataset.notificationId && n.can_reply)) editor = null;
       if (next.ring_error) flash(next.ring_error);
       if (state.connection?.status !== 'unpaired') qrEnlarged = false;
       if (state.connection?.status === 'unpaired') {
@@ -936,6 +1012,11 @@
 
       function renderUnifiedNotificationsView(phoneLabel) {
         const wrap = el('div', 'ph-notif-wrap');
+        if (editor && !safe()) {
+          wrap.append(editor);
+          const field = editor.querySelector('input');
+          queueMicrotask(() => { if (field.isConnected) field.focus(); });
+        }
         const allItems = unifiedNotifications();
         const pcCount = (state.pc_notifications || []).length;
         const phoneCount = (state.notifications || []).length;
@@ -998,6 +1079,7 @@
             copyBtn.title = link.url;
             copyBtn.onclick = () => void dispatch('copy_handoff_url', { text: link.url });
             row.append(label, openBtn, copyBtn);
+            openOnPhone(row,link.url);
             list.append(row);
           }
         }
@@ -1035,7 +1117,10 @@
             dis.setAttribute('aria-label', 'Dismiss notification');
             dis.dataset.phoneDismiss = n.id;
             dis.onclick = () => void dispatch('dismiss_notification', { id: n.id });
-            item.append(icon, copy, dis);
+            item.append(icon, copy);
+            openOnPhone(copy,n.text);
+            replyButton(item,n);
+            item.append(dis);
             list.append(item);
           }
         }
@@ -1315,6 +1400,7 @@
       sendClip.dataset.phoneAction = 'send_clipboard';
       sendClip.onclick = () => void dispatch('send_clipboard');
       clipActions.append(sendClip);
+      if (!state.last_clipboard?.sensitive) openOnPhone(clipActions,state.last_clipboard?.text);
 
       if (state.last_clipboard?.id && state.last_clipboard.direction !== 'from_pc') {
         const latestId = state.last_clipboard.id;
@@ -1338,6 +1424,7 @@
         b.setAttribute('aria-selected', String(subtab === id));
         b.append(el('span', '', label), el('b', 'ph-count', String(count)));
         b.onclick = () => {
+          editor = null;
           subtab = id;
           render();
         };
@@ -1422,6 +1509,7 @@
               e.stopPropagation();
               void dispatch('copy_phone_clipboard', { id: entry.id });
             };
+            if (!entry.sensitive) openOnPhone(row,entry.text);
             row.append(copyPcBtn);
             list.append(row);
           }
@@ -1523,6 +1611,7 @@
     function close() {
       if (!active) return;
       active = false;
+      editor = null;
       const wasAlerts = alertsOnly;
       alertsOnly = false;
       qrEnlarged = false;
@@ -1538,6 +1627,7 @@
     }
 
     function back() {
+      if(editor) return endReply();
       const tab = alertsOnly ? 'alerts' : 'phone';
       close();
       host.querySelector('[data-kind="' + tab + '"]')?.focus({ preventScroll: true });
@@ -1586,6 +1676,7 @@
         text: n.text || '',
         timestamp: n.timestamp,
         id: n.id,
+        can_reply:n.can_reply,
         icon_b64: n.icon_b64,
         accent_hex: n.accent_hex,
         isClipboard: false,
@@ -1724,6 +1815,7 @@
       clearPeek,
       peekHover,
       destroy,
+      get editing() { return !!editor?.isConnected; },
       get active() { return active; },
     };
   }

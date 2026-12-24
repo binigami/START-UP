@@ -38,6 +38,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+
+// A reply must match both the operation and the original notification.
+type PendingActions = std::collections::HashMap<(String, String), Sender<Result<(), String>>>;
 use transport::{ConnectionState, TransportReadiness, DISCONNECTED_MESSAGE};
 
 const MAX_NOTIFICATIONS: usize = 30;
@@ -110,6 +113,7 @@ pub(crate) struct InnerState {
     pub(crate) connection: ConnectionState,
     pub(crate) transports: TransportReadiness,
     pub(crate) bt_verified: bool,
+    pending_actions: PendingActions,
     pub(crate) notifications: Vec<PhoneNotification>,
     pub(crate) gallery: Vec<GalleryThumb>,
     pub(crate) gallery_has_more: bool,
@@ -278,7 +282,22 @@ impl InnerState {
             .unwrap_or_else(|| "Phone".into())
     }
 
+    fn resolve_action(&mut self, op: String, id: String, ok: bool, reason: Option<String>) {
+        if let Some(tx) = self.pending_actions.remove(&(op, id)) {
+            let _ = tx.send(if ok {
+                Ok(())
+            } else {
+                Err(reason
+                    .unwrap_or_else(|| "Phone declined request".into())
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(100)
+                    .collect())
+            });
+        }
+    }
     fn clear_session_data(&mut self) {
+        self.pending_actions.clear();
         self.file_beams.fail_all("Revoked", "Phone");
         self.incoming_beams.clear_all();
         self.call_tracker = CallAutopauseTracker::default();
@@ -467,7 +486,25 @@ impl InnerState {
                 self.clipboard.resolve_ack(op_id, ok);
                 IncomingEffect::None
             }
+            BridgeMessage::NotificationReplyAck {
+                op_id,
+                id,
+                ok,
+                reason,
+            } if op_id.starts_with("reply-") => {
+                self.resolve_action(op_id, id, ok, reason);
+                IncomingEffect::None
+            }
+            BridgeMessage::PhoneActionAck { op_id, ok, reason } if op_id.starts_with("phone-") => {
+                self.resolve_action(op_id, String::new(), ok, reason);
+                IncomingEffect::None
+            }
+            BridgeMessage::HandoffAck { op_id, ok, reason } if op_id.starts_with("link-") => {
+                self.resolve_action(op_id, String::new(), ok, reason);
+                IncomingEffect::None
+            }
             BridgeMessage::NotificationPost {
+                can_reply,
                 id,
                 app,
                 title,
@@ -480,6 +517,7 @@ impl InnerState {
                     return IncomingEffect::None;
                 }
                 let notif = PhoneNotification {
+                    can_reply,
                     id,
                     app: app.chars().take(64).collect(),
                     title: title.chars().take(160).collect(),
@@ -633,7 +671,7 @@ impl InnerState {
                         "title":title.as_deref().unwrap_or_default().chars().take(180).collect::<String>(),"timestamp_sec":timestamp_sec}));
                     self.pending_handoffs.truncate(10);
                     IncomingEffect::HandoffOpen {
-                        removed:crate::link_cleaner::removed(&url,&clean_url),
+                        removed: crate::link_cleaner::removed(&url, &clean_url),
                         op_id,
                         url: clean_url,
                         title: title
@@ -704,6 +742,75 @@ impl InnerState {
     }
 }
 
+pub(crate) fn send_action(
+    app: &AppHandle,
+    action: &str,
+    id: &str,
+    text: &str,
+) -> Result<(), String> {
+    if !crate::shelf::config(app).phone_bridge_enabled || crate::safe_mode::active() {
+        return Err("Phone actions unavailable".into());
+    }
+    let bridge = app.state::<PhoneBridge>();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let key = {
+        let mut g = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.config.paired.is_none() || !matches!(g.connection, ConnectionState::Connected { .. }) {
+            return Err("Phone not connected".into());
+        }
+        if g.pending_actions.len() >= 16 {
+            return Err("Phone busy".into());
+        }
+        let prefix = match action {
+            "notification_reply" => "reply",
+            "open_on_phone" => "link",
+            _ => "phone",
+        };
+        let op_id = g.next_continuity_op_id(prefix);
+        let key = (
+            op_id.clone(),
+            if prefix == "reply" {
+                id.to_owned()
+            } else {
+                String::new()
+            },
+        );
+        let msg = match action {
+            "notification_reply" => {
+                if !g.notifications.iter().any(|n| n.id == id && n.can_reply) {
+                    return Err("Reply unavailable".into());
+                }
+                BridgeMessage::NotificationReply {
+                    op_id,
+                    id: id.into(),
+                    text: continuity::reply_text(text)?,
+                }
+            }
+            "open_on_phone" => continuity::outbound_link(op_id, text.trim())?,
+            _ => BridgeMessage::PhoneAction {
+                op_id,
+                action: action.into(),
+                target: continuity::phone_target(action, text)?,
+            },
+        };
+        g.outbound_tx
+            .as_ref()
+            .ok_or("Phone not connected")?
+            .send(msg)
+            .map_err(|_| "Phone not connected")?;
+        g.pending_actions.insert(key.clone(), tx);
+        key
+    };
+    let result = rx.recv_timeout(std::time::Duration::from_secs(8));
+    bridge
+        .inner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .pending_actions
+        .remove(&key);
+    result.map_err(|_| "No phone confirmation")?
+}
+
 impl PhoneBridge {
     pub fn load(config_dir: &Path) -> Self {
         let (config, config_path) = PairingConfig::load_or_create(config_dir);
@@ -728,6 +835,7 @@ impl PhoneBridge {
                 connection: initial_conn,
                 transports,
                 bt_verified: false,
+                pending_actions: Default::default(),
                 notifications: Vec::new(),
                 gallery: Vec::new(),
                 gallery_has_more: false,
@@ -770,6 +878,7 @@ impl PhoneBridge {
         guard.worker_running = false;
         guard.pairing_leases.clear();
         guard.outbound_tx = None;
+        guard.pending_actions.clear();
         guard.file_beams.fail_all("Session revoked", "Phone");
         guard.incoming_beams.clear_all();
         guard.call_tracker = CallAutopauseTracker::default();
@@ -800,6 +909,7 @@ impl PhoneBridge {
                 guard.session_generation = guard.session_generation.wrapping_add(1);
                 guard.worker_running = false;
                 guard.outbound_tx = None;
+                guard.pending_actions.clear();
                 self.wake.notify_all();
                 return;
             }
@@ -905,6 +1015,63 @@ fn paste_entry_restore_safe(
         }),
     );
     Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn push_selection(app: &AppHandle) -> Result<(), String> {
+    let bridge = app.state::<PhoneBridge>();
+    let settings = crate::shelf::config(app);
+    if !settings.phone_bridge_enabled
+        || !settings.push_selection_hotkey
+        || crate::safe_mode::active()
+    {
+        return Err("Phone push unavailable".into());
+    }
+    let generation = {
+        let g = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.config.paired.is_none()
+            || g.outbound_tx.is_none()
+            || !matches!(g.connection, ConnectionState::Connected { .. })
+        {
+            return Err("Phone not connected".into());
+        }
+        g.session_generation
+    };
+    let text = crate::platform::windows::transfer::selection_text()?;
+    if text.len() > MAX_CLIPBOARD_BYTES {
+        return Err("Selection too large".into());
+    }
+    let (op, rx) = {
+        let mut g = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if generation != g.session_generation || crate::safe_mode::active() {
+            return Err("Phone not connected".into());
+        }
+        let tx = g.outbound_tx.clone().ok_or("Phone not connected")?;
+        let (op, rx) = g.clipboard.register_outbound_op();
+        if tx
+            .send(BridgeMessage::ClipboardPush {
+                sensitive: looks_sensitive_clip(&text),
+                text,
+                timestamp: unix_now(),
+                op_id: Some(op.clone()),
+            })
+            .is_err()
+        {
+            g.clipboard.cancel_outbound_op(&op);
+            return Err("Phone not connected".into());
+        }
+        (op, rx)
+    };
+    if rx.recv_timeout(CLIPBOARD_ACK_TIMEOUT) == Ok(true) {
+        return Ok(());
+    }
+    bridge
+        .inner
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clipboard
+        .cancel_outbound_op(&op);
+    Err("Phone did not confirm".into())
 }
 
 /// Invoked from the Windows `Ctrl+Shift+V` global hotkey thread.
@@ -1244,6 +1411,20 @@ pub async fn phone_bridge_action(
                 }
                 bridge.ensure_worker(&app, true);
             }
+        }
+        "notification_reply" | "open_on_phone" | "dial" | "whatsapp" => {
+            let handle = app.clone();
+            let name = act.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                send_action(
+                    &handle,
+                    &name,
+                    &id.unwrap_or_default(),
+                    &text.unwrap_or_default(),
+                )
+            })
+            .await
+            .map_err(|_| "Phone task interrupted")??;
         }
         "send_clipboard" => {
             let clip_text = match text {
@@ -2145,6 +2326,7 @@ mod tests {
             guard.apply_incoming(
                 1,
                 BridgeMessage::NotificationPost {
+                    can_reply: true,
                     id: id.into(),
                     app: "Chat".into(),
                     title: "Msg".into(),
@@ -2254,14 +2436,71 @@ mod tests {
     }
 
     #[test]
+    fn reply_matching() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = PhoneBridge::load(dir.path());
+        let mut state = bridge.inner.lock().unwrap();
+        let (tx, rx) = mpsc::channel();
+        state
+            .pending_actions
+            .insert(("reply-7".into(), "n1".into()), tx);
+        for id in ["n2", "n1"] {
+            state.apply_incoming(
+                0,
+                BridgeMessage::NotificationReplyAck {
+                    op_id: "reply-7".into(),
+                    id: id.into(),
+                    ok: false,
+                    reason: Some("expired".into()),
+                },
+                TransportKind::Wifi,
+                false,
+                true,
+            );
+            if id == "n2" {
+                assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)))
+            }
+        }
+        assert_eq!(rx.try_recv().unwrap(), Err("expired".into()));
+    }
+    #[test]
+    fn reply_wire() {
+        let legacy:BridgeMessage=serde_json::from_value(serde_json::json!({"type":"notification_post","app":"Chat","id":"1","text":"Hello","title":"Sam","timestamp":1})).unwrap();
+        assert!(matches!(
+            legacy,
+            BridgeMessage::NotificationPost {
+                can_reply: false,
+                ..
+            }
+        ));
+        for raw in [
+            serde_json::json!({"type":"notification_reply","id":"n","op_id":"r","text":"hello"}),
+            serde_json::json!({"type":"notification_reply_ack","id":"n","op_id":"r","ok":true}),
+        ] {
+            let msg: BridgeMessage = serde_json::from_value(raw.clone()).unwrap();
+            assert_eq!(serde_json::to_value(msg).unwrap(), raw);
+        }
+    }
+    #[test]
     fn session_generation_guard_and_clipboard_op_id_matching() {
         let dir = tempfile::tempdir().unwrap();
         let bridge = PhoneBridge::load(dir.path());
+        let (reply_tx, reply_rx) = mpsc::channel();
+        bridge
+            .inner
+            .lock()
+            .unwrap()
+            .pending_actions
+            .insert(("reply-1".into(), "n".into()), reply_tx);
         let gen_before = bridge.inner.lock().unwrap().session_generation;
         bridge.stop_workers(false);
         let mut guard = bridge.inner.lock().unwrap();
         let sgen = guard.session_generation;
         assert_ne!(sgen, gen_before);
+        assert!(matches!(
+            reply_rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
 
         let (tx1, rx1) = mpsc::channel();
         let (tx2, rx2) = mpsc::channel();
@@ -2409,7 +2648,15 @@ mod tests {
         assert_eq!(inbox.len(), 10);
         assert_eq!(inbox[0]["op_id"], "11");
         assert_eq!(inbox[9]["op_id"], "2");
+        let (tx, rx) = std::sync::mpsc::channel();
+        state
+            .pending_actions
+            .insert(("reply-1".into(), "id".into()), tx);
         state.clear_session_data();
+        assert!(matches!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
         assert!(state.pending_handoffs.is_empty());
     }
 

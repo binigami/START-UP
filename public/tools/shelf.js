@@ -83,7 +83,10 @@
  const title=button(item.name,()=>act('copy',item.id));title.disabled=item.missing;title.classList.add('dt-name');
  const cover=node('span','dt-photo');thumb(cover,item,ctx,obs);const label=node('span','',item.name);label.dir='auto';
  title.replaceChildren(cover);if(!preview||!ctx.settings.shelf_show_thumbnails)title.append(label);draggable(title,item,ctx);row.append(title);
- row.append(node('small','',item.managed?'Phone copy (managed)':'Linked file'));
+ if(!preview||item.managed){
+ const badge=node('small',preview?'dt-phone-badge':'dt-owner',item.managed?(preview?'Phone':'Phone copy'):'Linked file');
+ badge.title=item.managed?'Phone copy (managed)':'Linked file';row.append(badge)
+ }
  if(!preview&&(item.missing||item.origin==='download'))row.append(node('small','',item.missing?'Missing':'Download'));
  const actions=node('div','dt-actions');
  for(const [k,name,glyph] of [['pin',item.pinned?'Unpin':'Pin','pin'],['bookmark',item.bookmark?'Unbookmark':'Bookmark','bookmark'],['merge','Merge into PDF','merge'],['copy','Copy file','copy'],['reveal','Reveal in Explorer','reveal'],['remove','Remove from Shelf','remove']]){
@@ -94,6 +97,7 @@
  row.append(actions);(preview?grid:list).append(row)
  }
  for(const k of ['All','Bookmarks']){const b=button(k,()=>setFilter(k));b.dataset.active=String(k===filter);foot.append(b)}
+ if(rows.some(r=>r.missing))foot.append(button('Clean Missing',()=>act('clean_missing')));
  if(rows.some(r=>(r.image||/\.pdf$/i.test(r.name))&&!r.missing))foot.append(button('Merge into PDF',()=>picker()))
  }
  function tabs({node,button},header,current,select){

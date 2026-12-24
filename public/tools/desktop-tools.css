@@ -45,7 +45,8 @@
 .dt-foot{font-size:11px;justify-content:space-between}
 .dt-search{width:26%;background:#ffffff0d;cursor:text}
 .dt-confirm{grid-row:2 / -1;flex-wrap:wrap;justify-content:center}
-.dt-confirm button:last-child{color:#ff9288}
+.dt-confirm button{background:#ffffff0e;border:1px solid #ffffff14}
+.dt-confirm button:is([title="Clear All"],[title="Remove"],[title="Clear Including Pinned"],[title="Clear all items"]){color:#ffb1ab;background:#de524929}
 .dt-flash,.dt-notice{position:absolute;left:10%;right:10%;bottom:8px;border-radius:14px;background:#171920;padding:6px;text-align:center;z-index:5;pointer-events:none}
 .dt-notice{inset:0;display:grid;place-items:center;color:#fff;font:600 14px "Segoe UI";animation:dt-notice .8s ease both;border-radius:inherit}
 .dt-empty{display:grid;place-items:center;height:100%;opacity:.6}
@@ -68,3 +69,16 @@
 .clip:has(#bar-menu:is([data-media=true],[data-tools]))>.bar-stats{display:none}
 .clip:has(>.bar-stats:not([hidden])) #bar-menu:is([data-media=true],[data-tools]){bottom:0}
 .sc-foot .sc-back{margin-right:auto}
+.dt-item:has(.dt-chips){flex-wrap:wrap}
+.dt-chips{display:flex;flex-basis:100%;gap:4px}
+.dt-chips button{background:#ffffff12;border-radius:12px}
+
+.dt-items{overflow-y:auto;padding-bottom:12px;box-sizing:border-box}
+.dt-foot{min-height:0;white-space:nowrap}
+.dt-foot:has([title="Clean Missing"]) button{padding-inline:3px;font-size:10px}
+.dt-item .dt-phone-badge,.dt-owner{border-radius:6px;padding:2px 4px;background:#121824cc;color:#dbedff;white-space:nowrap}
+.dt-media-tile .dt-phone-badge{position:absolute;top:2px;left:2px;font-size:9px}
+.dt-media-tile:is(:hover,:focus-within) .dt-phone-badge{visibility:hidden}
+.dt-media-grid .dt-actions{background:linear-gradient(#10131ac9,#080b10f2)}
+.dt-confirm{background:#ffffff0d;border:1px solid #ffffff20;border-radius:12px;padding:4px;overflow:auto;overflow-wrap:anywhere}
+.dt-confirm span{width:100%;text-align:center}

@@ -87,7 +87,7 @@ pub(crate) enum IncomingEffect {
         phone_name: String,
     },
     HandoffOpen {
-        removed:usize,
+        removed: usize,
         op_id: String,
         url: String,
         title: Option<String>,
@@ -547,6 +547,7 @@ pub(crate) fn run_bridge_worker(
     let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
     if guard.worker_generation == gen_id {
         guard.worker_running = false;
+        guard.pending_actions.clear();
         guard.outbound_tx = None;
         guard.clipboard.fail_all_pending_acks();
         guard.pending_gallery_fetches.clear_all();
@@ -763,6 +764,7 @@ fn serve_connected_stream(
         if guard.worker_generation != gen_id || guard.session_generation != session_gen {
             return SessionExit::Shutdown;
         }
+        guard.pending_actions.clear();
         guard.outbound_tx = Some(tx.clone());
     }
 
@@ -964,6 +966,7 @@ fn serve_connected_stream(
     {
         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.worker_generation == gen_id && guard.session_generation == session_gen {
+            guard.pending_actions.clear();
             guard.outbound_tx = None;
             guard.pending_ring = None;
             guard.ringing = false;
@@ -1297,6 +1300,7 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                 "notch:notification",
                 serde_json::json!({
                     "id": notif.id,
+                    "can_reply":notif.can_reply,
                     "source": "phone",
                     "app": notif.app,
                     "title": notif.title,
@@ -1354,7 +1358,13 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
             let cfg = crate::shelf::config(app);
             emit_state(app, inner);
             crate::usage_receipt::add(app, crate::usage_receipt::Metric::Links, 1);
-            if removed>0{crate::usage_receipt::add(app,crate::usage_receipt::Metric::Stripped,removed as u64)}
+            if removed > 0 {
+                crate::usage_receipt::add(
+                    app,
+                    crate::usage_receipt::Metric::Stripped,
+                    removed as u64,
+                )
+            }
             let domain = extract_handoff_domain(&url);
             if cfg.phone_auto_open_links {
                 match crate::platform::launcher::open_url(&url) {
