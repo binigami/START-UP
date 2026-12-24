@@ -63,6 +63,16 @@ const handlePhoneMock = async (cmd, args = {}, fallback) => {
   if (cmd === 'phone_bridge_qr_svg') {
     return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" shape-rendering="crispEdges"><rect width="21" height="21" fill="#ffffff"/><path fill="#0b0e16" d="M2,2h5v5h-5zM14,2h5v5h-5zM2,14h5v5h-5zM8,8h5v5h-5z"/></svg>';
   }
+  if (cmd === 'phone_pick_save_folder') {
+    window.phoneOps.push({ action: 'phone_pick_save_folder', reset: !!args.reset });
+    const picked = args.reset ? '' : 'D:\\\\FromPhone';
+    qa.publish({ phone_save_folder_path: picked });
+    return picked;
+  }
+  if (cmd === 'phone_open_save_folder') {
+    window.phoneOps.push({ action: 'phone_open_save_folder' });
+    return null;
+  }
   if (cmd === 'phone_bridge_action') {
     window.phoneOps.push(args);
     if (args.action === 'dismiss_notification' && args.id) {
@@ -530,6 +540,27 @@ def test_settings_phone_bridge(page):
 
     clip_toggle.click()
     expect(clip_toggle).to_have_attribute("aria-checked", "true")
+
+    # Step 27B-1: Received Files Destination card (always-on Shelf + optional dedicated PC folder)
+    dest_card = page.locator("[data-phone-received-dest='true']")
+    expect(dest_card).to_be_visible()
+    expect(dest_card).to_contain_text("Received files always appear on your PC File Shelf.")
+    folder_toggle = dest_card.get_by_role("switch", name="Also copy to a dedicated PC folder")
+    expect(folder_toggle).to_have_attribute("aria-checked", "false")
+    expect(dest_card.locator("[data-phone-folder-controls='true']")).to_have_count(0)
+    folder_toggle.click()
+    expect(folder_toggle).to_have_attribute("aria-checked", "true")
+    expect(dest_card.locator("[data-phone-folder-controls='true']")).to_be_visible()
+    open_folder_btn = dest_card.get_by_role("button", name="Open Folder")
+    expect(open_folder_btn).to_be_disabled()
+    dest_card.get_by_role("button", name="Choose Folder…").click()
+    expect(dest_card.locator("[data-phone-folder-path='true']")).to_have_text("D:\\FromPhone")
+    expect(open_folder_btn).to_be_enabled()
+    open_folder_btn.click()
+    assert page.evaluate(
+        "window.phoneOps.some(o => o.action === 'phone_open_save_folder')"
+    ), "Expected Open Folder to invoke phone_open_save_folder"
+
     assert page.evaluate("qa.csp") == [], "CSP violation detected"
 
 

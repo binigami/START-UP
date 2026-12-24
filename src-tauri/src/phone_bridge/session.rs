@@ -2,9 +2,15 @@
 //! and side-effect dispatching.
 
 use super::{
-    continuity::{extract_handoff_domain, BeamWireStep, CallMediaCommand, FileBeamProgress},
+    continuity::{
+        extract_handoff_domain, BeamWireStep, CallMediaCommand, CompletedIncomingBeam,
+        FileBeamProgress,
+    },
     emit_state,
-    gallery_store::{validate_image_magic, write_gallery_noclobber},
+    gallery_store::{
+        copy_file_to_folder_noclobber, deliver_received_file_to_disk, validate_image_magic,
+        write_gallery_noclobber,
+    },
     host_bt_mac,
     pairing::{OtpAttemptOutcome, PairedDevice, OTP_LOCKOUT_COOLDOWN_SECS, STARTUP_SPP_UUID},
     probe_transport_readiness,
@@ -33,7 +39,7 @@ use std::{
 };
 use tauri::{AppHandle, Emitter};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) enum IncomingEffect {
     None,
     Updated,
@@ -72,6 +78,14 @@ pub(crate) enum IncomingEffect {
         reason: String,
     },
     BeamProgress(FileBeamProgress),
+    IncomingBeamRejected {
+        transfer_id: String,
+        reason: String,
+    },
+    CompleteIncomingBeam {
+        beam: CompletedIncomingBeam,
+        phone_name: String,
+    },
     HandoffOpen {
         op_id: String,
         url: String,
@@ -804,7 +818,7 @@ fn serve_connected_stream(
                         cfg.phone_notifications_enabled,
                     )
                 };
-                let is_unpaired = effect == IncomingEffect::Unpaired;
+                let is_unpaired = matches!(effect, IncomingEffect::Unpaired);
                 handle_effect(app, inner, effect);
                 if is_unpaired {
                     Some(SessionExit::Unpaired)
@@ -868,6 +882,45 @@ fn serve_connected_stream(
                         };
                         handle_effect(app, inner, effect);
                     }
+                    Some("file_beam_chunk") => {
+                        let transfer_id = header
+                            .get("transfer_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let index = header
+                            .get("index")
+                            .and_then(|v| v.as_u64())
+                            .and_then(|v| u32::try_from(v).ok());
+                        let effect = {
+                            let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                            if guard.worker_generation != gen_id
+                                || guard.session_generation != session_gen
+                            {
+                                return Some(SessionExit::Shutdown);
+                            }
+                            match index {
+                                Some(idx) => {
+                                    match guard.incoming_beams.push_chunk(&transfer_id, idx, &payload) {
+                                        Ok(Some(beam)) => IncomingEffect::CompleteIncomingBeam {
+                                            beam,
+                                            phone_name: guard.connected_phone_name(),
+                                        },
+                                        Ok(None) => IncomingEffect::None,
+                                        Err(reason) => IncomingEffect::IncomingBeamRejected {
+                                            transfer_id,
+                                            reason,
+                                        },
+                                    }
+                                }
+                                None => IncomingEffect::IncomingBeamRejected {
+                                    transfer_id,
+                                    reason: "Missing chunk index".into(),
+                                },
+                            }
+                        };
+                        handle_effect(app, inner, effect);
+                    }
                     _ => {}
                 }
                 None
@@ -887,6 +940,7 @@ fn serve_connected_stream(
             guard.ringing = false;
             guard.clipboard.fail_all_pending_acks();
             guard.pending_gallery_fetches.clear_session(session_gen);
+            guard.incoming_beams.clear_all();
             let phone_name = guard.connected_phone_name();
             failed_beams = guard.file_beams.fail_all("Phone disconnected", &phone_name);
             call_disconnect_cleanup = guard.call_tracker.on_disconnect(unix_now());
@@ -1098,6 +1152,143 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
         IncomingEffect::BeamProgress(progress) => {
             let _ = app.emit_to("notch", "phone:beam_progress", &progress);
         }
+        IncomingEffect::IncomingBeamRejected {
+            transfer_id,
+            reason,
+        } => {
+            send_outbound(
+                inner,
+                BridgeMessage::FileBeamAck {
+                    transfer_id,
+                    ok: false,
+                    saved_path: None,
+                    reason: Some(reason),
+                },
+            );
+        }
+        IncomingEffect::CompleteIncomingBeam { beam, phone_name } => {
+            let cfg = crate::shelf::config(app);
+            if !cfg.shelf_enabled {
+                send_outbound(
+                    inner,
+                    BridgeMessage::FileBeamAck {
+                        transfer_id: beam.transfer_id,
+                        ok: false,
+                        saved_path: None,
+                        reason: Some("File Shelf is disabled in Settings".into()),
+                    },
+                );
+                return;
+            }
+            let dir = {
+                inner
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .gallery_dir
+                    .clone()
+            };
+            static ADMISSION: Mutex<()> = Mutex::new(());
+            let _admission = ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(reason) = crate::shelf::admit_gallery(app, &dir, beam.total_bytes) {
+                send_outbound(
+                    inner,
+                    BridgeMessage::FileBeamAck {
+                        transfer_id: beam.transfer_id,
+                        ok: false,
+                        saved_path: None,
+                        reason: Some(reason),
+                    },
+                );
+                return;
+            }
+            match deliver_received_file_to_disk(
+                &dir,
+                beam.temp,
+                &beam.raw_name,
+                unix_now(),
+                cfg.phone_save_to_folder_enabled,
+                &cfg.phone_save_folder_path,
+            ) {
+                Ok(delivery) => {
+                    match crate::shelf::stage(
+                        app,
+                        std::slice::from_ref(&delivery.shelf_path),
+                        "phone",
+                        0,
+                        false,
+                    ) {
+                        Ok(crate::shelf::StageOutcome::Staged(id)) => {
+                            debug_assert!(!id.is_empty());
+                            let saved_name = delivery
+                                .shelf_path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned();
+                            let ack_path = delivery
+                                .folder_path
+                                .as_ref()
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_else(|| saved_name.clone());
+                            send_outbound(
+                                inner,
+                                BridgeMessage::FileBeamAck {
+                                    transfer_id: beam.transfer_id,
+                                    ok: true,
+                                    saved_path: Some(ack_path),
+                                    reason: None,
+                                },
+                            );
+                            let toast_text = if let Some(warn) = delivery.folder_warning {
+                                format!("{saved_name} · {warn}")
+                            } else if let Some(ref fp) = delivery.folder_path {
+                                let folder_name = fp
+                                    .parent()
+                                    .and_then(|p| p.file_name())
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| "folder".into());
+                                format!("{saved_name} · Shelf + {folder_name}")
+                            } else {
+                                format!("{saved_name} staged on File Shelf")
+                            };
+                            let _ = app.emit_to(
+                                "notch",
+                                "phone:toast",
+                                serde_json::json!({
+                                    "title": format!("Received from {phone_name}"),
+                                    "text": toast_text,
+                                    "source": "phone",
+                                    "timestamp": unix_now(),
+                                }),
+                            );
+                        }
+                        Ok(crate::shelf::StageOutcome::Skipped(reason)) | Err(reason) => {
+                            let _ = fs::remove_file(&delivery.shelf_path);
+                            send_outbound(
+                                inner,
+                                BridgeMessage::FileBeamAck {
+                                    transfer_id: beam.transfer_id,
+                                    ok: false,
+                                    saved_path: None,
+                                    reason: Some(reason),
+                                },
+                            );
+                        }
+                    }
+                }
+                Err(reason) => {
+                    send_outbound(
+                        inner,
+                        BridgeMessage::FileBeamAck {
+                            transfer_id: beam.transfer_id,
+                            ok: false,
+                            saved_path: None,
+                            reason: Some(reason),
+                        },
+                    );
+                }
+            }
+        }
         IncomingEffect::HandoffRejected { op_id, reason } => {
             send_outbound(
                 inner,
@@ -1253,6 +1444,34 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                     {
                         Ok(crate::shelf::StageOutcome::Staged(id)) => {
                             debug_assert!(!id.is_empty());
+                            if cfg.phone_save_to_folder_enabled
+                                && !cfg.phone_save_folder_path.trim().is_empty()
+                            {
+                                let folder_name = format!(
+                                    "{}.{ext}",
+                                    target
+                                        .file_stem()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or(&raw_name)
+                                );
+                                if let Err(err) = copy_file_to_folder_noclobber(
+                                    &target,
+                                    std::path::Path::new(cfg.phone_save_folder_path.trim()),
+                                    &folder_name,
+                                    unix_now(),
+                                ) {
+                                    let _ = app.emit_to(
+                                        "notch",
+                                        "phone:toast",
+                                        serde_json::json!({
+                                            "title": "Saved to File Shelf",
+                                            "text": format!("Folder copy skipped: {err}"),
+                                            "source": "phone",
+                                            "timestamp": unix_now(),
+                                        }),
+                                    );
+                                }
+                            }
                             emit_gallery_save_result(app, &photo_id, true, None);
                         }
                         Ok(crate::shelf::StageOutcome::Skipped(reason)) | Err(reason) => {

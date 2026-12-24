@@ -152,6 +152,208 @@ pub fn write_gallery_noclobber(
     Err("Could not allocate unique gallery filename".into())
 }
 
+fn is_windows_reserved_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Sanitizes an arbitrary incoming phone filename (photo, video, PDF, DOCX, ZIP, audio, APK, etc.)
+/// into `(safe_stem, optional_safe_ext)` with zero path traversal, control chars, or Windows
+/// reserved device names.
+pub fn sanitize_received_filename(raw_name: &str, fallback_ts: u64) -> (String, Option<String>) {
+    let file_part = raw_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(raw_name)
+        .trim();
+    let (raw_stem, raw_ext) = match file_part.rfind('.') {
+        Some(idx) if idx > 0 && idx + 1 < file_part.len() => {
+            (&file_part[..idx], Some(&file_part[idx + 1..]))
+        }
+        _ => (file_part, None),
+    };
+    let clean_ext = raw_ext.and_then(|e| {
+        let filtered: String = e
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(16)
+            .collect();
+        if filtered.is_empty() {
+            None
+        } else {
+            Some(filtered)
+        }
+    });
+    let mut clean_stem: String = raw_stem
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    while clean_stem.contains("..") {
+        clean_stem = clean_stem.replace("..", "_");
+    }
+    clean_stem = clean_stem
+        .trim_matches(|c: char| c == '.' || c.is_whitespace())
+        .chars()
+        .take(80)
+        .collect::<String>()
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_string();
+    if clean_stem.is_empty() || is_windows_reserved_name(&clean_stem) {
+        clean_stem = format!("phone_file_{fallback_ts}");
+    }
+    (clean_stem, clean_ext)
+}
+
+/// Atomically persists an existing `NamedTempFile` into `dir` with no-clobber deduplication
+/// (`name.ext`, `name (1).ext`, `name (2).ext`, ...).
+pub fn persist_temp_noclobber(
+    dir: &Path,
+    mut temp: tempfile::NamedTempFile,
+    stem: &str,
+    ext: Option<&str>,
+) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir).map_err(|e| format!("Failed to create destination folder: {e}"))?;
+    for idx in 0u32..10_000 {
+        let candidate_name = match (idx, ext) {
+            (0, Some(e)) => format!("{stem}.{e}"),
+            (0, None) => stem.to_string(),
+            (n, Some(e)) => format!("{stem} ({n}).{e}"),
+            (n, None) => format!("{stem} ({n})"),
+        };
+        let target = dir.join(candidate_name);
+        match temp.persist_noclobber(&target) {
+            Ok(_) => return Ok(target),
+            Err(err) if err.error.kind() == ErrorKind::AlreadyExists => {
+                temp = err.file;
+                continue;
+            }
+            Err(err) => {
+                return Err(format!("Failed to persist received file: {}", err.error));
+            }
+        }
+    }
+    Err("Could not allocate unique filename for received file".into())
+}
+
+/// Atomically copies `src` into a validated existing local non-reparse `dest_dir` with
+/// no-clobber deduplication (`name.ext`, `name (1).ext`, ...) and post-persist containment check.
+pub fn copy_file_to_folder_noclobber(
+    src: &Path,
+    dest_dir: &Path,
+    raw_name: &str,
+    fallback_ts: u64,
+) -> Result<PathBuf, String> {
+    let dest_str = dest_dir
+        .to_str()
+        .ok_or_else(|| "Dedicated phone save folder path is not valid UTF-8.".to_string())?;
+    let validated_dir = crate::settings::phone_fields::validate_phone_save_folder(dest_str)?;
+    let src_meta = fs::symlink_metadata(src)
+        .map_err(|e| format!("Could not read staged phone file: {e}"))?;
+    if !src_meta.is_file() || crate::platform::storage::linked(&src_meta) {
+        return Err("Staged phone file is not a regular local file.".into());
+    }
+    let mut reader =
+        fs::File::open(src).map_err(|e| format!("Could not open staged phone file: {e}"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(&validated_dir)
+        .map_err(|e| format!("Dedicated folder is not writable: {e}"))?;
+    std::io::copy(&mut reader, &mut temp)
+        .map_err(|e| format!("Failed copying phone file to dedicated folder: {e}"))?;
+    temp.as_file()
+        .sync_all()
+        .map_err(|e| format!("Failed flushing phone file in dedicated folder: {e}"))?;
+    let (stem, ext) = sanitize_received_filename(raw_name, fallback_ts);
+    let saved = persist_temp_noclobber(&validated_dir, temp, &stem, ext.as_deref())?;
+    if !is_direct_managed_file(&validated_dir, &saved) {
+        let _ = fs::remove_file(&saved);
+        return Err("Blocked symlink or reparse escape in dedicated phone folder.".into());
+    }
+    Ok(saved)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceivedFileDelivery {
+    pub shelf_path: PathBuf,
+    pub folder_path: Option<PathBuf>,
+    pub folder_warning: Option<String>,
+}
+
+/// Dual-destination phone file delivery:
+/// 1. Always persists the received file atomically into `staging_dir` (for PC File Shelf).
+/// 2. If `folder_enabled && !folder_path.trim().is_empty()`, ALSO atomically copies the file
+///    into `folder_path` with no-clobber deduplication. If the dedicated folder is missing or
+///    unwritable, keeps `shelf_path` intact and records a non-fatal `folder_warning`.
+pub fn deliver_received_file_to_disk(
+    staging_dir: &Path,
+    temp: tempfile::NamedTempFile,
+    raw_name: &str,
+    fallback_ts: u64,
+    folder_enabled: bool,
+    folder_path: &str,
+) -> Result<ReceivedFileDelivery, String> {
+    let (stem, ext) = sanitize_received_filename(raw_name, fallback_ts);
+    let shelf_path = persist_temp_noclobber(staging_dir, temp, &stem, ext.as_deref())?;
+    if !folder_enabled {
+        return Ok(ReceivedFileDelivery {
+            shelf_path,
+            folder_path: None,
+            folder_warning: None,
+        });
+    }
+    let trimmed = folder_path.trim();
+    if trimmed.is_empty() {
+        return Ok(ReceivedFileDelivery {
+            shelf_path,
+            folder_path: None,
+            folder_warning: Some(
+                "Saved to File Shelf — choose a dedicated folder in Settings to also auto-save copies."
+                    .into(),
+            ),
+        });
+    }
+    match copy_file_to_folder_noclobber(&shelf_path, Path::new(trimmed), raw_name, fallback_ts) {
+        Ok(copied) => Ok(ReceivedFileDelivery {
+            shelf_path,
+            folder_path: Some(copied),
+            folder_warning: None,
+        }),
+        Err(err) => Ok(ReceivedFileDelivery {
+            shelf_path,
+            folder_path: None,
+            folder_warning: Some(format!("Saved to File Shelf — folder copy skipped: {err}")),
+        }),
+    }
+}
+
 /// Returns true only if `candidate` is a direct regular non-symlink child of `gallery_dir`.
 fn is_direct_managed_file(gallery_dir: &Path, candidate: &Path) -> bool {
     let Ok(canon_dir) = fs::canonicalize(gallery_dir) else {
@@ -258,4 +460,99 @@ fn pinned_budget_reserved_before_write() {
     reserve_budget(dir.path(), 12, 4, std::slice::from_ref(&p), &mut removed).unwrap();
     assert!(p.exists());
     assert_eq!(removed, [q]);
+}
+
+#[test]
+fn received_phone_file_sanitization_and_dual_destination_delivery() {
+    // 1. Path traversal, illegal chars, control chars, and Windows reserved names
+    assert_eq!(
+        sanitize_received_filename("../../secret/report.pdf", 100),
+        ("report".into(), Some("pdf".into()))
+    );
+    assert_eq!(
+        sanitize_received_filename(r"..\..\CON.exe", 100),
+        ("phone_file_100".into(), Some("exe".into()))
+    );
+    assert_eq!(
+        sanitize_received_filename("..hidden..file.docx", 100),
+        ("_hidden_file".into(), Some("docx".into()))
+    );
+    assert_eq!(
+        sanitize_received_filename("NUL", 200),
+        ("phone_file_200".into(), None)
+    );
+
+    let staging = tempfile::tempdir().unwrap();
+    let dedicated = tempfile::tempdir().unwrap();
+
+    // 2. Folder toggle OFF -> stages ONLY to Shelf staging dir
+    let mut t1 = tempfile::NamedTempFile::new_in(staging.path()).unwrap();
+    t1.write_all(b"pdf-bytes-1").unwrap();
+    let d1 = deliver_received_file_to_disk(
+        staging.path(),
+        t1,
+        "invoice.pdf",
+        1000,
+        false,
+        dedicated.path().to_str().unwrap(),
+    )
+    .unwrap();
+    assert!(d1.shelf_path.exists());
+    assert_eq!(d1.shelf_path.file_name().unwrap(), "invoice.pdf");
+    assert!(d1.folder_path.is_none());
+    assert!(d1.folder_warning.is_none());
+    assert_eq!(fs::read_dir(dedicated.path()).unwrap().count(), 0);
+
+    // 3. Folder toggle ON -> stages to Shelf AND copies with no-clobber deduplication
+    let mut t2 = tempfile::NamedTempFile::new_in(staging.path()).unwrap();
+    t2.write_all(b"pdf-bytes-2").unwrap();
+    let d2 = deliver_received_file_to_disk(
+        staging.path(),
+        t2,
+        "invoice.pdf",
+        1001,
+        true,
+        dedicated.path().to_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(d2.shelf_path.file_name().unwrap(), "invoice (1).pdf");
+    let fp2 = d2.folder_path.expect("expected dedicated folder copy");
+    assert_eq!(fp2.file_name().unwrap(), "invoice.pdf");
+    assert_eq!(fs::read(&fp2).unwrap(), b"pdf-bytes-2");
+    assert!(d2.folder_warning.is_none());
+
+    // Rapid second file with same name -> no-clobber "invoice (1).pdf" in dedicated folder
+    let mut t3 = tempfile::NamedTempFile::new_in(staging.path()).unwrap();
+    t3.write_all(b"pdf-bytes-3").unwrap();
+    let d3 = deliver_received_file_to_disk(
+        staging.path(),
+        t3,
+        "invoice.pdf",
+        1002,
+        true,
+        dedicated.path().to_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(d3.shelf_path.file_name().unwrap(), "invoice (2).pdf");
+    let fp3 = d3.folder_path.expect("expected deduped folder copy");
+    assert_eq!(fp3.file_name().unwrap(), "invoice (1).pdf");
+    assert_eq!(fs::read(&fp3).unwrap(), b"pdf-bytes-3");
+
+    // 4. Missing dedicated folder -> keeps file safely on Shelf with non-fatal warning
+    let missing_dir = dedicated.path().join("does-not-exist");
+    let mut t4 = tempfile::NamedTempFile::new_in(staging.path()).unwrap();
+    t4.write_all(b"zip-bytes").unwrap();
+    let d4 = deliver_received_file_to_disk(
+        staging.path(),
+        t4,
+        "archive.zip",
+        1003,
+        true,
+        missing_dir.to_str().unwrap(),
+    )
+    .unwrap();
+    assert!(d4.shelf_path.exists());
+    assert_eq!(d4.shelf_path.file_name().unwrap(), "archive.zip");
+    assert!(d4.folder_path.is_none());
+    assert!(d4.folder_warning.is_some());
 }

@@ -126,6 +126,8 @@ pub fn run() {
             phone_bridge::taskbar_phone_count,
             phone_bridge::phone_bridge_action,
             phone_bridge::phone_bridge_qr_svg,
+            phone_bridge::phone_pick_save_folder,
+            phone_bridge::phone_open_save_folder,
             skins::skins_list,
             skins::skins_import_pick,
             skins::skins_export_pack,

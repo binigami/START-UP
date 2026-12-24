@@ -64,6 +64,8 @@ fn phone_changed(a: &Settings, b: &Settings) -> bool {
         || a.phone_notifications_enabled != b.phone_notifications_enabled
         || a.phone_call_autopause != b.phone_call_autopause
         || a.phone_auto_open_links != b.phone_auto_open_links
+        || a.phone_save_to_folder_enabled != b.phone_save_to_folder_enabled
+        || a.phone_save_folder_path != b.phone_save_folder_path
 }
 
 fn wallpaper_changed(a: &Settings, b: &Settings) -> bool {
@@ -272,6 +274,9 @@ fn keep_native_selections(mut incoming: Settings, old: &Settings) -> Settings {
         .conversion_output_dir
         .clone_from(&old.conversion_output_dir);
     incoming
+        .phone_save_folder_path
+        .clone_from(&old.phone_save_folder_path);
+    incoming
 }
 #[tauri::command]
 pub fn settings_save(
@@ -435,5 +440,32 @@ mod conversion_save_tests {
             result.wallpaper_custom_path.as_deref(),
             Some(r"D:\Wallpapers\neon.mp4")
         );
+    }
+
+    #[test]
+    fn phone_save_folder_change_detection_and_native_preservation() {
+        let base = Settings::default();
+        assert!(!phone_changed(&base, &base));
+
+        let toggled = Settings {
+            phone_save_to_folder_enabled: true,
+            ..base.clone()
+        };
+        assert!(phone_changed(&base, &toggled));
+
+        let with_folder = Settings {
+            phone_save_folder_path: r"D:\FromPhone".into(),
+            ..base.clone()
+        };
+        assert!(phone_changed(&base, &with_folder));
+
+        let incoming = Settings {
+            phone_save_to_folder_enabled: true,
+            phone_save_folder_path: String::new(),
+            ..Default::default()
+        };
+        let merged = keep_native_selections(incoming, &with_folder);
+        assert!(merged.phone_save_to_folder_enabled);
+        assert_eq!(merged.phone_save_folder_path, r"D:\FromPhone");
     }
 }

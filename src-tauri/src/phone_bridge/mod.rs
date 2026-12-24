@@ -18,6 +18,7 @@ use clipboard_vault::{
 };
 use continuity::{
     is_privileged_phone_window, validate_handoff_url, CallAutopauseTracker, FileBeamQueue,
+    IncomingFileBeamStore,
 };
 use gallery_store::{validate_image_magic, PendingGalleryFetches, MAX_GALLERY_TOTAL};
 use pairing::{build_qr_svg, OtpChallenge, PairedDevice, PairingConfig};
@@ -121,6 +122,7 @@ pub(crate) struct InnerState {
     pub(crate) outbound_tx: Option<Sender<BridgeMessage>>,
     pub(crate) pending_gallery_fetches: PendingGalleryFetches,
     pub(crate) file_beams: FileBeamQueue,
+    pub(crate) incoming_beams: IncomingFileBeamStore,
     pub(crate) call_tracker: CallAutopauseTracker,
     pub(crate) ringing: bool,
     pending_ring: Option<String>,
@@ -279,6 +281,7 @@ impl InnerState {
 
     fn clear_session_data(&mut self) {
         self.file_beams.fail_all("Revoked", "Phone");
+        self.incoming_beams.clear_all();
         self.call_tracker = CallAutopauseTracker::default();
         self.pending_handoffs.clear();
         self.pending_ring = None;
@@ -563,6 +566,28 @@ impl InnerState {
                     },
                 }
             }
+            BridgeMessage::FileBeamStart {
+                transfer_id,
+                name,
+                mime: _,
+                total_bytes,
+                total_chunks,
+            } => {
+                let staging_dir = self.gallery_dir.clone();
+                match self.incoming_beams.start(
+                    &staging_dir,
+                    transfer_id.clone(),
+                    name,
+                    total_bytes,
+                    total_chunks,
+                ) {
+                    Ok(()) => IncomingEffect::None,
+                    Err(reason) => IncomingEffect::IncomingBeamRejected {
+                        transfer_id,
+                        reason,
+                    },
+                }
+            }
             BridgeMessage::FileBeamAck {
                 transfer_id,
                 ok,
@@ -583,6 +608,7 @@ impl InnerState {
                 transfer_id,
                 reason,
             } => {
+                self.incoming_beams.cancel(&transfer_id);
                 let phone_name = self.connected_phone_name();
                 let why = reason.as_deref().unwrap_or("Cancelled by phone");
                 if let Some((_tid, progress)) =
@@ -713,6 +739,7 @@ impl PhoneBridge {
                 outbound_tx: None,
                 pending_gallery_fetches: PendingGalleryFetches::default(),
                 file_beams: FileBeamQueue::default(),
+                incoming_beams: IncomingFileBeamStore::default(),
                 call_tracker: CallAutopauseTracker::default(),
                 ringing: false,
                 pending_ring: None,
@@ -744,6 +771,7 @@ impl PhoneBridge {
         guard.pairing_leases.clear();
         guard.outbound_tx = None;
         guard.file_beams.fail_all("Session revoked", "Phone");
+        guard.incoming_beams.clear_all();
         guard.call_tracker = CallAutopauseTracker::default();
         if clear_live_data {
             guard.clear_session_data();
@@ -1489,6 +1517,54 @@ pub fn phone_bridge_qr_svg(window: WebviewWindow, payload: String) -> Result<Str
     qr::render_svg(trimmed)
 }
 
+#[tauri::command]
+pub async fn phone_pick_save_folder(
+    app: AppHandle,
+    window: WebviewWindow,
+    reset: Option<bool>,
+) -> Result<Option<String>, String> {
+    crate::preferences::settings_only(&window)?;
+    let should_reset = reset.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let selected = if should_reset {
+            String::new()
+        } else {
+            let picked = crate::preferences::on_main(&app, move |_| {
+                crate::platform::dialog::pick(&window, crate::platform::dialog::Kind::PhoneSaveFolder)
+            })?;
+            let Some(p) = picked else {
+                return Ok(None);
+            };
+            let raw = p
+                .to_str()
+                .ok_or_else(|| "Choose a local folder with a valid path.".to_string())?;
+            crate::settings::phone_fields::validate_phone_save_folder(raw)?;
+            raw.to_string()
+        };
+        let value = selected.clone();
+        crate::preferences::change(
+            &app,
+            move |s| {
+                let mut n = s.clone();
+                n.phone_save_folder_path = value;
+                Ok(n)
+            },
+            None,
+        )?;
+        Ok(Some(selected))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn phone_open_save_folder(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    crate::preferences::settings_only(&window)?;
+    let folder = crate::shelf::config(&app).phone_save_folder_path;
+    let validated = crate::settings::phone_fields::validate_phone_save_folder(&folder)?;
+    crate::platform::dialog::shell_open(&validated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2036,7 +2112,7 @@ mod tests {
             false,
             true,
         );
-        assert_eq!(unsolicited, IncomingEffect::None);
+        assert!(matches!(unsolicited, IncomingEffect::None));
 
         guard.pending_gallery_fetches.insert(1, "g1".into());
         let accepted = guard.apply_incoming(
@@ -2092,7 +2168,7 @@ mod tests {
             false,
             true,
         );
-        assert_eq!(eff, IncomingEffect::Updated);
+        assert!(matches!(eff, IncomingEffect::Updated));
         assert_eq!(guard.notifications.len(), 1);
         assert_eq!(guard.notifications[0].id, "n2");
 
@@ -2106,7 +2182,7 @@ mod tests {
             false,
             true,
         );
-        assert_eq!(eff2, IncomingEffect::None);
+        assert!(matches!(eff2, IncomingEffect::None));
     }
 
     #[test]

@@ -78,7 +78,7 @@ mod conv;
 mod focus_fields;
 mod media_fields;
 mod menu;
-mod phone_fields;
+pub mod phone_fields;
 mod shelf_fields;
 mod skin_fields;
 pub mod screen_tools_fields;
@@ -128,6 +128,10 @@ pub struct Settings {
     pub phone_call_autopause: bool,
     #[serde(deserialize_with = "phone_fields::phone_auto_open_links")]
     pub phone_auto_open_links: bool,
+    #[serde(deserialize_with = "phone_fields::phone_save_to_folder_enabled")]
+    pub phone_save_to_folder_enabled: bool,
+    #[serde(deserialize_with = "phone_fields::phone_save_folder_path")]
+    pub phone_save_folder_path: String,
     #[serde(deserialize_with = "skin_fields::skin_slots")]
     pub skin_slots: SkinSlots,
     #[serde(deserialize_with = "wallpaper_fields::bool_default_false")]
@@ -445,6 +449,8 @@ impl Default for Settings {
             pc_notifications_enabled: true,
             phone_call_autopause: true,
             phone_auto_open_links: false,
+            phone_save_to_folder_enabled: false,
+            phone_save_folder_path: String::new(),
             skin_slots: SkinSlots::default(),
             wallpaper_enabled: false,
             wallpaper_mode: "skin".into(),
@@ -723,7 +729,10 @@ impl Settings {
         for (k, x) in change {
             if matches!(
                 k.as_str(),
-                "live_video_path" | "live_video_cache_key" | "wallpaper_custom_path"
+                "live_video_path"
+                    | "live_video_cache_key"
+                    | "wallpaper_custom_path"
+                    | "phone_save_folder_path"
             ) {
                 if obj.get(k) != Some(x) {
                     return Err("Use the local media picker to replace or clear a file.".into());
@@ -1067,7 +1076,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .extend(media.as_object().unwrap().clone());
-        let mut added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false,"start_with_windows":false,"skin_slots":{"notch":"default","dock":"default","settings":"default","wallpaper":"default","widgets":"default","taskbar":"default"},"wallpaper_enabled":false,"wallpaper_mode":"skin","wallpaper_custom_path":null,"wallpaper_fit":"cover","wallpaper_pause_fullscreen":true,"wallpaper_pause_maximized":true,"wallpaper_pause_battery":true,"wallpaper_dim":0.0,"wallpaper_muted":true,"wallpaper_monitor":"primary","widgets_enabled":false,"widgets_locked":false,"widgets_snap_grid":12,"widgets_opacity":0.9200000166893005,"widgets_monitor":"primary","widgets_items":widget_fields::default_widget_items(),"scratchpad_text":"","pinned_snippets":[]});
+        let mut added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false,"phone_save_to_folder_enabled":false,"phone_save_folder_path":"","start_with_windows":false,"skin_slots":{"notch":"default","dock":"default","settings":"default","wallpaper":"default","widgets":"default","taskbar":"default"},"wallpaper_enabled":false,"wallpaper_mode":"skin","wallpaper_custom_path":null,"wallpaper_fit":"cover","wallpaper_pause_fullscreen":true,"wallpaper_pause_maximized":true,"wallpaper_pause_battery":true,"wallpaper_dim":0.0,"wallpaper_muted":true,"wallpaper_monitor":"primary","widgets_enabled":false,"widgets_locked":false,"widgets_snap_grid":12,"widgets_opacity":0.9200000166893005,"widgets_monitor":"primary","widgets_items":widget_fields::default_widget_items(),"scratchpad_text":"","pinned_snippets":[]});
         let added_taskbar = json!({"taskbar_enabled":false,"taskbar_mode":"floating","taskbar_auto_slim":true,"taskbar_slim_indicator_visible":true,"taskbar_notification_action":"windows","taskbar_reclaim_work_area":true,"taskbar_icon_style":"original","taskbar_shape":"island","taskbar_hide_native":true,"taskbar_wave_effect":true,"taskbar_show_media":true,"taskbar_style":"acrylic","taskbar_opacity":taskbar_fields::DEFAULT_TASKBAR_OPACITY,"taskbar_tint_hex":"#0d1016","taskbar_use_skin_tint":true,"taskbar_dynamic_maximized":true,"taskbar_maximized_style":"opaque","start_drawer_enabled":false,"start_menu_win_key":true,"start_menu_alt_space":true,"start_drawer_pinned":[],"screen_tools_hotkeys_enabled":false,"recent_color_swatches":[]});
         added
             .as_object_mut()
@@ -1119,6 +1128,37 @@ mod tests {
             .patch(json!({ "start_with_windows": true }))
             .unwrap();
         assert!(patched.start_with_windows);
+    }
+    #[test]
+    fn phone_save_folder_settings_contract() {
+        let def = Settings::default();
+        assert!(!def.phone_save_to_folder_enabled);
+        assert!(def.phone_save_folder_path.is_empty());
+
+        let patched = def
+            .patch(json!({ "phone_save_to_folder_enabled": true }))
+            .unwrap();
+        assert!(patched.phone_save_to_folder_enabled);
+
+        // Renderer patch cannot directly mutate phone_save_folder_path (native picker only).
+        assert!(def
+            .patch(json!({ "phone_save_folder_path": r"D:\FromPhone" }))
+            .is_err());
+
+        // Malformed disk fields degrade cleanly without erasing sibling settings.
+        let recovered = decode_disk(
+            json!({
+                "phone_save_to_folder_enabled": "yes",
+                "phone_save_folder_path": 12345,
+                "bar_enabled": false
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        assert!(!recovered.phone_save_to_folder_enabled);
+        assert!(recovered.phone_save_folder_path.is_empty());
+        assert!(!recovered.bar_enabled);
     }
     #[test]
     fn skin_slots_mix_and_match_and_lenient_deserialization() {

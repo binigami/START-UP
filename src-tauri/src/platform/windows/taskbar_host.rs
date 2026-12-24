@@ -94,7 +94,9 @@ const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
 const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 const ACCENT_FLAG_DRAW_ALL_BORDERS: u32 = 2;
 
+const DWMWA_CLOAK: u32 = 13;
 const DWMWA_CLOAKED: u32 = 14;
+const SW_SHOWNOACTIVATE: i32 = 4;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWCP_ROUND: u32 = 2;
 const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
@@ -106,6 +108,8 @@ const TASKBAR_AL_VALUE: &str = "TaskbarAl";
 
 const HOTKEY_START_DRAWER: i32 = 0x51B1;
 const VK_SPACE_KEY: u32 = 0x20;
+const VK_F24_MASK: u16 = 0x87;
+const LLKHF_INJECTED_MASK: u32 = 0x10 | 0x02;
 const INPUT_TAG: usize = 0x5354574e;
 const MAX_ICON_CACHE: usize = 512;
 
@@ -205,6 +209,9 @@ extern "system" {
 static SWCA_FN: OnceLock<Option<SetWindowCompositionAttributeFn>> = OnceLock::new();
 static NATIVE_TASKBAR_HIDDEN: AtomicBool = AtomicBool::new(false);
 static HIDDEN_TRAY_HWND: AtomicUsize = AtomicUsize::new(0);
+static OVERFLOW_KEEP_VISIBLE_GEN: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static WINKEY_DEBUG: OnceLock<bool> = OnceLock::new();
 static WORK_AREA_RECLAIMED: AtomicBool = AtomicBool::new(false);
 static ORIGINAL_APPBAR: Mutex<Option<u32>> = Mutex::new(None);
 
@@ -519,6 +526,9 @@ pub fn reconcile_native_taskbar_visibility(should_hide: bool) -> bool {
 
     match find_primary_taskbar_hwnd() {
         Some(hwnd) => {
+            if OVERFLOW_KEEP_VISIBLE_GEN.load(Ordering::Acquire) != 0 {
+                return false;
+            }
             let tracked = HIDDEN_TRAY_HWND.load(Ordering::Acquire);
             let visible_now = unsafe { IsWindowVisible(hwnd) != 0 };
             if visible_now || tracked != (hwnd as usize) || !was_hidden {
@@ -575,7 +585,15 @@ pub fn restore_native_taskbar() -> bool {
         return false;
     };
     let appbar_ok = restore_appbar(hwnd);
+    OVERFLOW_KEEP_VISIBLE_GEN.store(0, Ordering::Release);
+    let cloak_off = 0u32;
     unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            (&cloak_off as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
         ShowWindow(hwnd, SW_SHOW);
         SetWindowPos(
             hwnd,
@@ -2447,28 +2465,130 @@ fn invoke_win11_chevron_uia(tray_hwnd: HWND) -> bool {
     run().unwrap_or(false)
 }
 
+fn is_overflow_flyout_visible() -> bool {
+    unsafe {
+        for cls in ["TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow"] {
+            let h = FindWindowW(wide_null(cls).as_ptr(), null());
+            if !h.is_null() && IsWindowVisible(h) != 0 {
+                let mut cloaked: u32 = 0;
+                let hr = DwmGetWindowAttribute(
+                    h,
+                    DWMWA_CLOAKED,
+                    (&mut cloaked as *mut u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                );
+                if hr != 0 || cloaked == 0 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 pub fn open_tray_overflow() -> Result<(), String> {
     let hwnd = find_primary_taskbar_hwnd().ok_or("Windows Explorer is unavailable.")?;
     let was_hidden = NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire);
-    // Explorer can spawn a separate overflow HWND. Never show an uncloaked tray.
-    let cloak = |value: i32| unsafe {
-        DwmSetWindowAttribute(hwnd, 13, (&value as *const i32).cast(), 4) == 0 // DWMWA_CLOAK
+    let cloak_on = 1u32;
+    let cloak_off = 0u32;
+    // Temporarily cloak Shell_TrayWnd (100% invisible, zero flash) and reveal with
+    // SW_SHOWNOACTIVATE so Windows allows invoking the XAML tray chevron even while
+    // our custom Island Taskbar hides the native taskbar.
+    let session_gen = if was_hidden {
+        let gen_id = OVERFLOW_KEEP_VISIBLE_GEN
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+            .max(1);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAK,
+                (&cloak_on as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(35));
+        gen_id
+    } else {
+        0
     };
-    let cloaked = was_hidden && cloak(1);
-    if cloaked {
-        unsafe { ShowWindow(hwnd, SW_SHOWNA); }
-    }
-    let result = invoke_overflow(hwnd, !was_hidden || cloaked);
+
+    let result = invoke_overflow(hwnd);
     if was_hidden {
-        unsafe { ShowWindow(hwnd, SW_HIDE); }
-        if cloaked {
-            cloak(0);
+        if result.is_err() {
+            if OVERFLOW_KEEP_VISIBLE_GEN.load(Ordering::Acquire) == session_gen {
+                OVERFLOW_KEEP_VISIBLE_GEN.store(0, Ordering::Release);
+                if NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire) {
+                    unsafe {
+                        ShowWindow(hwnd, SW_HIDE);
+                        let _ = DwmSetWindowAttribute(
+                            hwnd,
+                            DWMWA_CLOAK,
+                            (&cloak_off as *const u32).cast(),
+                            std::mem::size_of::<u32>() as u32,
+                        );
+                    }
+                }
+            }
+        } else {
+            let raw_hwnd = hwnd as usize;
+            let _ = std::thread::Builder::new()
+                .name("tray-overflow-watch".into())
+                .spawn(move || {
+                    // Poll every 120 ms up to 30 s until the overflow flyout is dismissed,
+                    // then hide Shell_TrayWnd and clear DWMWA_CLOAK.
+                    let mut seen_open = false;
+                    for tick in 0..250 {
+                        std::thread::sleep(std::time::Duration::from_millis(120));
+                        if OVERFLOW_KEEP_VISIBLE_GEN.load(Ordering::Acquire) != session_gen {
+                            return;
+                        }
+                        if !NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire) {
+                            OVERFLOW_KEEP_VISIBLE_GEN.store(0, Ordering::Release);
+                            unsafe {
+                                let h = raw_hwnd as HWND;
+                                if IsWindow(h) != 0 {
+                                    let _ = DwmSetWindowAttribute(
+                                        h,
+                                        DWMWA_CLOAK,
+                                        (&cloak_off as *const u32).cast(),
+                                        std::mem::size_of::<u32>() as u32,
+                                    );
+                                }
+                            }
+                            return;
+                        }
+                        if is_overflow_flyout_visible() {
+                            seen_open = true;
+                        } else if seen_open || tick >= 10 {
+                            break;
+                        }
+                    }
+                    if OVERFLOW_KEEP_VISIBLE_GEN.load(Ordering::Acquire) == session_gen {
+                        OVERFLOW_KEEP_VISIBLE_GEN.store(0, Ordering::Release);
+                        if NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire) {
+                            unsafe {
+                                let h = raw_hwnd as HWND;
+                                if IsWindow(h) != 0 {
+                                    ShowWindow(h, SW_HIDE);
+                                    let _ = DwmSetWindowAttribute(
+                                        h,
+                                        DWMWA_CLOAK,
+                                        (&cloak_off as *const u32).cast(),
+                                        std::mem::size_of::<u32>() as u32,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                });
         }
     }
     result
 }
 
-fn invoke_overflow(hwnd: HWND, can_focus: bool) -> Result<(), String> {
+fn invoke_overflow(hwnd: HWND) -> Result<(), String> {
     // 1. Modern Windows 11 XAML Taskbar chevron via UIAutomation
     if invoke_win11_chevron_uia(hwnd) {
         return Ok(());
@@ -2498,22 +2618,51 @@ fn invoke_overflow(hwnd: HWND, can_focus: bool) -> Result<(), String> {
                     0,
                 ) != 0
             {
-                    return Ok(());
+                return Ok(());
             }
         }
     }
 
-    // 3. Tagged Win+B + Enter fallback
-    if !can_focus || !send_tagged_win_chord(b'B' as u16) {
-        return Err("Could not focus the Windows notification area.".into());
+    // 3. Tagged Win+B + Space fallback ONLY if UIA invoke did not succeed
+    if !send_tagged_win_chord(b'B' as u16) {
+        return Err("Could not open Windows tray overflow.".into());
     }
     std::thread::sleep(std::time::Duration::from_millis(50));
-    let ok = inject_keys(&[key_input(13, 0), key_input(13, KEYEVENTF_KEYUP)]);
+    let ok = inject_keys(&[
+        key_input(VK_SPACE_KEY as u16, 0),
+        key_input(VK_SPACE_KEY as u16, KEYEVENTF_KEYUP),
+    ]);
     if ok {
         Ok(())
     } else {
         Err("Could not open Windows tray overflow.".into())
     }
+}
+
+fn chord_forward_inputs(win: u16) -> [INPUT; 3] {
+    // Mask Win DOWN with VK_F24 (0x87) tagged with INPUT_TAG so a cancelled or
+    // modifier-only chord can never degrade into a solo Start Menu tap in Explorer.
+    [
+        key_input(win, KEYEVENTF_EXTENDEDKEY),
+        key_input(VK_F24_MASK, 0),
+        key_input(VK_F24_MASK, KEYEVENTF_KEYUP),
+    ]
+}
+
+fn chord_release_inputs(win: u16) -> [INPUT; 3] {
+    // Always inject a tagged VK_F24 (0x87) down+up immediately before releasing Win
+    // so Windows 11 Explorer never interprets a chord release as a solo Win tap.
+    [
+        key_input(VK_F24_MASK, 0),
+        key_input(VK_F24_MASK, KEYEVENTF_KEYUP),
+        key_input(win, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+    ]
+}
+
+fn winkey_debug_enabled() -> bool {
+    *WINKEY_DEBUG.get_or_init(|| {
+        std::env::var_os("STARTUP_WINKEY_DEBUG").is_some_and(|v| v == "1")
+    })
 }
 
 thread_local! {
@@ -2525,9 +2674,13 @@ thread_local! {
 
 /// Zero-lock, zero-blocking `WH_KEYBOARD_LL` processor. Never acquires a mutex, never spawns
 /// a thread, and never calls Tauri APIs inside the hook callback.
-fn deferred_event_on_hook_thread(down: bool, vk: u16, our_injected: bool) -> bool {
+fn deferred_event_on_hook_thread(
+    down: bool,
+    vk: u16,
+    our_injected: bool,
+) -> (KeyAction, bool) {
     if our_injected {
-        return false;
+        return (KeyAction::Pass, false);
     }
     let action = HOOK_STATE.with(|cell| {
         let mut st = cell.get();
@@ -2535,17 +2688,11 @@ fn deferred_event_on_hook_thread(down: bool, vk: u16, our_injected: bool) -> boo
         cell.set(st);
         act
     });
-    match action {
+    let swallowed = match action {
         KeyAction::Pass => false,
         KeyAction::Swallow => true,
         KeyAction::Forward(win) => {
-            // A modifier-only chord or a consumed first key must never become
-            // an isolated Win tap in Explorer. 0xE8 is an unassigned VK.
-            if !inject_keys(&[
-                key_input(win, KEYEVENTF_EXTENDEDKEY),
-                key_input(0xe8, 0),
-                key_input(0xe8, KEYEVENTF_KEYUP),
-            ]) {
+            if !inject_keys(&chord_forward_inputs(win)) {
                 HOOK_STATE.with(|cell| {
                     let mut st = cell.get();
                     st.win_held = None;
@@ -2556,7 +2703,7 @@ fn deferred_event_on_hook_thread(down: bool, vk: u16, our_injected: bool) -> boo
             false
         }
         KeyAction::ReleaseChord(win) => {
-            let _ = inject_keys(&[key_input(win, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP)]);
+            let _ = inject_keys(&chord_release_inputs(win));
             true
         }
         KeyAction::Toggle => {
@@ -2567,23 +2714,33 @@ fn deferred_event_on_hook_thread(down: bool, vk: u16, our_injected: bool) -> boo
             });
             true
         }
-    }
+    };
+    (action, swallowed)
 }
 
 unsafe extern "system" fn win_key_ll_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code >= 0 && l != 0 {
         let kb = &*(l as *const KBDLLHOOKSTRUCT);
         let msg = w as u32;
-        // Synthetic focus/modifier events cannot start a physical chord.
-        let foreign_injection = kb.flags & 0x10 != 0 && !matches!(kb.vkCode as u16, VK_LWIN | VK_RWIN);
-        if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP)
-            && deferred_event_on_hook_thread(
+        if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP) {
+            let vk = kb.vkCode as u16;
+            // Synthetic focus/modifier events cannot start a physical chord.
+            let foreign_injection =
+                (kb.flags & LLKHF_INJECTED_MASK) != 0 && !matches!(vk, VK_LWIN | VK_RWIN);
+            let (action, swallowed) = deferred_event_on_hook_thread(
                 matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN),
-                kb.vkCode as u16,
+                vk,
                 foreign_injection || kb.dwExtraInfo == INPUT_TAG,
-            )
-        {
-            return 1;
+            );
+            if winkey_debug_enabled() {
+                eprintln!(
+                    "[winkey] msg={msg:#x} vk={vk:#x} flags={:#x} extra={:#x} action={action:?} swallowed={swallowed}",
+                    kb.flags, kb.dwExtraInfo
+                );
+            }
+            if swallowed {
+                return 1;
+            }
         }
     }
     CallNextHookEx(null_mut(), code, w, l)
@@ -2644,9 +2801,15 @@ pub fn listen_start_hotkey(
 
         let mut hhook: HHOOK = null_mut();
         if enable_win_key {
+            let _ = winkey_debug_enabled();
             HOOK_STATE.with(|cell| cell.set(WinKeyStateMachine::default()));
             HOOK_TOGGLE_TX.with(|slot| *slot.borrow_mut() = Some(toggle_tx.clone()));
-            hhook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(win_key_ll_proc), null_mut(), 0);
+            hhook = SetWindowsHookExW(
+                WH_KEYBOARD_LL,
+                Some(win_key_ll_proc),
+                GetModuleHandleW(null()),
+                0,
+            );
             if hhook.is_null() {
                 HOOK_TOGGLE_TX.with(|slot| *slot.borrow_mut() = None);
             }
@@ -2691,7 +2854,7 @@ pub fn listen_start_hotkey(
             HOOK_STATE.with(|slot| {
                 let state = slot.get();
                 if let Some(win) = state.win_held.filter(|_| state.chord_forwarded) {
-                    inject_keys(&[key_input(win, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP)]);
+                    inject_keys(&chord_release_inputs(win));
                 }
             });
             let _ = UnhookWindowsHookEx(hhook);
@@ -2935,6 +3098,26 @@ mod tests {
             assert_eq!(state.event(false, VK_LWIN, false), ReleaseChord(VK_LWIN));
             assert_eq!(state.event(false, VK_LWIN, true), Pass);
             assert!(!state.chord_forwarded && state.win_held.is_none());
+        }
+
+        // Verify chord forward & release sequences always mask Win with tagged VK_F24 (0x87)
+        let fwd = chord_forward_inputs(VK_LWIN);
+        let rel = chord_release_inputs(VK_LWIN);
+        unsafe {
+            assert_eq!(fwd[0].Anonymous.ki.wVk, VK_LWIN);
+            assert_eq!(fwd[1].Anonymous.ki.wVk, VK_F24_MASK);
+            assert_eq!(fwd[2].Anonymous.ki.wVk, VK_F24_MASK);
+            assert_eq!(fwd[2].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+            assert_eq!(fwd[0].Anonymous.ki.dwExtraInfo, INPUT_TAG);
+            assert_eq!(rel[0].Anonymous.ki.wVk, VK_F24_MASK);
+            assert_eq!(rel[1].Anonymous.ki.wVk, VK_F24_MASK);
+            assert_eq!(rel[1].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+            assert_eq!(rel[2].Anonymous.ki.wVk, VK_LWIN);
+            assert_eq!(
+                rel[2].Anonymous.ki.dwFlags,
+                KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP
+            );
+            assert_eq!(rel[2].Anonymous.ki.dwExtraInfo, INPUT_TAG);
         }
     }
 

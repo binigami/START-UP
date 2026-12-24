@@ -6,6 +6,7 @@ pub(crate) use super::windows::dialog::{
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
     Output,
+    PhoneSaveFolder,
     Ffmpeg,
     Soffice,
 }

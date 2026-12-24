@@ -95,7 +95,7 @@ pub async fn conversion_pick(
                 let mut n = s.clone();
                 match k {
                     Kind::Output if compression => n.compression_output_dir = value,
-                    Kind::Output => n.conversion_output_dir = value,
+                    Kind::Output | Kind::PhoneSaveFolder => n.conversion_output_dir = value,
                     Kind::Ffmpeg => n.conversion_ffmpeg_path = value,
                     Kind::Soffice => n.conversion_soffice_path = value,
                 };
@@ -107,7 +107,7 @@ pub async fn conversion_pick(
             match k {
                 Kind::Ffmpeg => engine_available(&app, "ffmpeg"),
                 Kind::Soffice => engine_available(&app, "soffice"),
-                Kind::Output => {}
+                Kind::Output | Kind::PhoneSaveFolder => {}
             }
         }
         Ok(Some(selected))

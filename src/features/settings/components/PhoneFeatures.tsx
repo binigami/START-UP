@@ -228,6 +228,34 @@ export function PhoneFeatures({
     }
   }
 
+  async function chooseSaveFolder() {
+    setBusy(true);
+    try {
+      const picked = await phoneBridgeApi.pickSaveFolder(false);
+      if (picked) {
+        if (browserPreview) {
+          change({ phone_save_folder_path: picked });
+        }
+        setNotice(`Dedicated phone folder set to ${picked}`);
+      }
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openSaveFolder() {
+    setBusy(true);
+    try {
+      await phoneBridgeApi.openSaveFolder();
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const conn = snap?.connection ?? { status: "unpaired" as const };
   const transports = snap?.transports ?? {
     wifi_ready: false,
@@ -304,6 +332,59 @@ export function PhoneFeatures({
           on={s.phone_auto_open_links}
           change={(v) => change({ phone_auto_open_links: v })}
         />
+      </section>
+
+      <section className="cv-section" data-phone-received-dest="true">
+        <div className="cv-kicker">RECEIVED FILES DESTINATION</div>
+        <p style={{ margin: "0 0 10px", opacity: 0.82, fontSize: 12.5, lineHeight: 1.45 }}>
+          Received files always appear on your PC File Shelf.
+        </p>
+        <GlassToggle
+          label="Also copy to a dedicated PC folder"
+          hint="Automatically save an extra copy of every file received from your phone into a local folder of your choice."
+          on={s.phone_save_to_folder_enabled ?? false}
+          change={(v) => change({ phone_save_to_folder_enabled: v })}
+        />
+        {s.phone_save_to_folder_enabled && (
+          <div
+            data-phone-folder-controls="true"
+            style={{
+              marginTop: 10,
+              padding: "10px 12px",
+              borderRadius: 12,
+              background: "rgba(255, 255, 255, 0.04)",
+              border: "1px solid rgba(255, 255, 255, 0.12)",
+              display: "grid",
+              gap: 8,
+            }}
+          >
+            <div style={{ display: "grid", gap: 2 }}>
+              <span style={{ fontSize: 11, opacity: 0.65 }}>Dedicated PC folder</span>
+              <code
+                data-phone-folder-path="true"
+                style={{
+                  fontFamily: "'Cascadia Mono', Consolas, ui-monospace, monospace",
+                  fontSize: 12,
+                  opacity: s.phone_save_folder_path ? 0.94 : 0.58,
+                  wordBreak: "break-all",
+                }}
+              >
+                {s.phone_save_folder_path || "No folder selected yet"}
+              </code>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <GlassButton disabled={busy} onClick={() => void chooseSaveFolder()}>
+                Choose Folder…
+              </GlassButton>
+              <GlassButton
+                disabled={busy || !s.phone_save_folder_path}
+                onClick={() => void openSaveFolder()}
+              >
+                Open Folder
+              </GlassButton>
+            </div>
+          </div>
+        )}
       </section>
 
       <section className="cv-section">

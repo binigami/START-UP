@@ -10,10 +10,13 @@ pub(crate) fn pick(w: &WebviewWindow, k: Kind) -> Result<Option<PathBuf>, String
     };
     let hwnd = w.hwnd().map_err(|e| e.to_string())?.0;
     let mut buffer = vec![0u16; 32768];
-    if matches!(k, Kind::Output) {
-        let title: Vec<u16> = "Choose a local conversion output folder\0"
-            .encode_utf16()
-            .collect();
+    if matches!(k, Kind::Output | Kind::PhoneSaveFolder) {
+        let title_str = if matches!(k, Kind::PhoneSaveFolder) {
+            "Choose a local folder for received phone files\0"
+        } else {
+            "Choose a local conversion output folder\0"
+        };
+        let title: Vec<u16> = title_str.encode_utf16().collect();
         let mut display = vec![0u16; 260];
         let browse = BROWSEINFOW {
             hwndOwner: hwnd,

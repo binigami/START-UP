@@ -6,9 +6,9 @@ use super::protocol::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     fs::{self, File},
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
@@ -551,6 +551,134 @@ impl FileBeamQueue {
     }
 }
 
+const MAX_CONCURRENT_INCOMING_BEAMS: usize = 4;
+
+/// Completed incoming Phone -> PC File Beam ready for Shelf staging & optional folder copy.
+#[derive(Debug)]
+pub struct CompletedIncomingBeam {
+    pub transfer_id: String,
+    pub raw_name: String,
+    pub total_bytes: u64,
+    pub temp: tempfile::NamedTempFile,
+}
+
+#[derive(Debug)]
+struct IncomingBeam {
+    raw_name: String,
+    total_bytes: u64,
+    total_chunks: u32,
+    next_chunk_index: u32,
+    received_bytes: u64,
+    temp: tempfile::NamedTempFile,
+}
+
+/// Bounded streaming receiver for Phone -> PC chunked File Beams (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`).
+/// Streams each incoming <= 256 KiB chunk directly to a temp file inside `staging_dir` so large
+/// transfers never bloat RAM and rapid multi-file batches never race or clobber filenames.
+#[derive(Debug, Default)]
+pub struct IncomingFileBeamStore {
+    active: HashMap<String, IncomingBeam>,
+}
+
+impl IncomingFileBeamStore {
+    pub fn start(
+        &mut self,
+        staging_dir: &Path,
+        transfer_id: String,
+        raw_name: String,
+        total_bytes: u64,
+        total_chunks: u32,
+    ) -> Result<(), String> {
+        let tid = transfer_id.trim();
+        if tid.is_empty() || tid.len() > 128 {
+            return Err("Invalid incoming transfer id.".into());
+        }
+        let expected_chunks = compute_beam_chunks(total_bytes)?;
+        if total_chunks != expected_chunks {
+            return Err("Incoming file chunk count mismatch.".into());
+        }
+        if self.active.len() >= MAX_CONCURRENT_INCOMING_BEAMS && !self.active.contains_key(tid) {
+            return Err("Too many concurrent incoming phone transfers.".into());
+        }
+        fs::create_dir_all(staging_dir)
+            .map_err(|e| format!("Could not prepare phone staging folder: {e}"))?;
+        let temp = tempfile::NamedTempFile::new_in(staging_dir)
+            .map_err(|e| format!("Could not allocate temp file for incoming beam: {e}"))?;
+        self.active.insert(
+            tid.to_string(),
+            IncomingBeam {
+                raw_name,
+                total_bytes,
+                total_chunks,
+                next_chunk_index: 0,
+                received_bytes: 0,
+                temp,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn push_chunk(
+        &mut self,
+        transfer_id: &str,
+        index: u32,
+        payload: &[u8],
+    ) -> Result<Option<CompletedIncomingBeam>, String> {
+        let tid = transfer_id.trim();
+        if payload.len() > FILE_BEAM_CHUNK_BYTES {
+            self.active.remove(tid);
+            return Err("Incoming file chunk exceeds 256 KiB limit.".into());
+        }
+        let Some(beam) = self.active.get_mut(tid) else {
+            return Err("Unknown or cancelled incoming file transfer.".into());
+        };
+        if index != beam.next_chunk_index {
+            self.active.remove(tid);
+            return Err("Out-of-order incoming file chunk.".into());
+        }
+        let next_bytes = beam.received_bytes.saturating_add(payload.len() as u64);
+        if next_bytes > beam.total_bytes {
+            self.active.remove(tid);
+            return Err("Incoming file exceeded announced size.".into());
+        }
+        if let Err(err) = beam.temp.write_all(payload) {
+            self.active.remove(tid);
+            return Err(format!("Failed writing incoming file chunk: {err}"));
+        }
+        beam.next_chunk_index = beam.next_chunk_index.saturating_add(1);
+        beam.received_bytes = next_bytes;
+
+        if beam.next_chunk_index >= beam.total_chunks {
+            let done = self
+                .active
+                .remove(tid)
+                .ok_or_else(|| "Incoming transfer vanished.".to_string())?;
+            if done.received_bytes != done.total_bytes {
+                return Err("Incoming file size did not match announced total.".into());
+            }
+            done.temp
+                .as_file()
+                .sync_all()
+                .map_err(|e| format!("Failed flushing incoming file: {e}"))?;
+            return Ok(Some(CompletedIncomingBeam {
+                transfer_id: tid.to_string(),
+                raw_name: done.raw_name,
+                total_bytes: done.total_bytes,
+                temp: done.temp,
+            }));
+        }
+        Ok(None)
+    }
+
+    pub fn cancel(&mut self, transfer_id: &str) -> bool {
+        self.active.remove(transfer_id.trim()).is_some()
+    }
+
+    pub fn clear_all(&mut self) {
+        self.active.clear();
+    }
+}
+
 /// Strictly validates a Handoff URL:
 /// - ONLY `http://` or `https://`
 /// - `<= 2048` characters
@@ -973,5 +1101,39 @@ mod tests {
         assert!(is_privileged_phone_window("settings"));
         assert!(!is_privileged_phone_window("dock"));
         assert!(!is_privileged_phone_window("other"));
+    }
+
+    #[test]
+    fn incoming_file_beam_streams_multifile_batch_and_cleans_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = IncomingFileBeamStore::default();
+
+        // Two files in rapid sequence (simulating ACTION_SEND_MULTIPLE)
+        let part_a = vec![0x11u8; FILE_BEAM_CHUNK_BYTES];
+        let part_b = vec![0x22u8; 512];
+        let total1 = (part_a.len() + part_b.len()) as u64;
+        store
+            .start(dir.path(), "rx-1".into(), "deck.pdf".into(), total1, 2)
+            .unwrap();
+        store
+            .start(dir.path(), "rx-2".into(), "clip.mp4".into(), 5, 1)
+            .unwrap();
+
+        assert!(store.push_chunk("rx-1", 0, &part_a).unwrap().is_none());
+        let done2 = store.push_chunk("rx-2", 0, b"hello").unwrap().unwrap();
+        assert_eq!(done2.raw_name, "clip.mp4");
+        assert_eq!(fs::read(done2.temp.path()).unwrap(), b"hello");
+
+        let done1 = store.push_chunk("rx-1", 1, &part_b).unwrap().unwrap();
+        assert_eq!(done1.raw_name, "deck.pdf");
+        assert_eq!(done1.total_bytes, total1);
+        assert_eq!(fs::read(done1.temp.path()).unwrap().len(), total1 as usize);
+
+        // Cancelled transfer cleans up cleanly
+        store
+            .start(dir.path(), "rx-3".into(), "abort.zip".into(), 10, 1)
+            .unwrap();
+        assert!(store.cancel("rx-3"));
+        assert!(store.push_chunk("rx-3", 0, b"1234567890").is_err());
     }
 }

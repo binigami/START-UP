@@ -9,6 +9,8 @@ export interface PhoneSettings {
   pc_notifications_enabled: boolean;
   phone_call_autopause: boolean;
   phone_auto_open_links: boolean;
+  phone_save_to_folder_enabled: boolean;
+  phone_save_folder_path: string;
 }
 
 export const phoneDefaults: PhoneSettings = {
@@ -19,6 +21,8 @@ export const phoneDefaults: PhoneSettings = {
   pc_notifications_enabled: true,
   phone_call_autopause: true,
   phone_auto_open_links: false,
+  phone_save_to_folder_enabled: false,
+  phone_save_folder_path: "",
 };
 
 export type PhoneTransport = "wifi" | "bluetooth" | "usb";
@@ -197,6 +201,14 @@ export const phoneBridgeApi = {
       text: url,
       offset: null,
     });
+  },
+  async pickSaveFolder(reset = false): Promise<string | null> {
+    if (browserPreview) return reset ? "" : "D:\\FromPhone";
+    return call<string | null>("phone_pick_save_folder", { reset });
+  },
+  async openSaveFolder(): Promise<void> {
+    if (browserPreview) return;
+    await call("phone_open_save_folder");
   },
   subscribe(cb: (snap: PhoneBridgeSnapshot) => void): Promise<() => void> {
     if (browserPreview) return Promise.resolve(() => {});
