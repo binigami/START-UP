@@ -1,7 +1,8 @@
-import { useState } from "react";
-import { exportDiagnostics } from "../../../services/studio101";
+import {isTauri} from "@tauri-apps/api/core";
+import { useEffect,useState } from "react";
+import { activityReceipt,watchReceipt,exportDiagnostics } from "../../../services/studio101";
 import { Icon } from "./Icon";
-import { ToolButton } from "./Glass";
+import { GlassButton, ToolButton } from "./Glass";
 import { shellStatus, type Settings, type Action } from "../types";
 import mark from "../mark.svg";
 import pkg from "../../../../package.json";
@@ -69,6 +70,7 @@ export function Details({
         <h2>Start Up Notch</h2>
         <p>Two independent surfaces. One quiet workspace.</p>
       </article>
+      <Receipt/>
       <div className="surface info-list">
         <div>
           <span>Release</span>
@@ -106,4 +108,23 @@ export function Details({
       </div>
     </section>
   );
+}
+
+function Receipt(){
+ const [counts,set]=useState<number[]>(Array(6).fill(0));
+ const [error,fail]=useState(false);
+ function read(reset=false){
+ if(isTauri())void activityReceipt(reset).then(v=>{set(v);fail(false)}).catch(()=>fail(true));
+ }
+ useEffect(()=>{
+   if(!isTauri())return;
+   const off=watchReceipt(set);
+   read();
+   return ()=>{void off.then(stop=>stop()).catch(()=>{})};
+ },[]);
+ return <article className="surface info-list">
+ <div><strong>Your Activity Receipt</strong><small>This week · Monday UTC · Local only</small></div>
+ {["Files converted or compressed","Files beamed","Links handed off","OCR snips copied","Automatic pauses","Tracking parameters removed"].map((label,i)=><div key={label}><span>{label}</span><b>{error?"Unavailable":counts[i]}</b></div>)}
+ <div><GlassButton onClick={()=>read(true)}>Reset Counters</GlassButton></div>
+ </article>
 }

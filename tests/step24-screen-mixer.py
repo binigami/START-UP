@@ -79,6 +79,7 @@ const handleMixerMock = async (cmd, args = {}, fallback) => {
     base.bar_open_on_launch = true;
     return base;
   }
+  if(cmd==='safe_mode')return !!args.enabled;
   if (cmd === 'audio_mixer_list') {
     window.mixerOps.push({ cmd });
     if (window.failMixerList) throw 'Audio session manager unavailable: simulated failure';
@@ -119,6 +120,7 @@ window.s24Ops = [];
 window.s24Swatches = ['#FF0080', '#00CC88'];
 window.s24Hotkeys = false;
 const handleSettings24 = async (cmd, args = {}, fallback) => {
+  if(cmd==="activity_receipt")return Array(6).fill(args.reset?0:3);
   if (cmd === 'settings_get') {
     const base = await fallback(cmd, args);
     base.recent_color_swatches = [...window.s24Swatches];
@@ -209,6 +211,10 @@ with sync_playwright() as p:
     page.evaluate("qa.emit('shell:visibility', true)")
     expect(page.locator("#island")).to_have_attribute("data-s", "expanded")
 
+    shield=page.locator("button[title='Screen-Share Safe Mode']")
+    for active in ["true","false"]:
+        shield.evaluate("el=>el.click()")
+        expect(shield).to_have_attribute("aria-pressed",active)
     # Quick tools buttons in Notch Bar Menu
     for mode in ['ocr','pin']:
         expect(page.locator(f"button[data-screen-tool='{mode}']")).to_be_visible()
@@ -220,6 +226,18 @@ with sync_playwright() as p:
 
     # Re-open Notch and open Media HUD
     expect(page.locator("#island")).to_have_attribute("data-s", "idle")
+    page.evaluate("qa.emit('power-tools:state',{awake:1})")
+    assert page.evaluate("""()=>{
+      const root=document.querySelector('#island'), old={...root.dataset};
+      const visible=['pet','clock','date','dot','stealth'].every(mode=>{
+        root.dataset.rest=mode;root.dataset.strip=String(mode==='stealth');
+        const light=root.querySelector('.power-lights.awake');
+        if(!light)return false;
+        const dot=getComputedStyle(light,'::after');
+        return light.checkVisibility()&&parseFloat(dot.width)>=8&&dot.color==='rgb(255, 192, 68)';
+      });
+      Object.assign(root.dataset,old);return visible;
+    }""")
     page.locator("#bar-opener").click()
     expect(page.locator("#island")).to_have_attribute("data-s", "expanded")
     page.locator(".sb9-slot[data-kind='media']").click()
@@ -433,6 +451,9 @@ with sync_playwright() as p:
     errs_set = attach_strict_error_guards(page_set)
     page_set.goto(url + "/settings.html", wait_until="networkidle")
 
+    page_set.locator("aside button",has_text="About").click()
+    expect(page_set.get_by_text("Your Activity Receipt")).to_be_visible()
+    page_set.get_by_role("button",name="Reset Counters").click()
     # Navigate to Features -> Screen Tools
     page_set.locator("aside button", has_text="Features").click()
     page_set.locator(".cv-feature-row", has_text="Screen Tools").click()

@@ -195,11 +195,14 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ├─ taskbar.rs     Floating/Docked Island, Auto-Slim hit testing, ordered pins, window groups, recovery and Start Drawer
 ├─ shelf.rs       File Shelf, gallery admission, staging outcomes, merge-to-PDF and drag in/out
 ├─ clipboard.rs   Clipboard Vault (session-scoped — no disk persistence)
+├─ safe_mode.rs   Screen-Share Safe Mode flag (privacy:changed; hides previews / pauses wallpaper)
+├─ usage_receipt.rs anonymous weekly activity receipts (Converted/Beamed/Links/Ocr/Paused/Stripped)
 ├─ studio.rs      power/perf "studio" runtime + Settings-window launch
 ├─ tray.rs        system-tray menu (Windows)
 ├─ compression/   non-destructive compression backend (+ office.rs DOCX/PPTX/XLSX)
 ├─ conversion/    media/file conversion pipeline (engines, queue, history)
 ├─ converter/     image + office inspect & convert core (42 image routes)
+│  └─ pdf_ops.rs  lopdf split/merge (page-extract + multi-file → PDF, byte-verified roundtrip)
 ├─ features/notch/ notch geometry + behavior + native controller
 └─ platform/      OS abstraction
    ├─ windows/  ★ ALL Windows-only Win32/COM/OLE calls live here (no where else)

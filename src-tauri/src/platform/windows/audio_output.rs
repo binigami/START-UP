@@ -315,10 +315,23 @@ impl Devices {
                         name
                     })
                     .unwrap_or_else(|_| "Audio device".into());
+                // Prefer the driver's form factor even with localized or renamed devices.
+                let form = device.OpenPropertyStore(STGM_READ)
+                    .and_then(|store|store.GetValue(&PKEY_AudioEndpoint_FormFactor))
+                    .and_then(|mut v|{
+                        let result=PropVariantToUInt32(&v);
+                        let _=PropVariantClear(&mut v);
+                        result
+                    }).ok();
+                let icon=match form{
+                    Some(v) if v==Headphones.0 as u32=>"headphones",
+                    Some(v) if v==Headset.0 as u32=>"headset",
+                    _=>labels::icon(&name)
+                };
                 rows.push(Output {
                     active: id == active,
                     id,
-                    icon: labels::icon(&name),
+                    icon,
                     name,
                 });
             }

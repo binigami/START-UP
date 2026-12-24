@@ -8,7 +8,7 @@
     shelf:['Shelf','Hold files','mh-shelf'],
     send_to_phone:['Send to Phone','Beam to phone','mh-phone'],
     compress:['Compress','Shrink size','layers'],
-    merge_pdf:['Merge PDF','Combine','mh-merge'],split_images:['Split','Extract images','grid']
+    merge_pdf:['Merge PDF','Combine','mh-merge'],split_images:['Split','Save page PDFs','grid']
   };
   function actionIcon(name){
     const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),use=document.createElementNS(ns,'use');
@@ -43,7 +43,7 @@
     const ro=new ResizeObserver(()=>{dirty=true});ro.observe(host);
     const invalidate=()=>{dirty=true;};window.addEventListener('scroll',invalidate,{capture:true,signal});window.addEventListener('resize',invalidate,{signal});
     function message(text='',state='neutral'){
-      clearTimeout(noteTimer);host.dataset.feedback=state;info.textContent=text;reveal.hidden=!(state==='skipped'&&onReveal);
+      clearTimeout(noteTimer);host.dataset.feedback=state;info.textContent=text;reveal.hidden=!(['skipped','saved'].includes(state)&&onReveal);
       launcher.hidden=state!=='working';
       wheel?.setNote(state==='working'?text.split(' · ')[0]:state==='saved'?'Saved':state==='skipped'?'Skipped':state==='error'?'Check file':'');
       if(text&&['preview','placeholder','muted','neutral'].includes(state))noteTimer=setTimeout(()=>message(''),1600);
@@ -221,7 +221,7 @@
       if(state==='queued'){view.message(p.message||'File waiting in Settings','queued');clearTimeout(timer);timer=setTimeout(()=>void close(false,true),2300);return;}
       if(state==='done'){
         window.LivingGlass?.sweep?.(document.getElementById('island'));
-        const text=(p.total>1&&p.message?[p.message,lastSaved].filter(Boolean).join(' · '):lastSaved||p.message)||'Finished';view.message(text,finalState||'saved');dismiss(finalState==='skipped'?5400:1550);return;
+        const text=(p.total>1&&p.message?[p.message,lastSaved].filter(Boolean).join(' · '):lastSaved||p.message)||'Finished';view.message(text,finalState||'saved');dismiss(finalState==='skipped'||p.message?.includes('page PDFs')?5400:1550);return;
       }
       let text=p.message||(state==='working'?'Converting…':state);
       if(state==='saved'&&p.name&&!text.includes(p.name))text+=': '+p.name;

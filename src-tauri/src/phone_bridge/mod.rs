@@ -17,8 +17,7 @@ use clipboard_vault::{
     MAX_CLIPBOARD_BYTES,
 };
 use continuity::{
-    is_privileged_phone_window, CallAutopauseTracker, FileBeamQueue,
-    IncomingFileBeamStore,
+    is_privileged_phone_window, CallAutopauseTracker, FileBeamQueue, IncomingFileBeamStore,
 };
 use gallery_store::{validate_image_magic, PendingGalleryFetches, MAX_GALLERY_TOTAL};
 use pairing::{build_qr_svg, OtpChallenge, PairedDevice, PairingConfig};
@@ -634,6 +633,7 @@ impl InnerState {
                         "title":title.as_deref().unwrap_or_default().chars().take(180).collect::<String>(),"timestamp_sec":timestamp_sec}));
                     self.pending_handoffs.truncate(10);
                     IncomingEffect::HandoffOpen {
+                        removed:crate::link_cleaner::removed(&url,&clean_url),
                         op_id,
                         url: clean_url,
                         title: title
@@ -846,6 +846,9 @@ pub(crate) fn emit_state(app: &AppHandle, inner: &Arc<Mutex<InnerState>>) {
     #[cfg(windows)]
     crate::platform::windows::watchers::sync_phone_hotkeys(app, &crate::shelf::config(app));
     for target in ["notch", "settings"] {
+        if target == "notch" && crate::safe_mode::active() {
+            continue;
+        }
         let _ = app.emit_to(target, "phone:updated", &snap);
         let _ = app.emit_to(target, "phone:state", &snap);
     }
@@ -1369,11 +1372,7 @@ pub async fn phone_bridge_action(
             }
         }
         "clear_notifications" => {
-            let scope = text
-                .as_deref()
-                .unwrap_or("all")
-                .trim()
-                .to_ascii_lowercase();
+            let scope = text.as_deref().unwrap_or("all").trim().to_ascii_lowercase();
             if scope == "all" || scope == "pc" {
                 #[cfg(windows)]
                 crate::platform::windows::pc_notifications::clear_pc_notifications();
@@ -1467,8 +1466,8 @@ pub async fn phone_bridge_action(
         }
         "copy_handoff_url" => {
             let raw_url = text.ok_or_else(|| "URL is required".to_string())?;
-            let clean =
-                continuity::handoff_link(&raw_url).map_err(|r| format!("Blocked unsafe URL ({r})"))?;
+            let clean = continuity::handoff_link(&raw_url)
+                .map_err(|r| format!("Blocked unsafe URL ({r})"))?;
             #[cfg(windows)]
             {
                 crate::platform::windows::transfer::copy(&crate::clipboard::Content::Text(clean))?;
@@ -1530,7 +1529,10 @@ pub async fn phone_pick_save_folder(
             String::new()
         } else {
             let picked = crate::preferences::on_main(&app, move |_| {
-                crate::platform::dialog::pick(&window, crate::platform::dialog::Kind::PhoneSaveFolder)
+                crate::platform::dialog::pick(
+                    &window,
+                    crate::platform::dialog::Kind::PhoneSaveFolder,
+                )
             })?;
             let Some(p) = picked else {
                 return Ok(None);

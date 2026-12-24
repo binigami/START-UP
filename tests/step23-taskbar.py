@@ -512,7 +512,11 @@ def test_taskbar_studio_island_shapes_wave_hide_native_and_restore(page):
     s9.ready(page, url, "settings.html")
     s9.tab(page, "Features")
     utilities = page.locator("[data-testid='power-tools']")
-    expect(utilities.get_by_role("switch")).to_have_count(5)
+    expect(utilities.get_by_role("switch")).to_have_count(8)
+    # Sprint 30A additions: Safe Mode (privacy) plus the two power tools.
+    expect(utilities.get_by_role("switch", name="Screen-Share Safe Mode")).to_have_count(1)
+    expect(utilities.get_by_role("switch", name="Pause on headphone disconnect")).to_have_count(1)
+    expect(utilities.get_by_role("switch", name="Battery alerts")).to_have_count(1)
     expect(utilities.get_by_role("group", name="Keep Awake").get_by_role("button")).to_have_count(5)
     caps = utilities.get_by_role("switch", name="Caps Lock HUD")
     caps.click()

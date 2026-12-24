@@ -4,6 +4,7 @@ mod images;
 mod office_header;
 pub(crate) mod optional;
 pub(crate) mod paths;
+pub(crate) mod pdf_ops;
 
 pub(crate) use optional::Engines;
 use serde::Serialize;
@@ -284,14 +285,14 @@ fn choice(input: &str, id: &str, e: &Engines) -> Target {
         placeholder: false,
     }
 }
-fn placeholder(id: &str, label: &str) -> Target {
+fn pdf_target(id: &str, label: &str) -> Target {
     Target {
         id: id.into(),
         label: label.into(),
-        enabled: false,
-        placeholder: true,
-        status: "coming_soon",
-        hint: "Coming soon — placeholder".into(),
+        enabled: true,
+        placeholder: false,
+        status: "ready",
+        hint: "Offline PDF tools".into(),
     }
 }
 fn plan(
@@ -323,7 +324,7 @@ fn plan(
                 .unwrap_or(primary)
         })
         .collect::<Vec<_>>();
-    // Separate per-kind placeholders from actual formats; no encoder will accept these IDs.
+    // Shell actions are handled separately from the single-file encoders.
     if inputs.len() == 1 && crate::compression::kind(first).is_some() {
         let media = crate::compression::kind(first) == Some(crate::compression::Kind::Media);
         let missing = media && !e.compression_media_ready();
@@ -345,13 +346,13 @@ fn plan(
             },
         });
     }
-    if placeholders {
+    if placeholders || inputs.len() == 1 {
         let all_pdf = inputs.iter().all(|(f, _)| *f == "pdf");
         if cat == Category::Image {
-            out.push(placeholder("merge_pdf", "Merge into PDF"));
+            out.push(pdf_target("merge_pdf", "Merge into PDF"));
         }
         if all_pdf {
-            out.push(placeholder("split_images", "Split into Images"));
+            out.push(pdf_target("split_images", "Split into page PDFs"));
         }
     }
     if out.is_empty() {
@@ -423,7 +424,8 @@ pub(crate) fn convert_reporting(
     mut report: impl FnMut(&'static str, Option<u8>),
 ) -> Result<Outcome, String> {
     report("Preparing", None);
-    if target == "compress" {
+    if matches!(target,"split_images"|"merge_pdf"){return Err("Use the PDF batch tools.".into())}
+    if target=="compress" {
         return Err("Choose a size in the Safe-Window panel first.".into());
     }
     let s = load(source)?;
@@ -487,7 +489,7 @@ mod tests {
         let e = Engines::default();
         let p = preview("PNG", &e, true).unwrap();
         assert_eq!(p.iter().filter(|t| t.label == "JPG").count(), 1);
-        assert!(p.iter().any(|t| t.id == "merge_pdf" && t.placeholder));
+        assert!(p.iter().any(|t| t.id == "merge_pdf" && t.enabled));
         assert!(p.iter().any(|t| t.id == "compress"));
         assert!(p
             .iter()
@@ -499,7 +501,7 @@ mod tests {
             && t.status == "needs_media_engine"
             && t.hint.contains("Needs Media Engine")));
         let pdf = preview("PDF", &e, true).unwrap();
-        assert!(pdf.iter().any(|t| t.id == "split_images" && t.placeholder));
+        assert!(pdf.iter().any(|t| t.id == "split_images" && t.enabled));
         assert!(pdf.iter().any(|t| t.id == "docx" && !t.enabled));
         assert!(preview("PDF", &e, false)
             .unwrap()

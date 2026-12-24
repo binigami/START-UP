@@ -2,6 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { browserPreview } from "./tauri";
 
+export const activityReceipt=(reset=false)=>invoke<number[]>("activity_receipt",{reset});
+export const watchReceipt=(update:(counts:number[])=>void)=>listen<number[]>("receipt:changed",e=>update(e.payload));
+export const sharePrivacy=(enabled?:boolean)=>invoke<boolean>("safe_mode",{enabled});
+
 export type Engine = "ffmpeg" | "soffice";
 export type EngineAction = "install" | "update" | "cancel" | "uninstall" | "official";
 export interface EngineInfo {path:string|null;version:string|null;bytes:number|null;managed:boolean}

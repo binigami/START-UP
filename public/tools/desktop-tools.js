@@ -46,8 +46,8 @@
  root.append(panel);return
  }
  }
- await call(action,id);
- if(action==='clean'){flash('Clean link copied');return}
+ const removed=await call(action,id);
+ if(action==='clean'){flash(ClipboardView.cleanFeedback(removed));return}
  action=action.replace(/^confirmed_/,'');
  if(action==='remove'&&Array.isArray(id))id=id[0];
  if(current()==='shelf')ShelfView.invalidate(action,id);
@@ -90,18 +90,19 @@
  for(const [b,label] of [[all,selected.length===filtered().length?'Deselect All':'Select All'],[submit,'Merge into PDF ('+selected.length+')']]){
  b.title=b.textContent=label;b.setAttribute('aria-label',label)
  }
- submit.disabled=!selected.length
+ submit.disabled=selected.length<2
  }
  function toggle(id){selected=selected.includes(id)?selected.filter(v=>v!==id):[...selected,id];patchSelection()}
  function selectAll(){const items=filtered();selected=items.length===selected.length?[]:items.map(r=>r.id);patchSelection()}
  function page(delta){const n=MediaWheel.pages(filtered().length);index=(index+delta+n)%n;render()}
- const filtered=()=>view==='merge'?rows.filter(r=>r.image&&!r.missing):view==='shelf'?rows.filter(r=>filter==='All'||r.bookmark):rows.filter(r=>(filter==='All'||(filter==='Pinned'?r.pinned:r.kind===filter))&&r.name.toLowerCase().includes(search.toLowerCase()));
+ const filtered=()=>view==='merge'?rows.filter(r=>(r.image||/\.pdf$/i.test(r.name))&&!r.missing):view==='shelf'?rows.filter(r=>filter==='All'||r.bookmark):rows.filter(r=>(filter==='All'||(filter==='Pinned'?r.pinned:r.kind===filter))&&r.name.toLowerCase().includes(search.toLowerCase()));
  function render(){
  if(!view)return;
  const scroll=root.querySelector('.dt-items')?.scrollTop||0;
  const focused=root.querySelector('input')===document.activeElement;
  window.ShelfView?.cleanup?.(root);
- root.replaceChildren();root.dataset.view=view;root.dataset.quiet=String(document.documentElement.dataset.quiet==='true');
+ const feedback=root.querySelector('.dt-flash');
+ root.replaceChildren();if(feedback)root.append(feedback);root.dataset.view=view;root.dataset.quiet=String(document.documentElement.dataset.quiet==='true');
  const items=filtered();index=Math.min(index,MediaWheel.pages(items.length)-1);
  const ctx={node,icon,button,act,call,back,flash,root,items,rows,settings:get(),interact,picker,view,selected,toggle,index,render,
  selectAll,merge:()=>act('merge',selected),
@@ -112,8 +113,8 @@
  const hub=root.querySelector('.mh-hub');
  const center=hub.querySelector('button');center.classList.add('mh-back');
  if(!items.length)hub.querySelector('strong').textContent=disabled(current())?'Enable in Settings':'Empty '+view;
- if(view==='shelf'&&rows.some(x=>x.image&&!x.missing))hub.append(button('Merge PDF',()=>picker()));
- if(view==='merge')hub.append(button(selected.length===items.length?'Deselect All':'Select All',ctx.selectAll),button('Merge ('+selected.length+')',()=>selected.length&&act('merge',selected)));
+ if(view==='shelf'&&rows.some(x=>(x.image||/\.pdf$/i.test(x.name))&&!x.missing))hub.append(button('Merge PDF',()=>picker()));
+ if(view==='merge')hub.append(button(selected.length===items.length?'Deselect All':'Select All',ctx.selectAll),button('Merge ('+selected.length+')',()=>selected.length>=2&&act('merge',selected)));
  root.querySelectorAll('.mh-sector').forEach((b,i)=>{
  const row=items[index*6+i];b.title=row.name+(view==='shelf'?(row.managed?' · Phone copy (managed)':' · Linked file'):'');
  if(view==='merge'&&selected.includes(row.id))b.querySelector('small').textContent=(selected.indexOf(row.id)+1)+' · '+row.name.slice(0,7);
@@ -139,7 +140,7 @@
  if(downloads){ShelfView.downloads(ctx,list,foot,downloads);return}
  if(view!=='merge'&&rows.length)header.append(button('Clear All',()=>{confirm=true;render();schedule()}));
  if(view==='clipboard')ClipboardView.draw(ctx,list,foot);else {ShelfView.draw(ctx,list,foot,highlight);if(view==='merge')patchSelection()}
- if(!items.length)list.append(node('span','dt-empty',view==='shelf'?'Drop files on the Shelf target':view==='merge'?'No available images':'No matches'));
+ if(!items.length)list.append(node('span','dt-empty',view==='shelf'?'Drop files on the Shelf target':view==='merge'?'No available images or PDFs':'No matches'));
  list.scrollTop=scroll;
  if(focused){const input=root.querySelector('input');input?.focus({preventScroll:true});input?.setSelectionRange(search.length,search.length)}
  }
@@ -163,7 +164,7 @@
  if(token!==peekingId)return;
  await expand();if(token!==peekingId)return;
  highlight=payload.id;open('shelf',true);
- if(payload.picker){picker();return}
+ if(payload.picker){picker();selected=Array.from(new Set(payload.selection||[]));return}
  peek=payload.origin!=='dropped';
  if(peek&&!radial){
  const unit=n=>(n/1e6).toFixed(1)+' MB';

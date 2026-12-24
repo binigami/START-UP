@@ -247,10 +247,20 @@ pub async fn clipboard_action(
                     }
                     #[cfg(windows)]
                     "clean" => {
-                        let Content::Text(text) = &rows[i].content else { return Err("Link required".into()) };
+                        let Content::Text(text) = &rows[i].content else {
+                            return Err("Link required".into());
+                        };
                         let link = crate::link_cleaner::clean(text).ok_or("Invalid HTTP link")?;
+                        let removed=crate::link_cleaner::removed(text,&link);
                         crate::platform::windows::transfer::copy(&Content::Text(link))?;
-                        return Ok(serde_json::Value::Null);
+                        if removed > 0 {
+                            crate::usage_receipt::add(
+                                &app,
+                                crate::usage_receipt::Metric::Stripped,
+                                removed as u64,
+                            )
+                        }
+                        return Ok(removed.into());
                     }
                     #[cfg(windows)]
                     "copy" => {

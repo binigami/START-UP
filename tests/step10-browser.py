@@ -45,12 +45,12 @@ BRIDGE = step9.BRIDGE.replace(
 
 TARGETS = {
     "PNG": [("jpg", "JPG"), ("bmp", "BMP"), ("tiff", "TIFF"), ("compress", "Compress"), ("merge_pdf", "Merge into PDF")],
-    "PDF": [("docx", "DOCX"), ("pptx", "PPTX"), ("txt", "TXT"), ("compress", "Compress"), ("split_images", "Split into Images")],
+    "PDF": [("docx", "DOCX"), ("pptx", "PPTX"), ("txt", "TXT"), ("compress", "Compress"), ("split_images", "Split into page PDFs")],
     "MP4": [("mkv", "MKV"), ("webm", "WEBM"), ("mp3", "MP3"), ("compress", "Compress")],
 }
 def targets(kind):
     return [{"id": key, "label": label, "hint": "Fixture",
-             "enabled":True, "placeholder":key in ("compress","merge_pdf","split_images")}
+             "enabled":True, "placeholder":False}
             for key,label in TARGETS[kind]]
 
 import json
@@ -202,7 +202,7 @@ def conversion_settings(page, url, shots):
             if kind=="PNG":
                 expect(field.get_by_role("button",name="Merge into PDF",exact=True)).to_be_visible()
             if kind=="PDF":
-                expect(field.get_by_role("button",name="Split into Images",exact=True)).to_be_visible()
+                expect(field.get_by_role("button",name="Split into page PDFs",exact=True)).to_be_visible()
             if name=="Dock wheel":
                 expect(field.locator(".s9-wheel")).to_have_attribute("data-phase","open")
             save_shot(page,shots,f"settings-simulation-{kind.lower()}-{'bar' if name.startswith('Notch') else 'wheel'}")

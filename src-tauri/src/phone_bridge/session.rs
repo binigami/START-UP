@@ -87,6 +87,7 @@ pub(crate) enum IncomingEffect {
         phone_name: String,
     },
     HandoffOpen {
+        removed:usize,
         op_id: String,
         url: String,
         title: Option<String>,
@@ -914,7 +915,11 @@ fn serve_connected_stream(
                             }
                             match index {
                                 Some(idx) => {
-                                    match guard.incoming_beams.push_chunk(&transfer_id, idx, &payload) {
+                                    match guard.incoming_beams.push_chunk(
+                                        &transfer_id,
+                                        idx,
+                                        &payload,
+                                    ) {
                                         Ok(Some(beam)) => IncomingEffect::CompleteIncomingBeam {
                                             beam,
                                             phone_name: guard.connected_phone_name(),
@@ -1098,6 +1103,7 @@ fn queue_delivery(
         })();
         let (saved_path, reason) = match result {
             Ok(d) => {
+                crate::usage_receipt::add(&app, crate::usage_receipt::Metric::Beamed, 1);
                 let label = if d.folder_path.is_some() {
                     "Shelf + Folder"
                 } else {
@@ -1306,6 +1312,9 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
             emit_gallery_save_result(app, &photo_id, false, Some(&reason));
         }
         IncomingEffect::BeamProgress(progress) => {
+            if progress.state == "sent" {
+                crate::usage_receipt::add(app, crate::usage_receipt::Metric::Beamed, 1)
+            }
             let _ = app.emit_to("notch", "phone:beam_progress", &progress);
         }
         IncomingEffect::IncomingBeamRejected {
@@ -1334,6 +1343,7 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
             );
         }
         IncomingEffect::HandoffOpen {
+            removed,
             op_id,
             url,
             title,
@@ -1343,6 +1353,8 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
         } => {
             let cfg = crate::shelf::config(app);
             emit_state(app, inner);
+            crate::usage_receipt::add(app, crate::usage_receipt::Metric::Links, 1);
+            if removed>0{crate::usage_receipt::add(app,crate::usage_receipt::Metric::Stripped,removed as u64)}
             let domain = extract_handoff_domain(&url);
             if cfg.phone_auto_open_links {
                 match crate::platform::launcher::open_url(&url) {
@@ -1431,6 +1443,9 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                 match cmd {
                     CallMediaCommand::Pause => {
                         let paused_session = crate::media_hud::pause_for_call(app);
+                        if paused_session.is_some() {
+                            crate::usage_receipt::add(app, crate::usage_receipt::Metric::Paused, 1)
+                        }
                         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
                         guard.call_tracker.record_paused_session(paused_session);
                         info.media_paused = paused_session.is_some();

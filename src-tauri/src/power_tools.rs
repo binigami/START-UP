@@ -127,3 +127,58 @@ mod tests {
         )
     }
 }
+
+pub fn overlay(name: &str) -> bool {
+    matches!(name, "notch" | "dock" | "taskbar-island" | "start-drawer")
+        || name.starts_with("pin-overlay-")
+}
+#[derive(Default)]
+pub struct Battery {
+    pub low: bool,
+    pub high: bool,
+}
+impl Battery {
+    pub fn observe(&mut self, p: u8, ac: bool, s: &Settings) -> Option<String> {
+        if !s.battery_alerts_enabled || p > 100 {
+            return None;
+        }
+        let low = s.battery_low_alert_pct.clamp(1, 49);
+        let high = s.battery_high_alert_pct.clamp(51, 100);
+        if p >= low + 3 {
+            self.low = false
+        }
+        if p <= high - 3 {
+            self.high = false
+        }
+        if !ac && p <= low && !self.low {
+            self.low = true;
+            Some(format!("Battery {p}% — Plug in soon"))
+        } else if ac && p >= high && !self.high {
+            self.high = true;
+            Some(format!("Battery {p}% — Unplug to preserve health"))
+        } else {
+            None
+        }
+    }
+}
+#[test]
+fn crossings() {
+    let mut b = Battery::default();
+    let s = Settings::default();
+    for (ac, seq) in [(false, [15, 16, 15, 18, 15]), (true, [85, 84, 85, 82, 85])] {
+        assert_eq!(
+            seq.map(|p| b.observe(p, ac, &s).is_some()),
+            [true, false, false, false, true]
+        )
+    }
+    assert!([
+        "notch",
+        "dock",
+        "taskbar-island",
+        "start-drawer",
+        "pin-overlay-3"
+    ]
+    .into_iter()
+    .all(overlay));
+    assert!(!overlay("settings"));
+}

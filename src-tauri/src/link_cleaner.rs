@@ -43,6 +43,17 @@ pub fn clean(raw: &str) -> Option<String> {
     let sep = if parts.is_empty() { "" } else { "?" };
     Some(format!("{path}{sep}{parts}{fragment}"))
 }
+pub fn removed(raw:&str,clean:&str)->usize{
+let params = |s: &str| {
+                            s.split('#')
+                                .next()
+                                .unwrap_or_default()
+                                .split_once('?')
+                                .map_or(0, |(_, q)| q.split('&').filter(|v| !v.is_empty()).count())
+                        };
+                        params(raw).saturating_sub(params(clean))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,3 +83,4 @@ mod tests {
         }
     }
 }
+

@@ -1,25 +1,27 @@
 mod clipboard;
-mod power_tools;
-mod inline_calc;
-mod link_cleaner;
 mod compression;
 mod conversion;
 mod converter;
+mod downloads_tray;
 mod features;
 mod focus;
+mod inline_calc;
+mod link_cleaner;
 mod media;
 mod media_hud;
 mod phone_bridge;
-mod platform;
-mod preferences;
-mod screen_tools;
 mod pin_overlay;
-mod downloads_tray;
+mod platform;
+mod power_tools;
+mod preferences;
+mod safe_mode;
+mod screen_tools;
 mod settings;
 mod shelf;
 mod shells;
 mod skins;
 mod studio;
+mod usage_receipt;
 #[cfg(windows)]
 pub use studio::WEBVIEW2_LOW_MEM_ARGS;
 mod taskbar;
@@ -59,9 +61,10 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     app.manage(focus::FocusTimer::default());
     app.manage(phone_bridge::PhoneBridge::load(&config_dir));
     phone_bridge::configure(app, &saved);
-    #[cfg(windows)]{
+    #[cfg(windows)]
+    {
         app.manage(platform::windows::watchers::Watchers::default());
-        platform::windows::watchers::configure(app,&saved);
+        platform::windows::watchers::configure(app, &saved);
     }
     app.manage(conversion::Runtime::default());
     app.manage(conversion::engines::EngineManager::default());
@@ -70,7 +73,7 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     app.manage(wallpaper::WallpaperManager::default());
     app.manage(widgets::WidgetsManager::default());
     app.manage(taskbar::TaskbarManager::default());
-    app.manage(media_hud::start(app,&saved));
+    app.manage(media_hud::start(app, &saved));
     media::on_start(app, &saved, loaded.allow_cache_sweep);
     if saved.wallpaper_enabled {
         wallpaper::configure(app, &saved);
@@ -231,6 +234,9 @@ pub fn run() {
             taskbar::start_drawer_apps,
             inline_calc::inline_calc,
             power_tools::power_action,
+            usage_receipt::activity_receipt,
+            safe_mode::safe_mode,
+            media_hud::resume_unplug,
             taskbar::start_drawer_launch,
             taskbar::start_drawer_power,
             taskbar::start_drawer_open_settings,
@@ -294,7 +300,8 @@ pub fn run() {
                 taskbar::begin_shutdown();
                 taskbar::restore_native_taskbar_and_workarea_sync(app);
                 power_tools::stop(app);
-                #[cfg(windows)] platform::windows::watchers::stop(app);
+                #[cfg(windows)]
+                platform::windows::watchers::stop(app);
                 clipboard::clear_session(app);
                 focus::stop(app);
                 phone_bridge::stop(app);

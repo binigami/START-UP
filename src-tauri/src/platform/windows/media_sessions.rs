@@ -229,6 +229,7 @@ struct Engine {
     manager: Option<Manager>,
     _tokens: Tokens,
     subscriptions: HashMap<usize, Tokens>,
+    headphones: bool,
     audio: Option<Devices>,
     sessions: Vec<(Session, Track)>,
     selected: Option<usize>,
@@ -358,6 +359,7 @@ impl Engine {
             manager,
             _tokens: tokens,
             subscriptions: HashMap::new(),
+            headphones: false,
             audio: Devices::new(id).ok(),
             sessions: vec![],
             selected: None,
@@ -397,13 +399,27 @@ impl Engine {
         }
     }
     fn publish(&mut self, app: &AppHandle, s: &Settings, event: usize) {
+        let mut unplug = false;
         if matches!(event, 0 | 2 | 3) {
             if let Some(a) = &mut self.audio {
                 if event != 3 {
                     a.bind();
-                    let _ = app.emit("media:outputs", &a.outputs().unwrap_or_default());
+                    if let Ok(outputs) = a.outputs() {
+                        let personal = outputs.iter().any(|o| {
+                            o.active && matches!(o.icon, "headphones" | "headset" | "bluetooth")
+                        });
+                        unplug = self.headphones && !personal;
+                        self.headphones = personal;
+                        let _ = app.emit("media:outputs", &outputs);
+                    }
                 }
                 let _ = app.emit("media:volume", &a.volume(None).unwrap_or_default());
+            }
+        }
+        if unplug && s.media_unplug_autopause {
+            if let Some(id) = self.pause_if_playing() {
+                crate::usage_receipt::add(app, crate::usage_receipt::Metric::Paused, 1);
+                let _ = app.emit_to("notch", "power-tools:unplug", id.to_string());
             }
         }
         if matches!(event, 2 | 3) {
@@ -587,8 +603,7 @@ impl Engine {
                         SetTimer(
                             std::ptr::null_mut(),
                             0,
-                            (((t.duration_ms - pos - end_edge(t.duration_ms)).max(0)
-                                as f64
+                            (((t.duration_ms - pos - end_edge(t.duration_ms)).max(0) as f64
                                 / t.playback_rate.max(0.1)) as u32)
                                 .max(50),
                             None,
@@ -782,8 +797,7 @@ impl Engine {
                         let title = t.title.clone();
                         self.pending_repeat =
                             Some((id, title, requested, std::time::Instant::now()));
-                        self.repeat_timer =
-                            unsafe { SetTimer(std::ptr::null_mut(), 0, 650, None) };
+                        self.repeat_timer = unsafe { SetTimer(std::ptr::null_mut(), 0, 650, None) };
                     }
                     true
                 }

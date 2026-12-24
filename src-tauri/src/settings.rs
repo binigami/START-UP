@@ -79,19 +79,19 @@ mod focus_fields;
 mod media_fields;
 mod menu;
 pub mod phone_fields;
+pub mod screen_tools_fields;
 mod shelf_fields;
 mod skin_fields;
-pub mod screen_tools_fields;
 pub mod taskbar_fields;
 pub mod wallpaper_fields;
 pub mod widget_fields;
-pub use skin_fields::SkinSlots;
-pub use taskbar_fields::PinnedApp;
-pub use widget_fields::{PinnedSnippet, WidgetPlacement};
 pub use menu::{
     BarAnimSpeed, BarMenuLayout, BarOpenTrigger, BarTabTransition, MenuSlot, WheelAnimSpeed,
     WheelAtmosphere, WheelLabelMode, WheelOpenStyle, WheelShape, WheelSizePreset, WheelTrigger,
 };
+pub use skin_fields::SkinSlots;
+pub use taskbar_fields::PinnedApp;
+pub use widget_fields::{PinnedSnippet, WidgetPlacement};
 macro_rules! bound16 {
     ($name:ident, $lo:literal, $hi:literal) => {
         fn $name<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
@@ -117,7 +117,7 @@ pub struct Settings {
     #[serde(deserialize_with = "phone_fields::phone_bridge_enabled")]
     pub phone_bridge_enabled: bool,
     #[serde(deserialize_with = "phone_fields::phone_clipboard_hotkeys_enabled")]
-    pub phone_clipboard_hotkeys_enabled:bool,
+    pub phone_clipboard_hotkeys_enabled: bool,
     #[serde(deserialize_with = "phone_fields::phone_auto_clipboard")]
     pub phone_auto_clipboard: bool,
     #[serde(deserialize_with = "phone_fields::phone_notifications_enabled")]
@@ -232,6 +232,11 @@ pub struct Settings {
     pub caps_hud: bool,
     #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
     pub clean_tracking_links: bool,
+    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    pub media_unplug_autopause: bool,
+    pub battery_alerts_enabled: bool,
+    pub battery_low_alert_pct: u8,
+    pub battery_high_alert_pct: u8,
     #[serde(deserialize_with = "crate::power_tools::deadline")]
     pub awake_until: u64,
     #[serde(deserialize_with = "screen_tools_fields::recent_color_swatches")]
@@ -467,7 +472,7 @@ impl Default for Settings {
             focus_enabled: true,
             focus_chime_enabled: true,
             phone_bridge_enabled: true,
-            phone_clipboard_hotkeys_enabled:true,
+            phone_clipboard_hotkeys_enabled: true,
             phone_auto_clipboard: false,
             phone_notifications_enabled: true,
             pc_notifications_enabled: true,
@@ -526,6 +531,10 @@ impl Default for Settings {
             plain_paste_hotkey: true,
             caps_hud: true,
             clean_tracking_links: true,
+            media_unplug_autopause: true,
+            battery_alerts_enabled: true,
+            battery_low_alert_pct: 15,
+            battery_high_alert_pct: 85,
             awake_until: 0,
             recent_color_swatches: Vec::new(),
             shelf_enabled: true,
@@ -694,6 +703,8 @@ impl Settings {
         }
     }
     pub fn normalize(mut self) -> Self {
+        self.battery_low_alert_pct=self.battery_low_alert_pct.clamp(1,49);
+        self.battery_high_alert_pct=self.battery_high_alert_pct.clamp(51,100);
         if menu::legacy_bar(&self.bar_slots) {
             self.bar_slots = menu::default_bar_slots();
         }
@@ -737,8 +748,9 @@ impl Settings {
         self.scratchpad_text = widget_fields::clamp_scratchpad_text(&self.scratchpad_text);
         self.pinned_snippets = widget_fields::sanitize_pinned_snippets(self.pinned_snippets);
         self.taskbar_mode = taskbar_fields::normalize_taskbar_mode(&self.taskbar_mode);
-        self.taskbar_notification_action =
-            taskbar_fields::normalize_taskbar_notification_action(&self.taskbar_notification_action);
+        self.taskbar_notification_action = taskbar_fields::normalize_taskbar_notification_action(
+            &self.taskbar_notification_action,
+        );
         self.taskbar_icon_style =
             taskbar_fields::normalize_taskbar_icon_style(&self.taskbar_icon_style);
         self.taskbar_shape = taskbar_fields::normalize_taskbar_shape(&self.taskbar_shape);
@@ -747,8 +759,7 @@ impl Settings {
         self.taskbar_tint_hex = taskbar_fields::normalize_hex_tint(&self.taskbar_tint_hex);
         self.taskbar_maximized_style =
             taskbar_fields::normalize_maximized_style(&self.taskbar_maximized_style);
-        self.start_drawer_pinned =
-            taskbar_fields::sanitize_pinned_apps(self.start_drawer_pinned);
+        self.start_drawer_pinned = taskbar_fields::sanitize_pinned_apps(self.start_drawer_pinned);
         self.recent_color_swatches =
             screen_tools_fields::sanitize_recent_swatches(self.recent_color_swatches);
         if self.bar_monitor.trim().is_empty() || self.bar_monitor.len() > 256 {
@@ -1117,7 +1128,7 @@ mod tests {
             .unwrap()
             .extend(media.as_object().unwrap().clone());
         let mut added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false,"phone_save_to_folder_enabled":false,"phone_save_folder_path":"","onboarding_dismissed":false,"start_with_windows":false,"skin_slots":{"notch":"default","dock":"default","settings":"default","wallpaper":"default","widgets":"default","taskbar":"default"},"wallpaper_enabled":false,"wallpaper_mode":"skin","wallpaper_custom_path":null,"wallpaper_fit":"cover","wallpaper_pause_fullscreen":true,"wallpaper_pause_maximized":true,"wallpaper_pause_battery":true,"wallpaper_dim":0.0,"wallpaper_muted":true,"wallpaper_monitor":"primary","widgets_enabled":false,"widgets_locked":false,"widgets_snap_grid":12,"widgets_opacity":0.9200000166893005,"widgets_monitor":"primary","widgets_items":widget_fields::default_widget_items(),"scratchpad_text":"","pinned_snippets":[]});
-        let added_taskbar = json!({"taskbar_enabled":false,"taskbar_mode":"floating","taskbar_auto_slim":true,"taskbar_slim_indicator_visible":true,"taskbar_notification_action":"windows","taskbar_reclaim_work_area":true,"taskbar_icon_style":"original","taskbar_shape":"island","taskbar_hide_native":true,"taskbar_wave_effect":true,"taskbar_show_media":true,"taskbar_style":"acrylic","taskbar_opacity":taskbar_fields::DEFAULT_TASKBAR_OPACITY,"taskbar_tint_hex":"#0d1016","taskbar_use_skin_tint":true,"taskbar_dynamic_maximized":true,"taskbar_maximized_style":"opaque","start_drawer_enabled":false,"start_menu_win_key":true,"start_menu_alt_space":true,"start_drawer_pinned":[],"screen_tools_hotkeys_enabled":false,"screen_ocr_hotkey_enabled":false,"screen_pin_hotkey_enabled":false,"screen_ocr_fix_line_breaks":false,"screen_pin_opacity_pct":100,"shelf_show_downloads_tab":true,"recent_color_swatches":[],"mic_hotkey":true,"pin_hotkey":true,"plain_paste_hotkey":true,"caps_hud":true,"clean_tracking_links":true,"awake_until":0});
+        let added_taskbar = json!({"taskbar_enabled":false,"taskbar_mode":"floating","taskbar_auto_slim":true,"taskbar_slim_indicator_visible":true,"taskbar_notification_action":"windows","taskbar_reclaim_work_area":true,"taskbar_icon_style":"original","taskbar_shape":"island","taskbar_hide_native":true,"taskbar_wave_effect":true,"taskbar_show_media":true,"taskbar_style":"acrylic","taskbar_opacity":taskbar_fields::DEFAULT_TASKBAR_OPACITY,"taskbar_tint_hex":"#0d1016","taskbar_use_skin_tint":true,"taskbar_dynamic_maximized":true,"taskbar_maximized_style":"opaque","start_drawer_enabled":false,"start_menu_win_key":true,"start_menu_alt_space":true,"start_drawer_pinned":[],"screen_tools_hotkeys_enabled":false,"screen_ocr_hotkey_enabled":false,"screen_pin_hotkey_enabled":false,"screen_ocr_fix_line_breaks":false,"screen_pin_opacity_pct":100,"shelf_show_downloads_tab":true,"recent_color_swatches":[],"mic_hotkey":true,"pin_hotkey":true,"plain_paste_hotkey":true,"caps_hud":true,"clean_tracking_links":true,"media_unplug_autopause":true,"battery_alerts_enabled":true,"battery_low_alert_pct":15,"battery_high_alert_pct":85,"awake_until":0});
         added
             .as_object_mut()
             .unwrap()

@@ -14,5 +14,5 @@
  row.append(title,node('small','',item.kind.toUpperCase()),pin,...(item.kind==='link'?[button('Clean Link',()=>act('clean',item.id))]:[]),button('Copy',()=>act('copy',item.id),'copy'),button('Delete',()=>act('remove',item.id),'remove'));list.append(row)
  }
  }
- window.ClipboardView={draw}
+ window.ClipboardView={cleanFeedback:n=>n?'Removed '+n+' tracking params & copied':'Link is already clean',draw}
 })();

@@ -9,7 +9,7 @@
   if (!stage || !cssScene || !videoEl || !imgEl) return;
 
   let currentVideoKey = "";
-  let isPaused = false;
+  let isPaused = false, privacyPaused=false, latestPower=null;
   let releaseTimer, still, savedTime = 0, savedSrc = "";
   // Keep one bounded still while releasing the decoder and its reference frames.
   function clearStill() {
@@ -153,7 +153,8 @@
   }
 
   function applyPowerState(power) {
-    const paused = Boolean(power && power.paused);
+    latestPower=power;
+    const paused = privacyPaused||Boolean(power && power.paused);
     const reason = (power && typeof power.reason === "string" && power.reason) || (paused ? "manual" : "active");
     isPaused = paused;
     syncDecoder();
@@ -177,7 +178,8 @@
     if (!state || typeof state !== "object") return;
 
     if (state.power_state) {
-      const paused = Boolean(state.power_state.paused);
+      latestPower=state.power_state;
+      const paused = privacyPaused||Boolean(state.power_state.paused);
       const reason =
         (typeof state.power_state.reason === "string" && state.power_state.reason) ||
         (paused ? "manual" : "active");
@@ -334,6 +336,9 @@
     void syncPerformanceTier();
     if (tauri.event && typeof tauri.event.listen === "function") {
       try {
+        const privacy=on=>{privacyPaused=on===true;applyPowerState(latestPower)};
+        await tauri.event.listen("privacy:changed",ev=>privacy(ev.payload));
+        void tauri.core.invoke("safe_mode",{}).then(privacy).catch(()=>{});
         await tauri.event.listen("wallpaper:updated", function (ev) {
           applyState(ev && ev.payload);
         });

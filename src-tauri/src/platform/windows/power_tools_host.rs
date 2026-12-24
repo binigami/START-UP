@@ -170,7 +170,55 @@ mod capture {
         }
     }
 }
-fn pin() -> String {
+static PINS: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
+pub fn tracked(h: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, &mut pid) };
+    PINS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&(h as usize, pid))
+}
+pub fn raise(app: &AppHandle) {
+    for (name, win) in app.webview_windows() {
+        if overlay(&name) {
+            if let Ok(h) = win.hwnd() {
+                unsafe {
+                    if IsWindowVisible(h.0) != 0 {
+                        SetWindowPos(
+                            h.0,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+pub fn battery(app: &AppHandle) {
+    static STATUS: Mutex<Battery> = Mutex::new(Battery {
+        low: false,
+        high: false,
+    });
+    let mut p = SYSTEM_POWER_STATUS::default();
+    if unsafe { GetSystemPowerStatus(&mut p) } != 0
+        && p.BatteryFlag & 128 == 0
+        && p.ACLineStatus <= 1
+    {
+        if let Some(text) = STATUS.lock().unwrap_or_else(|e| e.into_inner()).observe(
+            p.BatteryLifePercent,
+            p.ACLineStatus == 1,
+            &crate::shelf::config(app),
+        ) {
+            let _ = app.emit_to("notch", "power-tools:battery", text);
+        }
+    }
+}
+fn pin(app: &AppHandle) -> String {
     unsafe {
         let h = GetForegroundWindow();
         let mut pid = 0;
@@ -200,6 +248,15 @@ fn pin() -> String {
             || top() == remove
         {
             return "Windows blocked pinning".into();
+        }
+        let mut list = PINS.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|(id, _)| *id != h as usize && IsWindow(*id as HWND) != 0);
+        if !remove {
+            list.push((h as usize, pid))
+        }
+        drop(list);
+        if !remove {
+            raise(app)
         }
         // Use the executable rather than exposing a document title in the HUD.
         use windows_sys::Win32::System::Threading::{
@@ -279,7 +336,7 @@ unsafe fn dispatch(app: AppHandle) {
                 continue;
             }
             WM_HOTKEY if msg.wParam == 2 => {
-                toast(&app, &pin());
+                toast(&app, &pin(&app));
                 continue;
             }
             WM_HOTKEY if msg.wParam == 3 => {

@@ -550,6 +550,7 @@ pub fn copy_ocr(app: &AppHandle, png: &[u8]) {
             let count = text.lines().map(|s| s.chars().count()).sum::<usize>();
             let lines = text.lines().filter(|s| !s.is_empty()).count();
             transfer::copy(&Content::Text(text))?;
+            crate::usage_receipt::add(app, crate::usage_receipt::Metric::Ocr, 1);
             Ok(format!("Copied · {count} chars · {lines} lines"))
         })();
         emit_toast(

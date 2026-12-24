@@ -7,7 +7,7 @@
  if(action==='clear'||action==='clear_all'){thumbnails.clear();stamps.clear()}
  }
  function sync(rows){
- const live=new Map(rows.filter(r=>r.image&&!r.missing).map(r=>[r.id,cacheStamp(r)]));
+ const live=new Map(rows.filter(r=>(r.image||/\.pdf$/i.test(r.name))&&!r.missing).map(r=>[r.id,cacheStamp(r)]));
  for(const [id,stamp] of stamps)if(!live.has(id)||live.get(id)!==stamp)invalidate('remove',id)
  }
  function paint(el,src,ctx){
@@ -62,13 +62,15 @@
  sync(rows);
  const obs=createObserver(ctx);
  const grid=node('div','dt-media-grid');
- if(items.some(r=>r.image&&!r.missing))list.append(grid);
+ if(items.some(r=>(r.image||/\.pdf$/i.test(r.name))&&!r.missing))list.append(grid);
  if(view==='merge'){
 
  for(const item of items){
 
  const tile=button(item.name,()=>toggle(item.id));tile.classList.add('dt-tile','dt-media-tile');tile.dataset.id=item.id;
- const image=node('span','dt-photo');tile.replaceChildren(image);thumb(image,item,ctx,obs);
+ const image=node('span','dt-photo');tile.replaceChildren(image);
+ if(item.image)thumb(image,item,ctx,obs);
+ else image.append(node('small','dt-name',item.name));
  grid.append(tile)
  }
  const submit=button('Merge into PDF',ctx.merge),all=button('Select All',ctx.selectAll);
@@ -85,14 +87,14 @@
  if(!preview&&(item.missing||item.origin==='download'))row.append(node('small','',item.missing?'Missing':'Download'));
  const actions=node('div','dt-actions');
  for(const [k,name,glyph] of [['pin',item.pinned?'Unpin':'Pin','pin'],['bookmark',item.bookmark?'Unbookmark':'Bookmark','bookmark'],['merge','Merge into PDF','merge'],['copy','Copy file','copy'],['reveal','Reveal in Explorer','reveal'],['remove','Remove from Shelf','remove']]){
- if(k==='merge'&&!item.image||item.missing&&['merge','copy','reveal'].includes(k))continue;
+ if(k==='merge'&&!item.image&&!/\.pdf$/i.test(item.name)||item.missing&&['merge','copy','reveal'].includes(k))continue;
  const b=button(name,()=>k==='merge'?picker(item.id):act(k,item.id),glyph);
  b.dataset.active=String(k==='pin'&&item.pinned||k==='bookmark'&&item.bookmark);actions.append(b)
  }
  row.append(actions);(preview?grid:list).append(row)
  }
  for(const k of ['All','Bookmarks']){const b=button(k,()=>setFilter(k));b.dataset.active=String(k===filter);foot.append(b)}
- if(rows.some(r=>r.image&&!r.missing))foot.append(button('Merge into PDF',()=>picker()))
+ if(rows.some(r=>(r.image||/\.pdf$/i.test(r.name))&&!r.missing))foot.append(button('Merge into PDF',()=>picker()))
  }
  function tabs({node,button},header,current,select){
    const pill=node('div','dt-tabs');

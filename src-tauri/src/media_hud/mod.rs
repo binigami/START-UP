@@ -223,3 +223,8 @@ pub async fn audio_mixer_set_mute(
         Err("Per-app audio mixer is only available on Windows".into())
     }
 }
+
+#[tauri::command]
+pub async fn resume_unplug(app: AppHandle, window: tauri::WebviewWindow, id: String) -> bool {
+    window.label() == "notch" && id.parse().is_ok_and(|key| resume_from_call(&app, key))
+}

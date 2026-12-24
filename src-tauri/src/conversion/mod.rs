@@ -267,16 +267,17 @@ fn inspect_queue(app: AppHandle) {
             if let Some(items) = rows.as_array_mut() {
                 items.retain(|row| row["id"] != "merge_pdf" && row["id"] != "send_to_phone");
                 if cfg.shelf_enabled {
-                    if paths
-                        .iter()
-                        .all(|p| image::ImageFormat::from_path(p).is_ok_and(|f| f.reading_enabled()))
-                    {
-                        items.push(json!({"id":"merge_pdf","label":"Merge into PDF","hint":"Choose image order in Shelf","enabled":true,"placeholder":false,"status":"ready"}));
+                    if paths.iter().all(|p| {
+                        p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+                            || image::ImageFormat::from_path(p).is_ok_and(|f| f.reading_enabled())
+                    }) {
+                        items.push(json!({"id":"merge_pdf","label":"Merge into PDF","hint":"Choose page order in Shelf","enabled":true,"placeholder":false,"status":"ready"}));
                     }
                     items.insert(0,json!({"id":"shelf","label":"Shelf","hint":"Hold files here","enabled":true,"placeholder":false,"status":"ready"}));
                 }
                 if k == Shell::Bar {
-                    if let Some((phone_name, link)) = crate::phone_bridge::connected_phone_info(&app)
+                    if let Some((phone_name, link)) =
+                        crate::phone_bridge::connected_phone_info(&app)
                     {
                         let insert_idx = usize::from(cfg.shelf_enabled && !items.is_empty());
                         items.insert(
@@ -583,6 +584,62 @@ fn run_files(
         quality: cfg.conversion_quality_preset.clone(),
         matte: matte(&cfg.conversion_jpg_matte),
     };
+    if target == "split_images" {
+        let mut count = 0;
+        for input in &paths {
+            converter::pdf_ops::split(input, &opt.output_dir, |path, index, total| {
+                remember_result(&rt, k, &token, &path);
+                count += 1;
+                emit(
+                    app,
+                    k,
+                    &Progress {
+                        token: &token,
+                        status: "working",
+                        index,
+                        total,
+                        name: "",
+                        message: "Saving PDF pages",
+                        source_bytes: None,
+                        output_bytes: None,
+                        percent: Some((100 * index / total) as u8),
+                    },
+                );
+                if lock(&rt.drags).job.is_some_and(|j| j.2) {
+                    return Err("Split cancelled".into());
+                }
+                Ok(())
+            })?;
+        }
+        crate::usage_receipt::add(
+            app,
+            crate::usage_receipt::Metric::Converted,
+            paths.len() as u64,
+        );
+        let message = format!("Saved {count} page PDFs in {}", opt.output_dir.display());
+        emit(
+            app,
+            k,
+            &Progress {
+                token: &token,
+                status: "done",
+                index: count,
+                total: count,
+                name: "",
+                message: &message,
+                source_bytes: None,
+                output_bytes: None,
+                percent: None,
+            },
+        );
+        if cfg.conversion_open_folder_after {
+            pickers::open_dir(&opt.output_dir)?
+        }
+        return Ok(BatchResult {
+            message,
+            failed: false,
+        });
+    }
     let total = paths.len();
     let mut saved = 0;
     let mut skipped = 0;

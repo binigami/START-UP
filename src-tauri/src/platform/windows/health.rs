@@ -241,7 +241,9 @@ pub fn memory_target(win: &WebviewWindow, low: bool) {
 // WebView2 requires controller invisibility for TrySuspend. Only a fully
 // covered wallpaper can relinquish its visible frame without a desktop gap.
 pub fn hide_covered_wallpaper(win: &WebviewWindow) {
-    let _ = win.with_webview(|w| unsafe { let _ = w.controller().SetIsVisible(false); });
+    let _ = win.with_webview(|w| unsafe {
+        let _ = w.controller().SetIsVisible(false);
+    });
 }
 
 /// Requests WebView2 to suspend a hidden/occluded renderer via `ICoreWebView2_3::TrySuspend`,
@@ -271,7 +273,9 @@ pub fn resume_webview(win: &WebviewWindow) {
                 let _ = v.Resume();
             }
         }
-        if restore_visibility { let _ = w.controller().SetIsVisible(true); }
+        if restore_visibility {
+            let _ = w.controller().SetIsVisible(true);
+        }
     });
 }
 
@@ -294,6 +298,7 @@ pub fn watch(app: &tauri::AppHandle) -> Result<(), String> {
         },
     };
     // These SDK well-known power-setting GUIDs are constants, not user input.
+    const PERCENT: windows_sys::core::GUID=windows_sys::core::GUID::from_u128(0xa7ad8041_b45a_4cae_87a3_eecbb468a9e1);
     const AC: windows_sys::core::GUID =
         windows_sys::core::GUID::from_u128(0x5d3e9a59_e9d5_4b00_a6bd_ff34ff516548);
     const SAVER: windows_sys::core::GUID =
@@ -306,7 +311,7 @@ pub fn watch(app: &tauri::AppHandle) -> Result<(), String> {
     unsafe extern "system" fn foreground(
         _: HWINEVENTHOOK,
         _: u32,
-        _: HWND,
+        target: HWND,
         _: i32,
         _: i32,
         _: u32,
@@ -316,6 +321,9 @@ pub fn watch(app: &tauri::AppHandle) -> Result<(), String> {
         if w.is_null() {
             return;
         }
+        if super::power_tools_host::tracked(target) {
+            unsafe { PostMessageW(w, FOREGROUND_CHANGED, 1, 0) };
+        }
         let full = full_screen();
         if LAST_FULLSCREEN.swap(full, Ordering::AcqRel) != full {
             unsafe { PostMessageW(w, FOREGROUND_CHANGED, 0, 0) };
@@ -324,7 +332,7 @@ pub fn watch(app: &tauri::AppHandle) -> Result<(), String> {
     struct Watch {
         foreground: HWINEVENTHOOK,
         app: tauri::AppHandle,
-        tickets: [isize; 2],
+        tickets: [isize; 3],
     }
     impl Drop for Watch {
         fn drop(&mut self) {
@@ -357,6 +365,11 @@ pub fn watch(app: &tauri::AppHandle) -> Result<(), String> {
                 && matches!(wp,x if x==PBT_APMPOWERSTATUSCHANGE as usize || x==PBT_POWERSETTINGCHANGE as usize)
         {
             let watch = unsafe { &*(data as *const Watch) };
+            if msg == WM_POWERBROADCAST {
+                super::power_tools_host::battery(&watch.app)
+            } else if wp == 1 {
+                super::power_tools_host::raise(&watch.app)
+            }
             let _ = watch.app.emit("performance:changed", ());
         }
         unsafe { DefSubclassProc(w, msg, wp, lp) }
@@ -382,7 +395,7 @@ pub fn watch(app: &tauri::AppHandle) -> Result<(), String> {
             )
         },
         app: app.clone(),
-        tickets: [&AC, &SAVER].map(|g| unsafe {
+        tickets: [&AC, &SAVER,&PERCENT].map(|g| unsafe {
             RegisterPowerSettingNotification(w, g, DEVICE_NOTIFY_WINDOW_HANDLE)
         }),
     });
@@ -397,7 +410,8 @@ pub fn watch(app: &tauri::AppHandle) -> Result<(), String> {
 #[cfg(test)]
 #[test]
 fn shared_browser_budget() {
-    let cfg: serde_json::Value = serde_json::from_str(include_str!("../../../tauri.conf.json")).unwrap();
+    let cfg: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tauri.conf.json")).unwrap();
     for win in cfg["app"]["windows"].as_array().unwrap() {
         assert_eq!(win["additionalBrowserArgs"], WEBVIEW2_LOW_MEM_ARGS);
     }

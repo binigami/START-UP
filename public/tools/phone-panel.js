@@ -246,6 +246,9 @@
       return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
     }
 
+    document.addEventListener('privacy-clear',()=>{
+      peekQueue.length=0;clearPeek(false);clearCallBanner();clearBeamBanner();
+    });
     function clearCallBanner() {
       activeCall = null;
       const opener = document.getElementById('bar-opener');
@@ -269,6 +272,7 @@
     }
 
     function renderCallBanner(info) {
+      if(document.documentElement.classList.contains('share-safe'))return;
       const island = document.getElementById('island');
       const opener = document.getElementById('bar-opener');
       if (!island || !opener) return;
@@ -328,6 +332,7 @@
     }
 
     function renderBeamBanner(prog) {
+      if(document.documentElement.classList.contains('share-safe'))return;
       const island = document.getElementById('island');
       const opener = document.getElementById('bar-opener');
       if (!island || !opener || !prog) return;
@@ -622,6 +627,7 @@
     }
 
     function showPeek(payload) {
+      if(document.documentElement.classList.contains('share-safe'))return;
       if (!payload || typeof payload !== 'object') return;
       const source = payload.source === 'pc' ? 'pc' : 'phone';
       const s = getSettings?.() || {};
@@ -1556,6 +1562,7 @@
     }, { capture: true, signal });
 
     function handleIncomingNotification(n) {
+      if(document.documentElement.classList.contains('share-safe'))return;
       if (!n) return;
       const source = n.source === 'pc' ? 'pc' : 'phone';
       if (source === 'pc') {
@@ -1587,6 +1594,7 @@
     }
 
     function handleIncomingClipboard(c) {
+      if(document.documentElement.classList.contains('share-safe'))return;
       if (!c) return;
       const from = c.phone_name || state.connection?.phone_name || state.paired?.phone_name || 'Phone';
       const isImage = c.kind === 'image';
@@ -1613,6 +1621,7 @@
     }
 
     function handleIncomingToast(t) {
+      if(document.documentElement.classList.contains('share-safe'))return;
       if (!t) return;
       showPeek({
         source: t.source === 'pc' ? 'pc' : 'phone',
@@ -1626,6 +1635,7 @@
     }
 
     function handleIncomingHandoff(h) {
+      if(document.documentElement.classList.contains('share-safe'))return;
       if (!h || !h.url) return;
       const from = h.phone_name || state.connection?.phone_name || state.paired?.phone_name || 'Phone';
       const domain = h.domain || (() => {

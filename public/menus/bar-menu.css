@@ -69,3 +69,12 @@
 .sb9-qt-btn:active{transform:scale(.95)}
 .st-notch-toast{position:absolute;left:50%;bottom:6px;transform:translateX(-50%);z-index:30;display:flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:#0e1018f5;border:1px solid #ffffff28;box-shadow:0 6px 18px #000a;color:#f5f7ff;font:600 10.5px/1.1 'Segoe UI',system-ui,sans-serif;pointer-events:none;white-space:nowrap}
 .st-notch-swatch{width:10px;height:10px;border-radius:50%;border:1px solid #ffffff55;flex:none}
+
+#island .power-lights{top:max(5px,50%);transform:translateY(-50%);right:8%;align-items:center;z-index:45;pointer-events:auto}
+#island .power-lights.awake:after{width:9px;height:9px;color:#ffc044;box-shadow:0 0 0 1px #502600,0 0 7px #ffa600}
+.share-safe .power-lights{border-left:7px solid #5deaff;min-height:8px;border-radius:5px;padding-left:3px}
+.share-safe [aria-pressed=true].sb9-qt-btn{color:#5deaff}
+.share-safe :is(.ph-peek,.ph-toast,.dt-notice,.dt-flash,.ph-call-banner,.ph-beam-banner){display:none!important}
+.share-safe #island :is(.mh-copy,.mh-mixer-name,.mh-cover,.dt-items,.ph-panel,.mh-art,.mh-track,.ph-call-capsule){visibility:hidden!important}
+#island .st-notch-toast{width:max-content;max-width:min(94vw,380px);white-space:normal;bottom:auto;top:2px}
+#island .st-notch-toast button{pointer-events:auto;border:none;border-radius:12px;color:#102228;background:#78efff;padding:4px 9px}

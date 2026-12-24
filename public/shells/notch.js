@@ -51,13 +51,28 @@
     const chip=new Option('Awake','current');chip.disabled=true;chip.selected=true;awake.add(chip,0);
     awake.value='current';
     awake.onchange=()=>{const duration=Number(awake.value);awake.value='current';void call('awake',duration)};
-    quick.append(mic,awake);
+    const shield=document.createElement('button');
+    shield.className='sb9-qt-btn';shield.textContent='Safe Mode';shield.title='Screen-Share Safe Mode';
+    quick.prepend(shield);quick.append(mic,awake);
+    function privacy(on){
+      const active=on===true;
+      document.documentElement.classList.toggle('share-safe',active);
+      shield.setAttribute('aria-pressed',String(active));
+      if(active)document.dispatchEvent(new Event('privacy-clear'));
+    }
+    shield.onclick=()=>nativePower.core.invoke('safe_mode',{enabled:shield.getAttribute('aria-pressed')!=='true'}).then(privacy).catch(()=>{});
+    void nativePower.event.listen('privacy:changed',e=>privacy(e.payload)).then(off=>{
+      signal.addEventListener('abort',off,{once:true});
+      return nativePower.core.invoke('safe_mode',{}).then(privacy);
+    }).catch(()=>{});
     const lights=document.createElement('span');lights.className='power-lights';island.append(lights);
     let until=0;
-    const hint=()=>{awake.title=until===1?'Awake indefinitely':until?'Awake · '+Math.max(0,Math.ceil((until-Date.now()/1000)/60))+' min remaining':'Keep Awake · Off';lights.title=awake.title};
+    const hint=()=>{awake.title=until===1?'Awake indefinitely':until?'Keep Awake · '+Math.max(0,Math.ceil((until-Date.now()/1000)/60))+'m left':'Keep Awake · Off';lights.title=awake.title};
     awake.onmouseenter=lights.onmouseenter=hint;
     const subscribe=(key,fn)=>nativePower.event.listen('power-tools:'+key,e=>fn(e.payload)).then(off=>signal.addEventListener('abort',off,{once:true}));
     void Promise.all([
+      subscribe('battery',text=>showScreenToolToast({text,duration:5200})),
+      subscribe('unplug',id=>showScreenToolToast({text:'Headphones disconnected · Media paused',id,duration:6000})),
       subscribe('hud',text=>showScreenToolToast({text,duration:1200})),
       subscribe('mic-state',muted=>{
         lights.classList.toggle('muted',muted===true);
@@ -81,6 +96,11 @@
       const dot=document.createElement('span');dot.className='st-notch-swatch';dot.style.backgroundColor=payload.hex;toast.append(dot);
     }
     const label=document.createElement('span');label.textContent=String(payload.text);toast.append(label);
+    if(payload.id){
+      const resume=document.createElement('button');resume.textContent='Resume';
+      resume.onclick=()=>{toast.remove();void nativePower.core.invoke('resume_unplug',{id:payload.id}).catch(()=>{})};
+      toast.append(resume);
+    }
     island.append(toast);
     stToastTimer=setTimeout(()=>{toast.remove();stToastTimer=null},payload.duration||2800);
   }

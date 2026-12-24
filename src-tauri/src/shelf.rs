@@ -69,11 +69,17 @@ fn valid(p: &Path) -> bool {
     local_size(p).is_some()
 }
 pub(crate) fn download_metadata(p: &Path) -> Option<fs::Metadata> {
-    if !finished(p) { return None; }
+    if !finished(p) {
+        return None;
+    }
     let meta = p.symlink_metadata().ok()?;
-    if !meta.is_file() || crate::platform::storage::linked(&meta) { return None; }
+    if !meta.is_file() || crate::platform::storage::linked(&meta) {
+        return None;
+    }
     #[cfg(windows)]
-    if crate::platform::windows::storage::hidden_download(&meta) { return None; }
+    if crate::platform::windows::storage::hidden_download(&meta) {
+        return None;
+    }
     Some(meta)
 }
 
@@ -288,6 +294,13 @@ fn accepts(s: &Settings, paths: &[PathBuf], origin: &str) -> bool {
         && (origin != "download" || s.shelf_watch_downloads && paths.iter().all(|p| finished(p)))
 }
 pub fn land(app: &AppHandle, paths: &[PathBuf], origin: &str, before: u64) -> Result<(), String> {
+    if matches!(origin, "converted" | "compressed" | "merged") {
+        crate::usage_receipt::add(
+            app,
+            crate::usage_receipt::Metric::Converted,
+            paths.len() as u64,
+        )
+    }
     stage(app, paths, origin, before, false).map(|_| ())
 }
 pub enum StageOutcome {
@@ -337,6 +350,7 @@ pub fn stage(
             "Shelf is disabled or staging was declined".into(),
         ));
     }
+    let selection=if picker {paths.iter().map(|p|crate::clipboard::hash(p.to_string_lossy().as_bytes())).collect::<Vec<_>>()}else{vec![]};
     let id = app
         .state::<Shelf>()
         .insert(paths, origin, s.shelf_max_items.into())?;
@@ -346,7 +360,7 @@ pub fn stage(
         .map_or(0, |m| m.len());
     let _ = app.emit(
         "shelf:changed",
-        serde_json::json!({"id":id,"origin":origin,"before":before,"bytes":bytes,"picker":picker}),
+        serde_json::json!({"id":id,"origin":origin,"before":before,"bytes":bytes,"picker":picker,"selection":selection}),
     );
     Ok(StageOutcome::Staged(id))
 }
@@ -373,57 +387,7 @@ pub fn image_file(p: &Path) -> Result<image::DynamicImage, String> {
     image.apply_orientation(o);
     Ok(image)
 }
-fn merge(files: &[PathBuf], out: &Path) -> Result<(), String> {
-    use lopdf::{dictionary, Document, Object, Stream};
-    if files.is_empty() || files.len() > 250 {
-        return Err("Select 1 to 250 images.".into());
-    }
-    let mut doc = Document::with_version("1.5");
-    let pages = doc.new_object_id();
-    let mut kids = vec![];
-    let mut total = 0;
-    for p in files {
-        let image = image_file(p)?;
-        let (w, h) = (image.width(), image.height());
-        let mut rgb = image.to_rgb8();
-        if image.color().has_alpha() {
-            for (px, rgba) in rgb.pixels_mut().zip(image.to_rgba8().pixels()) {
-                let a = rgba[3] as u32;
-                for v in &mut px.0 {
-                    *v = ((*v as u32 * a + 255 * (255 - a)) / 255) as u8
-                }
-            }
-        }
-        let mut data = vec![];
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 90)
-            .encode_image(&rgb)
-            .map_err(error)?;
-        total += data.len();
-        if total > 128 << 20 {
-            return Err("Selected images exceed the PDF size limit".into());
-        }
-        let img=doc.add_object(Stream::new(dictionary!{"Type"=>"XObject","Subtype"=>"Image","Width"=>w,"Height"=>h,"ColorSpace"=>"DeviceRGB","BitsPerComponent"=>8,"Filter"=>"DCTDecode"},data));
-        let scale = (842.0 / w.max(h) as f32).min(1.);
-        let (x, y) = (w as f32 * scale, h as f32 * scale);
-        let content = doc.add_object(Stream::new(
-            dictionary! {},
-            format!("q {x:.5} 0 0 {y:.5} 0 0 cm /Photo Do Q").into_bytes(),
-        ));
-        kids.push(Object::Reference(doc.add_object(dictionary!{"Type"=>"Page","Parent"=>pages,"MediaBox"=>vec![0.into(),0.into(),x.into(),y.into()],"Resources"=>dictionary!{"XObject"=>dictionary!{"Photo"=>img}},"Contents"=>content})));
-    }
-    doc.objects.insert(
-        pages,
-        Object::Dictionary(dictionary! {"Type"=>"Pages","Count"=>kids.len() as i64,"Kids"=>kids}),
-    );
-    let root = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
-    doc.trailer.set("Root", root);
-    doc.save(out).map_err(error)?;
-    drop(doc);
-    if Document::load(out).map_err(error)?.get_pages().len() != files.len() {
-        return Err("PDF page verification failed".into());
-    }
-    Ok(())
-}
+use crate::converter::pdf_ops::merge;
 #[tauri::command]
 pub async fn shelf_action(
     app: AppHandle,
@@ -499,14 +463,10 @@ pub async fn shelf_action(
             "merge" => {
                 let files = shelf.paths(&ids)?;
                 let dir = crate::conversion::output(&app, &cfg)?;
-                let Resolution::Reserved(res) = paths::resolve_output_path(
-                    &dir,
-                    "Merged images",
-                    "pdf",
-                    cfg.conversion_save_duplicates,
-                )?
+                let Resolution::Reserved(res) =
+                    paths::resolve_output_path(&dir, "merged", "pdf", true)?
                 else {
-                    return Err("Merged images.pdf already exists".into());
+                    return Err("merged.pdf already exists".into());
                 };
                 let Commit::Saved(path, _) = res.write(|out| merge(&files, out))? else {
                     return Err("PDF already exists".into());

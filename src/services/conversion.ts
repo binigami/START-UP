@@ -15,10 +15,10 @@ export type Sample = "PNG" | "PDF" | "MP4";
 export interface Target {id: string; label: string; hint: string; enabled: boolean; placeholder: boolean}
 export function previewTargets(sample:Sample, placeholders:boolean):Target[] {
   const target=(name:string):Target=>({id:name.toLowerCase(),label:name,hint:"Simulator sample only",enabled:true,placeholder:false});
-  const placeholder=(id:string,label:string):Target=>({id,label,hint:"Coming soon — placeholder",enabled:false,placeholder:true});
+  const placeholder=(id:string,label:string):Target=>({id,label,hint:"Offline PDF tools",enabled:true,placeholder:false});
   const targets=(sample==="PNG"?["JPG","BMP","TIFF","GIF","ICO","WEBP"]:sample==="PDF"?["DOCX","PPTX","TXT"]:["MKV","MOV","WEBM","MP3","WAV","M4A"]).map(target);
   targets.push({id:"compress",label:"Compress",hint:"Choose a target size; keep the original",enabled:true,placeholder:false});
-  if(placeholders){if(sample==="PNG")targets.push(placeholder("merge_pdf","Merge into PDF"));if(sample==="PDF")targets.push(placeholder("split_images","Split into Images"));}
+  if(placeholders){if(sample==="PNG")targets.push(placeholder("merge_pdf","Merge into PDF"));if(sample==="PDF")targets.push(placeholder("split_images","Split into page PDFs"));}
   return targets;
 }
 export const conversionApi={
