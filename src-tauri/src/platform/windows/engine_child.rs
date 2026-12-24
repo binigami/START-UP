@@ -68,7 +68,13 @@ impl Tree {
         }
         let tree = Self(job);
         let mut info = JobObjectExtendedLimitInformation::default();
-        info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | 0x100;
+        info.process_memory_limit = std::env::var("STARTUP_ENGINE_MEMORY_MIB")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(2048)
+            .clamp(256, 16384)
+            .saturating_mul(1024 * 1024);
         let ok = unsafe {
             SetInformationJobObject(
                 job,
@@ -87,6 +93,41 @@ impl Tree {
         let tree = Self::create_kill_on_close_job()?;
         if unsafe { AssignProcessToJobObject(tree.0, child.as_raw_handle()) } == 0 {
             return Err(io::Error::last_os_error());
+        }
+        // Command closes the original thread handle. Reopen the suspended primary thread.
+        use windows_sys::Win32::{
+            Foundation::INVALID_HANDLE_VALUE,
+            System::{
+                Diagnostics::ToolHelp::*,
+                Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+            },
+        };
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if snap == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            let mut entry = THREADENTRY32 {
+                dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+                ..Default::default()
+            };
+            let mut more = Thread32First(snap, &mut entry);
+            let mut resumed = false;
+            while more != 0 {
+                if entry.th32OwnerProcessID == child.id() {
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                    if !thread.is_null() {
+                        resumed = ResumeThread(thread) == 1;
+                        CloseHandle(thread);
+                    }
+                    break;
+                }
+                more = Thread32Next(snap, &mut entry);
+            }
+            CloseHandle(snap);
+            if !resumed {
+                return Err(io::Error::other("Cannot resume contained engine"));
+            }
         }
         Ok(tree)
     }
@@ -108,7 +149,8 @@ impl Drop for Tree {
 
 pub(crate) fn configure(cmd: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd.creation_flags(0x0800_0000 | windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
+    // CREATE_NO_WINDOW
 }
 
 #[cfg(test)]

@@ -113,6 +113,13 @@ pub fn clamp_placement(mut item: WidgetPlacement, max_w: i32, max_h: i32) -> Wid
     item
 }
 
+pub fn validate_note(text: &str) -> Result<(), String> {
+    if text.len() > MAX_SCRATCHPAD_BYTES {
+        Err("Over 16 KiB limit — not saved".into())
+    } else {
+        Ok(())
+    }
+}
 /// Truncates UTF-8 text cleanly at a character boundary so its byte length is `<= MAX_SCRATCHPAD_BYTES`.
 pub fn clamp_scratchpad_text(raw: &str) -> String {
     if raw.len() <= MAX_SCRATCHPAD_BYTES {

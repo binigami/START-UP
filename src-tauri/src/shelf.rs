@@ -144,7 +144,25 @@ impl Shelf {
     }
     fn insert(&self, files: &[PathBuf], origin: &str, limit: usize) -> Result<String, String> {
         let mut highlight = String::new();
+        let mut victims = Vec::new();
+        let gallery = self
+            .path
+            .parent()
+            .ok_or("Missing Shelf directory")?
+            .join("phone_gallery");
         self.change(limit, |rows| {
+            if origin == "phone" {
+                use crate::phone_bridge::gallery_store::{plan_eviction, MAX_GALLERY_DISK_BYTES};
+                // The just-persisted file is already in the scan. Protect it and reserve zero extra bytes.
+                let protected: Vec<_> = rows
+                    .iter()
+                    .filter(|r| r.pinned || r.bookmark)
+                    .map(|r| r.path.clone())
+                    .chain(files.iter().cloned())
+                    .collect();
+                victims = plan_eviction(&gallery, MAX_GALLERY_DISK_BYTES, 0, &protected)?;
+                rows.retain(|r| !victims.contains(&r.path));
+            }
             for path in files {
                 if !valid(path) {
                     return Err("Only regular local files can be staged.".into());
@@ -187,10 +205,42 @@ impl Shelf {
             }
             Ok(())
         })?;
+        // Also reclaim any unreferenced gallery orphans in the eviction plan.
+        crate::phone_bridge::gallery_store::cleanup_removed_shelf_files(&gallery, &victims);
         Ok(highlight)
     }
-    fn modify(&self, action: &str, id: &str, limit: usize) -> Result<(), String> {
+    fn modify(
+        &self,
+        action: &str,
+        id: &str,
+        limit: usize,
+        confirmed: &[String],
+    ) -> Result<(), String> {
         self.change(limit, |rows| {
+            if matches!(action, "remove" | "clear" | "clear_all") {
+                let dir = self
+                    .path
+                    .parent()
+                    .ok_or("Missing Shelf directory")?
+                    .join("phone_gallery");
+                for row in rows.iter() {
+                    let removes = match action {
+                        "remove" => row.id == id,
+                        "clear" => !row.pinned && !row.bookmark,
+                        _ => true,
+                    };
+                    if removes
+                        && !confirmed.contains(&row.id)
+                        && crate::phone_bridge::gallery_store::is_direct_managed_file(
+                            &dir, &row.path,
+                        )
+                    {
+                        return Err(
+                            "Shelf changed. Confirm deletion of managed copies again.".into()
+                        );
+                    }
+                }
+            }
             match action {
                 "clear" => rows.retain(|x| x.pinned || x.bookmark),
                 "clear_all" => rows.clear(),
@@ -403,7 +453,33 @@ pub async fn shelf_action(
                         }
                     }
                 }
-                return serde_json::to_value(items).map_err(error);
+                let dir = shelf
+                    .path
+                    .parent()
+                    .ok_or("Missing Shelf directory")?
+                    .join("phone_gallery");
+                let mut json = serde_json::to_value(&items).map_err(error)?;
+                for (i, r) in items.iter().enumerate() {
+                    json[i]["managed"] =
+                        crate::phone_bridge::gallery_store::is_direct_managed_file(&dir, &r.path)
+                            .into();
+                }
+                return Ok(json);
+            }
+            "save_copy" if ids.len() == 1 => {
+                let src = shelf.paths(&ids)?.remove(0);
+                if let Some(dir) =
+                    crate::platform::dialog::pick(&window, crate::platform::dialog::Kind::Output)?
+                {
+                    crate::phone_bridge::gallery_store::copy_file_to_folder_noclobber(
+                        &src,
+                        &dir,
+                        src.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
+                        0,
+                    )?;
+                    return Ok(true.into());
+                }
+                return Ok(false.into());
             }
             "thumb" if cfg.shelf_show_thumbnails && ids.len() == 1 => {
                 let paths = shelf.paths(&ids)?;
@@ -432,7 +508,11 @@ pub async fn shelf_action(
                 crate::clipboard::file_action(&action, &shelf.paths(&ids)?)?
             }
             _ => {
-                shelf.modify(&action, id, cfg.shelf_max_items.into())?;
+                let (action, confirmed) = match action.strip_prefix("confirmed_") {
+                    Some(a @ ("remove" | "clear" | "clear_all")) => (a, ids.as_slice()),
+                    _ => (action.as_str(), &[][..]),
+                };
+                shelf.modify(action, id, cfg.shelf_max_items.into(), confirmed)?;
                 let _ = app.emit("shelf:changed", ());
             }
         }
@@ -445,6 +525,46 @@ pub async fn shelf_action(
 mod tests {
     use super::*;
     #[test]
+    fn phone_rows_survive_then_evict_only_unpinned() {
+        use crate::phone_bridge::gallery_store::deliver_received_file_to_disk;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("phone_gallery");
+        let staging = dir.join(".staging");
+        fs::create_dir_all(&staging).unwrap();
+        let shelf = Shelf::load(root.path());
+        let mut first = String::new();
+        for i in 0..3 {
+            if i == 2 {
+                shelf.modify("pin", &first, 20, &[]).unwrap();
+            }
+            let temp = tempfile::NamedTempFile::new_in(&staging).unwrap();
+            temp.as_file().set_len(100 * 1024 * 1024).unwrap();
+            deliver_received_file_to_disk(
+                |path| {
+                    let id = shelf.insert(&[path.to_path_buf()], "phone", 20)?;
+                    if i == 0 {
+                        first = id
+                    }
+                    Ok(())
+                },
+                &dir,
+                temp,
+                &format!("{i}.bin"),
+                1,
+                false,
+                "",
+            )
+            .unwrap();
+            let loaded = Shelf::load(root.path());
+            let rows = loaded.rows.lock().unwrap();
+            assert_eq!(rows.len(), (i + 1).min(2));
+            assert!(rows.iter().all(|r| r.path.exists()));
+            assert!(rows.iter().any(|r| r.id == first));
+        }
+        assert!(!dir.join("1.bin").exists());
+        assert!(dir.join("2.bin").exists());
+    }
+    #[test]
     fn ordering() {
         let d = tempfile::tempdir().unwrap();
         let s = Shelf::load(d.path());
@@ -454,15 +574,15 @@ mod tests {
         fs::write(&b, "2").unwrap();
         let id = s.insert(std::slice::from_ref(&a), "dropped", 20).unwrap();
         s.insert(&[b], "converted", 20).unwrap();
-        s.modify("pin", &id, 20).unwrap();
-        s.modify("bookmark", &id, 20).unwrap();
+        s.modify("pin", &id, 20, &[]).unwrap();
+        s.modify("bookmark", &id, 20, &[]).unwrap();
         let loaded = Shelf::load(d.path());
         assert_eq!(loaded.rows.lock().unwrap()[0].id, id);
-        s.modify("clear", "", 20).unwrap();
+        s.modify("clear", "", 20, &[]).unwrap();
         assert_eq!(s.rows.lock().unwrap().len(), 1);
-        s.modify("remove", &id, 20).unwrap();
+        s.modify("remove", &id, 20, &[]).unwrap();
         assert!(a.exists());
-        s.modify("clear_all", "", 20).unwrap();
+        s.modify("clear_all", "", 20, &[]).unwrap();
     }
     #[test]
     fn downloads() {

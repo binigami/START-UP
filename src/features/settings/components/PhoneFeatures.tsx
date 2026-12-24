@@ -436,7 +436,7 @@ export function PhoneFeatures({
               : !snap
                 ? "LOADING"
                 : conn.status === "connected"
-                  ? `${conn.transport.toUpperCase()} · ${conn.battery_pct}%`
+                  ? `${conn.transport.toUpperCase()} · ${conn.battery_pct == null ? "Waiting for phone…" : conn.battery_pct + "%"}`
                   : conn.status === "disconnected"
                     ? "OFFLINE"
                     : conn.status === "connecting"
@@ -491,7 +491,7 @@ export function PhoneFeatures({
               <strong>{snap.paired.phone_name}</strong>
               <p style={{ margin: "4px 0 0", opacity: 0.72, fontSize: 12.5 }}>
                 {conn.status === "connected"
-                  ? `Connected via ${conn.transport === "wifi" ? "Wi-Fi / Hotspot" : conn.transport === "bluetooth" ? "Bluetooth RFCOMM" : "USB ADB"} · Battery ${conn.battery_pct}%${conn.charging ? " (Charging)" : ""}`
+                  ? `Connected via ${conn.transport === "wifi" ? "Wi-Fi / Hotspot" : conn.transport === "bluetooth" ? "Bluetooth RFCOMM" : "USB ADB"} · Battery ${conn.battery_pct == null ? "Waiting for phone…" : conn.battery_pct + "%"}${conn.charging ? " (Charging)" : ""}`
                   : conn.status === "disconnected"
                     ? conn.reason
                     : "Attempting Wi-Fi → Bluetooth → USB failover…"}

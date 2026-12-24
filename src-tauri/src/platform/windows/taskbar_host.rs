@@ -211,6 +211,7 @@ static NATIVE_TASKBAR_HIDDEN: AtomicBool = AtomicBool::new(false);
 static HIDDEN_TRAY_HWND: AtomicUsize = AtomicUsize::new(0);
 static OVERFLOW_KEEP_VISIBLE_GEN: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+static TRANSITIONS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 static WINKEY_DEBUG: OnceLock<bool> = OnceLock::new();
 static WORK_AREA_RECLAIMED: AtomicBool = AtomicBool::new(false);
 static ORIGINAL_APPBAR: Mutex<Option<u32>> = Mutex::new(None);
@@ -236,7 +237,28 @@ pub fn saved_appbar() -> Option<u32> {
     *ORIGINAL_APPBAR.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-static ORIGINAL_WORK_AREA: Mutex<Option<[i32; 4]>> = Mutex::new(None);
+pub fn display_key() -> Option<String> {
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW, MONITORINFOEXW};
+    unsafe {
+        let h = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = std::mem::size_of_val(&mi) as u32;
+        if GetMonitorInfoW(h, &mut mi.monitorInfo) == 0 {
+            return None;
+        }
+        let mut dev = DISPLAY_DEVICEW::default();
+        dev.cb = std::mem::size_of_val(&dev) as u32;
+        if EnumDisplayDevicesW(mi.szDevice.as_ptr(), 0, &mut dev, 1) == 0 {
+            return None;
+        }
+        Some(format!(
+            "{}:{:?}",
+            String::from_utf16_lossy(&dev.DeviceID).trim_end_matches(char::from(0)),
+            primary_monitor_rect()
+        ))
+    }
+}
+static ORIGINAL_WORK_AREA: Mutex<Option<([i32; 4], String)>> = Mutex::new(None);
 static PANIC_HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
 static ICON_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
 
@@ -320,7 +342,7 @@ pub fn seed_saved_work_area(rect: [i32; 4]) {
     if rect[2] > rect[0] && rect[3] > rect[1] {
         let mut g = ORIGINAL_WORK_AREA.lock().unwrap_or_else(|e| e.into_inner());
         if g.is_none() {
-            *g = Some(rect);
+            *g = display_key().map(|key| (rect, key));
         }
         WORK_AREA_RECLAIMED.store(true, Ordering::Release);
     }
@@ -328,7 +350,12 @@ pub fn seed_saved_work_area(rect: [i32; 4]) {
 
 /// Returns the saved original primary work area `[left, top, right, bottom]` if currently captured.
 pub fn current_saved_work_area() -> Option<[i32; 4]> {
-    *ORIGINAL_WORK_AREA.lock().unwrap_or_else(|e| e.into_inner())
+    ORIGINAL_WORK_AREA
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|(_, key)| display_key().as_ref() == Some(key))
+        .map(|v| v.0)
 }
 
 /// Returns whether we have currently reclaimed the primary monitor's bottom taskbar work area.
@@ -369,10 +396,11 @@ pub fn reclaim_primary_work_area(persist: impl FnOnce() -> bool) -> Option<[i32;
         ];
         let orig = {
             let mut g = ORIGINAL_WORK_AREA.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(existing) = *g {
-                existing
+            let key = display_key()?;
+            if let Some((existing, _)) = g.as_ref().filter(|(_, k)| *k == key) {
+                *existing
             } else {
-                *g = Some(cur_work);
+                *g = Some((cur_work, key));
                 cur_work
             }
         };
@@ -484,7 +512,9 @@ pub fn set_native_taskbar_visible(visible: bool) -> bool {
 // Retain the original snapshot through every mode switch until Explorer is restored.
 fn restore_appbar(hwnd: HWND) -> bool {
     WORK_AREA_RECLAIMED.store(false, Ordering::Release);
-    let Some(saved) = saved_appbar() else { return true };
+    let Some(saved) = saved_appbar() else {
+        return true;
+    };
     let target = saved & ABS_AUTOHIDE;
     for _ in 0..3 {
         appbar(hwnd, ABM_SETSTATE, target);
@@ -560,6 +590,11 @@ pub fn is_native_taskbar_hidden() -> bool {
     NATIVE_TASKBAR_HIDDEN.load(Ordering::Acquire)
 }
 
+pub fn rescue_secondary() {
+    unsafe {
+        EnumWindows(Some(restore_secondary_tray_cb), 0);
+    }
+}
 unsafe extern "system" fn restore_secondary_tray_cb(hwnd: HWND, _lparam: LPARAM) -> BOOL {
     if hwnd.is_null() {
         return 1;
@@ -577,8 +612,7 @@ unsafe extern "system" fn restore_secondary_tray_cb(hwnd: HWND, _lparam: LPARAM)
     1
 }
 
-/// Unconditionally restores the primary native Windows taskbar (`Shell_TrayWnd`), any hidden
-/// secondary taskbars (`Shell_SecondaryTrayWnd`), and the exact saved `SPI_SETWORKAREA` rect.
+/// Restore our primary taskbar and matching work area. Secondary bars are untouched except during explicit rescue.
 /// Never relies on cached HWNDs or in-memory `was_hidden` flags.
 pub fn restore_native_taskbar() -> bool {
     let Some(hwnd) = find_primary_taskbar_hwnd() else {
@@ -605,7 +639,7 @@ pub fn restore_native_taskbar() -> bool {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
         );
         InvalidateRect(hwnd, null(), 1);
-        EnumWindows(Some(restore_secondary_tray_cb), 0);
+
         if IsWindowVisible(hwnd) == 0 {
             return false;
         }
@@ -2660,9 +2694,7 @@ fn chord_release_inputs(win: u16) -> [INPUT; 3] {
 }
 
 fn winkey_debug_enabled() -> bool {
-    *WINKEY_DEBUG.get_or_init(|| {
-        std::env::var_os("STARTUP_WINKEY_DEBUG").is_some_and(|v| v == "1")
-    })
+    *WINKEY_DEBUG.get_or_init(|| std::env::var_os("STARTUP_WINKEY_DEBUG").is_some_and(|v| v == "1"))
 }
 
 thread_local! {
@@ -2732,11 +2764,17 @@ unsafe extern "system" fn win_key_ll_proc(code: i32, w: WPARAM, l: LPARAM) -> LR
                 vk,
                 foreign_injection || kb.dwExtraInfo == INPUT_TAG,
             );
-            if winkey_debug_enabled() {
-                eprintln!(
-                    "[winkey] msg={msg:#x} vk={vk:#x} flags={:#x} extra={:#x} action={action:?} swallowed={swallowed}",
-                    kb.flags, kb.dwExtraInfo
-                );
+            if WINKEY_DEBUG.get() == Some(&true) {
+                if matches!(vk, VK_LWIN | VK_RWIN) {
+                    TRANSITIONS[usize::from(matches!(msg, WM_KEYUP | WM_SYSKEYUP))]
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                if matches!(action, KeyAction::Forward(_)) {
+                    TRANSITIONS[2].fetch_add(1, Ordering::Relaxed);
+                }
+                if swallowed {
+                    TRANSITIONS[3].fetch_add(1, Ordering::Relaxed);
+                }
             }
             if swallowed {
                 return 1;
@@ -2801,7 +2839,18 @@ pub fn listen_start_hotkey(
 
         let mut hhook: HHOOK = null_mut();
         if enable_win_key {
-            let _ = winkey_debug_enabled();
+            if winkey_debug_enabled() {
+                static LOG: std::sync::Once = std::sync::Once::new();
+                LOG.call_once(|| {
+                    std::thread::spawn(|| loop {
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        let counts = TRANSITIONS.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
+                        if counts != [0; 4] {
+                            eprintln!("[winkey] WinDown/WinUp/ChordForward/Swallow {counts:?}");
+                        }
+                    });
+                });
+            }
             HOOK_STATE.with(|cell| cell.set(WinKeyStateMachine::default()));
             HOOK_TOGGLE_TX.with(|slot| *slot.borrow_mut() = Some(toggle_tx.clone()));
             hhook = SetWindowsHookExW(

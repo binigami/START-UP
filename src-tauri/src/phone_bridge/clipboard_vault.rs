@@ -207,3 +207,33 @@ impl ClipboardVault {
         }
     }
 }
+
+#[test]
+fn item_and_memory_limits() {
+    let mut v = ClipboardVault::default();
+    for i in 0..22 {
+        v.push_entry(PhoneClipboardEntry::Text {
+            id: i.to_string(),
+            text: "x".into(),
+            timestamp: i,
+            sensitive: false,
+            direction: "in".into(),
+        });
+    }
+    assert_eq!(v.history.len(), 20);
+    let bytes = std::sync::Arc::new(vec![0; 16 * 1024 * 1024]);
+    for i in 0..3 {
+        v.push_entry(PhoneClipboardEntry::Image {
+            id: i.to_string(),
+            mime: "image/png".into(),
+            width: 1,
+            height: 1,
+            bytes: bytes.clone(),
+            thumb_data_url: String::new(),
+            timestamp: i,
+            source: "phone".into(),
+            direction: "in".into(),
+        });
+    }
+    assert_eq!(v.history.len(), 2);
+}

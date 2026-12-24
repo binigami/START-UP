@@ -254,6 +254,15 @@ def test_widgets_surface_rendering_skins_scratchpad_drag_and_occlusion(page):
     saved_ops = page.evaluate("window.wgOps.filter(o => o.cmd === 'widgets_scratchpad_save')")
     assert saved_ops and saved_ops[-1]["text"] == "Buy coffee & review PR", f"scratchpad save missing: {saved_ops}"
 
+    draft = "é" * 8193
+    ta.fill(draft)
+    expect(page.locator(".wg-byte-count")).to_have_text("Over 16 KiB limit — not saved")
+    ta.blur()
+    expect(ta).to_have_value(draft)
+    assert not page.evaluate("window.wgOps.some(o=>o.cmd==='widgets_scratchpad_save' && o.text?.length===8193)")
+    ta.fill("Buy coffee & review PR")
+    ta.blur()
+
     # 1-click snippet copy invokes widgets_copy_snippet and flashes "Copied ✓" only on Ok
     snip_btn = page.locator("[data-testid='widget-snippet-copy-s-email']")
     snip_btn.click()

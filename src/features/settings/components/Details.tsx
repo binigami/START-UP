@@ -1,8 +1,26 @@
+import { useState } from "react";
+import { exportDiagnostics } from "../../../services/studio101";
 import { Icon } from "./Icon";
 import { ToolButton } from "./Glass";
 import { shellStatus, type Settings, type Action } from "../types";
 import mark from "../mark.svg";
 import pkg from "../../../../package.json";
+export function ResetDefaults({run, disabled = false}: {run: () => void; disabled?: boolean}) {
+  const [ask, setAsk] = useState(false);
+  if (!ask) return (
+    <ToolButton disabled={disabled} icon="reset" onClick={() => setAsk(true)}>
+      Reset to defaults
+    </ToolButton>
+  );
+  return (
+    <div role="alert">
+      Reset settings? Notes, snippets, pins and the phone folder will stay.
+      <button onClick={() => setAsk(false)}>Cancel</button>
+      <button disabled={disabled} onClick={() => { setAsk(false); run(); }}>Confirm reset</button>
+    </div>
+  );
+}
+
 export function Details({
   tab,
   s,
@@ -14,6 +32,15 @@ export function Details({
   path: string;
   action: (a: Action) => void;
 }) {
+  const [report, setReport] = useState("");
+  async function exportReport() {
+    try {
+      await exportDiagnostics();
+      setReport("Saved in Downloads");
+    } catch {
+      setReport("Export failed");
+    }
+  }
   if (tab === "shortcuts")
     return (
       <article className="coming surface keys">
@@ -60,14 +87,14 @@ export function Details({
           <code>{path}</code>
         </div>
       </div>
+      <button className="v-save" onClick={() => void exportReport()}>Export Diagnostics Report</button>
+      <small role="status">{report}</small>
       <div className="v-reset-panel">
         <div>
           <strong>Restore the starting state</strong>
           <small>Defaults enable the Notch and turn the Dock off.</small>
         </div>
-        <ToolButton icon="reset" onClick={() => action("settings_reset")}>
-          Reset to defaults
-        </ToolButton>
+        <ResetDefaults run={()=>action("settings_reset")}/>
       </div>
       <div className="v-tools">
         <ToolButton icon="reset" onClick={() => action("reset_bar_position")}>

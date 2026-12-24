@@ -74,7 +74,7 @@ pub enum ConnectionState {
     Connected {
         transport: TransportKind,
         phone_name: String,
-        battery_pct: u8,
+        battery_pct: Option<u8>,
         charging: bool,
     },
     Disconnected {

@@ -269,12 +269,7 @@ export function TaskbarStudio({
           change={(v) => change({ taskbar_icon_style: v })}
         />
 
-        <GlassToggle
-          label="Hide Native Windows Taskbar"
-          hint="Hide the Windows taskbar in Floating mode. Docked mode keeps the Windows work area."
-          on={s.taskbar_hide_native ?? true}
-          change={(v) => change({ taskbar_hide_native: v })}
-        />
+        <p>Replaces Windows' taskbar while active</p>
 
         <GlassToggle
           label="Cursor Wave Hover"

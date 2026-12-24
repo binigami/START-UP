@@ -253,6 +253,9 @@ fn check_monitor(app: &AppHandle, id: &str) -> Result<(), String> {
 }
 // Native file pickers, not renderer snapshots, own executable and destination paths.
 fn keep_native_selections(mut incoming: Settings, old: &Settings) -> Settings {
+    // The widget save command owns drafts and snippets, including during a full visual save.
+    incoming.scratchpad_text.clone_from(&old.scratchpad_text);
+    incoming.pinned_snippets.clone_from(&old.pinned_snippets);
     incoming.engines_dir.clone_from(&old.engines_dir);
     incoming
         .compression_output_dir
@@ -299,6 +302,9 @@ pub fn settings_patch(
     patch: serde_json::Value,
 ) -> Result<Settings, String> {
     settings_only(&window)?;
+    if let Some(text) = patch.get("scratchpad_text").and_then(|v| v.as_str()) {
+        crate::settings::widget_fields::validate_note(text)?;
+    }
     if let Some(id) = patch.get("bar_monitor").and_then(|v| v.as_str()) {
         check_monitor(&app, id)?;
     }
@@ -307,21 +313,23 @@ pub fn settings_patch(
         change_on_main(a, |s| s.patch(patch), None, explicit_autostart)
     })
 }
+fn reset_visuals(old: &Settings) -> Settings {
+    Settings {
+        scratchpad_text: old.scratchpad_text.clone(),
+        pinned_snippets: old.pinned_snippets.clone(),
+        start_drawer_pinned: old.start_drawer_pinned.clone(),
+        phone_save_folder_path: old.phone_save_folder_path.clone(),
+        phone_save_to_folder_enabled: old.phone_save_to_folder_enabled,
+        engines_dir: old.engines_dir.clone(),
+        conversion_ffmpeg_path: old.conversion_ffmpeg_path.clone(),
+        conversion_soffice_path: old.conversion_soffice_path.clone(),
+        ..Settings::default()
+    }
+}
 #[tauri::command]
 pub fn settings_reset(app: AppHandle, window: WebviewWindow) -> Result<Settings, String> {
     settings_only(&window)?;
-    change(
-        &app,
-        |old| {
-            Ok(Settings {
-                engines_dir: old.engines_dir.clone(),
-                conversion_ffmpeg_path: old.conversion_ffmpeg_path.clone(),
-                conversion_soffice_path: old.conversion_soffice_path.clone(),
-                ..Settings::default()
-            })
-        },
-        None,
-    )
+    change(&app, |old| Ok(reset_visuals(old)), None)
 }
 #[tauri::command]
 pub fn settings_path(
@@ -392,6 +400,31 @@ pub fn open(app: &AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod conversion_save_tests {
+    #[test]
+    fn reset_keeps_content() {
+        let s = Settings {
+            scratchpad_text: "memo".into(),
+            phone_save_folder_path: "D:/beam".into(),
+            phone_save_to_folder_enabled: true,
+            pinned_snippets: vec![crate::settings::widget_fields::PinnedSnippet {
+                id: "id".into(),
+                label: "note".into(),
+                value: "test".into(),
+            }],
+            start_drawer_pinned: vec![crate::settings::taskbar_fields::PinnedApp {
+                name: "app".into(),
+                target: "D:/app.exe".into(),
+            }],
+            ..Default::default()
+        };
+        let r = super::reset_visuals(&s);
+        assert_eq!(r.scratchpad_text, s.scratchpad_text);
+        assert_eq!(r.pinned_snippets, s.pinned_snippets);
+        assert_eq!(r.start_drawer_pinned, s.start_drawer_pinned);
+        assert_eq!(r.phone_save_folder_path, s.phone_save_folder_path);
+        assert!(r.phone_save_to_folder_enabled);
+        assert!(crate::settings::widget_fields::validate_note(&"é".repeat(8193)).is_err());
+    }
     use super::*;
 
     #[test]

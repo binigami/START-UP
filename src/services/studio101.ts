@@ -16,6 +16,7 @@ export interface Sample extends Tier {
   net_down_bps:number|null;net_up_bps:number|null;gpu_pct:number|null;host_bytes:number|null;
   webview_bytes:number|null;other_child_bytes:number|null;process_tree_bytes:number|null;scope:string;studio_active:boolean
 }
+export const exportDiagnostics = () => invoke<void>("export_diagnostics");
 export const call = <T,>(cmd:string,args?:Record<string,unknown>)=>invoke<T>(cmd,args);
 export const sub = <T,>(event:string,cb:(value:T)=>void)=>browserPreview?Promise.resolve(()=>{}):listen<T>(event,e=>cb(e.payload));
 export const engineStatus=()=>call<ManagerState>("engine_status");

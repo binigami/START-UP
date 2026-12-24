@@ -220,6 +220,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 
 - **Geometry (Node, `node` directly):** `step9-wheel-math.mjs`, `step13-media-ring.mjs`.
 - **Browser (Chromium + Playwright):** `step82/step9/step10/step10-shells/step101-*/step11-*/step12-*/step13-media-ui/step14-ui/step15-focus-motion/step16-phone-focus/step18-continuity/step20-skins/step21-wallpaper/step22-widgets/step23-taskbar/step24-screen-mixer/reliability_browser.py`.
+- **`vectors/phone_bridge_v2.json`** — pinned protocol interoperability fixtures.
 - **`fixtures/`** — sample media the suites load.
 - Convention: `stepNN-*.py` (browser) / `stepNN-*.mjs` (geometry).
 

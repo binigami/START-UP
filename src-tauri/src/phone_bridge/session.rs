@@ -209,7 +209,7 @@ fn accept_incoming_session(
         return None;
     };
     let used_existing_token = matches!(&result, IncomingHandshakeV2::Authenticated { .. });
-    let (peer_id, phone_name, reported_mac, cipher) = match result {
+    let (peer_id, phone_name, reported_mac, mut cipher) = match result {
         IncomingHandshakeV2::Authenticated {
             peer_id,
             phone_name,
@@ -223,6 +223,7 @@ fn accept_incoming_session(
             cipher,
         } => (peer_id, phone_name, bt_mac, cipher),
     };
+    cipher.peer_id.clone_from(&peer_id);
     let merged_bt_mac = reported_mac.or(peer_bt_mac);
     let session_gen = {
         let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -270,7 +271,7 @@ fn accept_incoming_session(
         guard.connection = ConnectionState::Connected {
             transport,
             phone_name,
-            battery_pct: 100,
+            battery_pct: None,
             charging: false,
         };
         guard.transports = probe_transport_readiness(Some(transport), false);
@@ -475,7 +476,7 @@ pub(crate) fn run_bridge_worker(
                             guard.connection = ConnectionState::Connected {
                                 transport: connected.transport,
                                 phone_name: paired.phone_name.clone(),
-                                battery_pct: 100,
+                                battery_pct: None,
                                 charging: false,
                             };
                             guard.transports =
@@ -761,7 +762,7 @@ fn serve_connected_stream(
         if guard.worker_generation != gen_id || guard.session_generation != session_gen {
             return SessionExit::Shutdown;
         }
-        guard.outbound_tx = Some(tx);
+        guard.outbound_tx = Some(tx.clone());
     }
 
     // Request initial recent gallery thumbnails (24 per page) + verify BT readiness on connect.
@@ -774,6 +775,7 @@ fn serve_connected_stream(
     );
     let _ = cipher.write_json_frame(&mut stream, &BridgeMessage::VerifyBtRequest);
 
+    let session_peer = cipher.peer_id.clone();
     let exit = run_session_loop_with_beam(
         &mut stream,
         &mut cipher,
@@ -804,6 +806,17 @@ fn serve_connected_stream(
         |frame| match frame {
             WireFrame::Json(msg) => {
                 let cfg = crate::shelf::config(app);
+                if let BridgeMessage::FileBeamStart { transfer_id, .. } = &msg {
+                    if !cfg.shelf_enabled {
+                        let _ = tx.send(BridgeMessage::FileBeamAck {
+                            transfer_id: transfer_id.clone(),
+                            ok: false,
+                            saved_path: None,
+                            reason: Some("File Shelf disabled".into()),
+                        });
+                        return None;
+                    }
+                }
                 let effect = {
                     let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
                     if guard.worker_generation != gen_id || guard.session_generation != session_gen
@@ -919,7 +932,18 @@ fn serve_connected_stream(
                                 },
                             }
                         };
-                        handle_effect(app, inner, effect);
+                        if let IncomingEffect::CompleteIncomingBeam { beam, phone_name } = effect {
+                            queue_delivery(
+                                app,
+                                inner,
+                                &tx,
+                                (gen_id, session_gen, &session_peer),
+                                beam,
+                                phone_name,
+                            );
+                        } else {
+                            handle_effect(app, inner, effect);
+                        }
                     }
                     _ => {}
                 }
@@ -985,6 +1009,138 @@ fn send_outbound(inner: &Arc<Mutex<InnerState>>, msg: BridgeMessage) {
     }
 }
 
+static ADMISSION: Mutex<()> = Mutex::new(());
+type Delivery = Box<dyn FnOnce() + Send>;
+fn delivery_queue() -> &'static mpsc::SyncSender<Delivery> {
+    static QUEUE: std::sync::OnceLock<mpsc::SyncSender<Delivery>> = std::sync::OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<Delivery>(4);
+        let _ = std::thread::Builder::new()
+            .name("beam-delivery".into())
+            .spawn(move || {
+                for job in rx {
+                    job()
+                }
+            });
+        tx
+    })
+}
+fn queue_delivery(
+    app: &AppHandle,
+    inner: &Arc<Mutex<InnerState>>,
+    tx: &mpsc::Sender<BridgeMessage>,
+    (gen_id, session_gen, session_peer): (u64, u64, &str),
+    beam: CompletedIncomingBeam,
+    phone_name: String,
+) {
+    let app = app.clone();
+    let state = inner.clone();
+    let reply = tx.clone();
+    let id = beam.transfer_id.clone();
+    let peer = session_peer.to_owned();
+    let job = move || {
+        let active = || {
+            let g = state.lock().unwrap_or_else(|e| e.into_inner());
+            !peer.is_empty()
+                && g.worker_generation == gen_id
+                && g.session_generation == session_gen
+                && g.outbound_tx.is_some()
+                && g.config.paired.as_ref().map(|p| &p.peer_device_id) == Some(&peer)
+        };
+        let result = (|| -> Result<_, String> {
+            if !active() {
+                return Err("Session ended".into());
+            }
+            beam.temp
+                .as_file()
+                .sync_all()
+                .map_err(|_| "File flush failed")?;
+            let dir = state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .gallery_dir
+                .clone();
+            let admission = ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
+            let cfg = crate::shelf::config(&app);
+            if !cfg.shelf_enabled || !active() {
+                return Err("Delivery cancelled".into());
+            }
+            if beam
+                .temp
+                .as_file()
+                .metadata()
+                .map_err(|_| "Staging unavailable")?
+                .len()
+                != beam.total_bytes
+            {
+                return Err("Incomplete transfer".into());
+            }
+            deliver_received_file_to_disk(
+                |path| {
+                    if !active() {
+                        return Err("Session ended".into());
+                    }
+                    let stage =
+                        crate::shelf::stage(&app, &[path.to_path_buf()], "phone", 0, false)?;
+                    drop(admission);
+                    match stage {
+                        crate::shelf::StageOutcome::Staged(_) => Ok(()),
+                        crate::shelf::StageOutcome::Skipped(reason) => Err(reason),
+                    }
+                },
+                &dir,
+                beam.temp,
+                &beam.raw_name,
+                unix_now(),
+                cfg.phone_save_to_folder_enabled,
+                &cfg.phone_save_folder_path,
+            )
+        })();
+        let (saved_path, reason) = match result {
+            Ok(d) => {
+                let label = if d.folder_path.is_some() {
+                    "Shelf + Folder"
+                } else {
+                    "Shelf"
+                };
+                let warning = d
+                    .folder_warning
+                    .map(|_| "Saved to Shelf, folder copy failed".to_string());
+                let _ = app.emit_to(
+                    "notch",
+                    "phone:toast",
+                    serde_json::json!({
+                        "title": format!("Received from {phone_name}"),
+                        "text": warning.as_deref().unwrap_or(label),
+                        "source": "phone",
+                        "timestamp": unix_now()
+                    }),
+                );
+                (Some(label.to_string()), warning)
+            }
+            Err(_) => {
+                crate::record_error("beam_delivery_failed");
+                (None, Some("Shelf delivery failed".to_string()))
+            }
+        };
+        if active() {
+            let _ = reply.send(BridgeMessage::FileBeamAck {
+                transfer_id: beam.transfer_id,
+                ok: saved_path.is_some(),
+                saved_path,
+                reason,
+            });
+        }
+    };
+    if delivery_queue().try_send(Box::new(job)).is_err() {
+        let _ = tx.send(BridgeMessage::FileBeamAck {
+            transfer_id: id,
+            ok: false,
+            saved_path: None,
+            reason: Some("Delivery busy".into()),
+        });
+    }
+}
 fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: IncomingEffect) {
     match effect {
         IncomingEffect::None => {}
@@ -1166,129 +1322,7 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                 },
             );
         }
-        IncomingEffect::CompleteIncomingBeam { beam, phone_name } => {
-            let cfg = crate::shelf::config(app);
-            if !cfg.shelf_enabled {
-                send_outbound(
-                    inner,
-                    BridgeMessage::FileBeamAck {
-                        transfer_id: beam.transfer_id,
-                        ok: false,
-                        saved_path: None,
-                        reason: Some("File Shelf is disabled in Settings".into()),
-                    },
-                );
-                return;
-            }
-            let dir = {
-                inner
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .gallery_dir
-                    .clone()
-            };
-            static ADMISSION: Mutex<()> = Mutex::new(());
-            let _admission = ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(reason) = crate::shelf::admit_gallery(app, &dir, beam.total_bytes) {
-                send_outbound(
-                    inner,
-                    BridgeMessage::FileBeamAck {
-                        transfer_id: beam.transfer_id,
-                        ok: false,
-                        saved_path: None,
-                        reason: Some(reason),
-                    },
-                );
-                return;
-            }
-            match deliver_received_file_to_disk(
-                &dir,
-                beam.temp,
-                &beam.raw_name,
-                unix_now(),
-                cfg.phone_save_to_folder_enabled,
-                &cfg.phone_save_folder_path,
-            ) {
-                Ok(delivery) => {
-                    match crate::shelf::stage(
-                        app,
-                        std::slice::from_ref(&delivery.shelf_path),
-                        "phone",
-                        0,
-                        false,
-                    ) {
-                        Ok(crate::shelf::StageOutcome::Staged(id)) => {
-                            debug_assert!(!id.is_empty());
-                            let saved_name = delivery
-                                .shelf_path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned();
-                            let ack_path = delivery
-                                .folder_path
-                                .as_ref()
-                                .map(|p| p.display().to_string())
-                                .unwrap_or_else(|| saved_name.clone());
-                            send_outbound(
-                                inner,
-                                BridgeMessage::FileBeamAck {
-                                    transfer_id: beam.transfer_id,
-                                    ok: true,
-                                    saved_path: Some(ack_path),
-                                    reason: None,
-                                },
-                            );
-                            let toast_text = if let Some(warn) = delivery.folder_warning {
-                                format!("{saved_name} · {warn}")
-                            } else if let Some(ref fp) = delivery.folder_path {
-                                let folder_name = fp
-                                    .parent()
-                                    .and_then(|p| p.file_name())
-                                    .map(|n| n.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|| "folder".into());
-                                format!("{saved_name} · Shelf + {folder_name}")
-                            } else {
-                                format!("{saved_name} staged on File Shelf")
-                            };
-                            let _ = app.emit_to(
-                                "notch",
-                                "phone:toast",
-                                serde_json::json!({
-                                    "title": format!("Received from {phone_name}"),
-                                    "text": toast_text,
-                                    "source": "phone",
-                                    "timestamp": unix_now(),
-                                }),
-                            );
-                        }
-                        Ok(crate::shelf::StageOutcome::Skipped(reason)) | Err(reason) => {
-                            let _ = fs::remove_file(&delivery.shelf_path);
-                            send_outbound(
-                                inner,
-                                BridgeMessage::FileBeamAck {
-                                    transfer_id: beam.transfer_id,
-                                    ok: false,
-                                    saved_path: None,
-                                    reason: Some(reason),
-                                },
-                            );
-                        }
-                    }
-                }
-                Err(reason) => {
-                    send_outbound(
-                        inner,
-                        BridgeMessage::FileBeamAck {
-                            transfer_id: beam.transfer_id,
-                            ok: false,
-                            saved_path: None,
-                            reason: Some(reason),
-                        },
-                    );
-                }
-            }
-        }
+        IncomingEffect::CompleteIncomingBeam { .. } => unreachable!("handled by session worker"),
         IncomingEffect::HandoffRejected { op_id, reason } => {
             send_outbound(
                 inner,
@@ -1432,7 +1466,6 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                     .gallery_dir
                     .clone()
             };
-            static ADMISSION: Mutex<()> = Mutex::new(());
             let _admission = ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
             if let Err(reason) = crate::shelf::admit_gallery(app, &dir, bytes.len() as u64) {
                 emit_gallery_save_result(app, &photo_id, false, Some(&reason));
@@ -1486,4 +1519,71 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
             }
         }
     }
+}
+
+#[test]
+fn partial_reads_then_liveness_timeout() {
+    use super::session_crypto::{derive_session_keys, PeerRole};
+    struct Paused(std::collections::VecDeque<u8>, bool);
+    impl std::io::Read for Paused {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            self.1 = !self.1;
+            if self.1 {
+                if let Some(x) = self.0.pop_front() {
+                    b[0] = x;
+                    return Ok(1);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            Err(std::io::ErrorKind::TimedOut.into())
+        }
+    }
+    impl std::io::Write for Paused {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl BridgeStream for Paused {}
+    let keys = derive_session_keys(
+        "test-token-256-bit-0123456789abcdef0123456789",
+        &[1; 32],
+        &[2; 32],
+    )
+    .unwrap();
+    let mut data = Vec::new();
+    SessionCipher::new(PeerRole::Phone, &keys)
+        .write_json_frame(
+            &mut data,
+            &BridgeMessage::GalleryListRequest {
+                offset: 0,
+                limit: 1,
+            },
+        )
+        .unwrap();
+    let mut stream: Box<dyn BridgeStream> = Box::new(Paused(data.into(), false));
+    let (_tx, rx) = mpsc::channel();
+    let mut seen = None;
+    assert_eq!(LIVENESS_TIMEOUT, Duration::from_secs(7));
+    let exit = run_session_loop(
+        &mut stream,
+        &mut SessionCipher::new(PeerRole::Pc, &keys),
+        &rx,
+        &AtomicBool::new(false),
+        PING_INTERVAL,
+        LIVENESS_TIMEOUT,
+        || true,
+        |frame| {
+            assert!(matches!(
+                frame,
+                WireFrame::Json(BridgeMessage::GalleryListRequest { limit: 1, .. })
+            ));
+            seen = Some(Instant::now());
+            None
+        },
+    );
+    assert_eq!(exit, SessionExit::LinkLost);
+    assert!(seen.unwrap().elapsed() >= Duration::from_millis(6990));
 }

@@ -3,7 +3,7 @@ use crate::platform::power_tier::{tree_pids, Footprint, ProcessRow, Sample, Sign
 use std::{mem::size_of, ptr::null_mut};
 use tauri::WebviewWindow;
 
-pub const WEBVIEW2_LOW_MEM_ARGS: &str = "--disable-gpu-shader-disk-cache --js-flags=--max-old-space-size=64 --disable-features=SkiaGraphite,msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints --disable-background-networking --disable-component-update --process-per-site --renderer-process-limit=1 --num-raster-threads=1 --force-gpu-mem-available-mb=64";
+pub const WEBVIEW2_LOW_MEM_ARGS: &str = "--disable-gpu-shader-disk-cache --js-flags=--max-old-space-size=64 --disable-features=SkiaGraphite,msWebOOUI,msPdfOOUI,Translate,OptimizationHints --disable-background-networking --process-per-site --renderer-process-limit=1 --num-raster-threads=1 --force-gpu-mem-available-mb=64";
 use windows_sys::Win32::{
     Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, RECT},
     Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
@@ -405,4 +405,38 @@ fn shared_browser_budget() {
     for flag in "--js-flags=--max-old-space-size=64 --process-per-site --renderer-process-limit=1 --num-raster-threads=1 --force-gpu-mem-available-mb=64".split_whitespace() {
         assert!(WEBVIEW2_LOW_MEM_ARGS.split_whitespace().any(|arg| arg == flag));
     }
+}
+
+// Keep the kernel handle for the process lifetime, including shutdown recovery.
+pub fn first_instance() -> bool {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS},
+        System::Threading::CreateMutexW,
+    };
+    let name: Vec<u16> = r"Local\StartUpNotch_SingleInstance_v1"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    unsafe {
+        let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if h.is_null() {
+            return false;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(h);
+            return false;
+        }
+        true
+    }
+}
+pub fn build_number() -> Option<u32> {
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(
+            info: *mut windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW,
+        ) -> i32;
+    }
+    let mut v = windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW::default();
+    v.dwOSVersionInfoSize = std::mem::size_of_val(&v) as u32;
+    (unsafe { RtlGetVersion(&mut v) } == 0).then_some(v.dwBuildNumber)
 }

@@ -237,6 +237,7 @@ impl PairingConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QrPayload {
+    pub pc_device_id: String,
     pub v: u8,
     pub pc_name: String,
     pub ips: Vec<String>,
@@ -318,6 +319,7 @@ impl PairingConfig {
         bt_mac: Option<String>,
     ) -> QrPayload {
         QrPayload {
+            pc_device_id: self.device_id.clone(),
             v: super::protocol::PROTOCOL_VERSION,
             pc_name,
             ips,
@@ -339,4 +341,35 @@ impl PairingConfig {
 pub fn build_qr_svg(payload: &QrPayload) -> Result<String, String> {
     let json = serde_json::to_string(payload).map_err(|e| format!("QR JSON error: {e}"))?;
     super::qr::render_svg(&json)
+}
+
+#[test]
+fn qr_identity_and_disk_recovery() {
+    let d = tempfile::tempdir().unwrap();
+    let (c, p) = PairingConfig::load_or_create(d.path());
+    let j = serde_json::to_value(c.qr_payload("pc".into(), vec![], None)).unwrap();
+    assert!(!c.device_id.is_empty());
+    assert_eq!(j["pc_device_id"], c.device_id);
+    c.save_to(&p).unwrap();
+    #[cfg(windows)]
+    {
+        let mut disk = c.to_disk().unwrap();
+        assert!(disk.token_dpapi.take().is_some());
+        disk.token = Some(c.token.clone());
+        crate::shelf::save(&p, &disk).unwrap();
+        assert_eq!(PairingConfig::load_or_create(d.path()).0, c);
+        let sealed: PairingConfigDisk =
+            serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert!(sealed.token.is_none() && sealed.token_dpapi.is_some());
+    }
+    assert_eq!(PairingConfig::load_or_create(d.path()).0, c);
+    std::fs::write(&p, b"bad").unwrap();
+    assert_ne!(
+        PairingConfig::load_or_create(d.path()).0.device_id,
+        c.device_id
+    );
+    assert!(std::fs::read_dir(d.path())
+        .unwrap()
+        .flatten()
+        .any(|e| std::fs::read(e.path()).unwrap() == b"bad"));
 }

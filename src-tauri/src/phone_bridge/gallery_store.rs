@@ -105,7 +105,7 @@ pub fn sanitize_stem(name: &str, fallback_ts: u64) -> String {
             | "LPT8"
             | "LPT9"
     );
-    if clean.is_empty() || reserved {
+    if clean.is_empty() || is_windows_reserved_name(&clean) || reserved {
         format!("phone_photo_{fallback_ts}")
     } else {
         clean
@@ -153,7 +153,15 @@ pub fn write_gallery_noclobber(
 }
 
 fn is_windows_reserved_name(stem: &str) -> bool {
-    let upper = stem.to_ascii_uppercase();
+    let upper = stem
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .replace('¹', "1")
+        .replace('²', "2")
+        .replace('³', "3")
+        .to_ascii_uppercase();
     matches!(
         upper.as_str(),
         "CON"
@@ -313,6 +321,7 @@ pub struct ReceivedFileDelivery {
 ///    into `folder_path` with no-clobber deduplication. If the dedicated folder is missing or
 ///    unwritable, keeps `shelf_path` intact and records a non-fatal `folder_warning`.
 pub fn deliver_received_file_to_disk(
+    commit: impl FnOnce(&Path) -> Result<(), String>,
     staging_dir: &Path,
     temp: tempfile::NamedTempFile,
     raw_name: &str,
@@ -322,6 +331,10 @@ pub fn deliver_received_file_to_disk(
 ) -> Result<ReceivedFileDelivery, String> {
     let (stem, ext) = sanitize_received_filename(raw_name, fallback_ts);
     let shelf_path = persist_temp_noclobber(staging_dir, temp, &stem, ext.as_deref())?;
+    if let Err(e) = commit(&shelf_path) {
+        let _ = fs::remove_file(&shelf_path);
+        return Err(e);
+    }
     if !folder_enabled {
         return Ok(ReceivedFileDelivery {
             shelf_path,
@@ -355,7 +368,7 @@ pub fn deliver_received_file_to_disk(
 }
 
 /// Returns true only if `candidate` is a direct regular non-symlink child of `gallery_dir`.
-fn is_direct_managed_file(gallery_dir: &Path, candidate: &Path) -> bool {
+pub(crate) fn is_direct_managed_file(gallery_dir: &Path, candidate: &Path) -> bool {
     let Ok(canon_dir) = fs::canonicalize(gallery_dir) else {
         return false;
     };
@@ -398,6 +411,22 @@ pub fn reserve_budget(
     protected: &[PathBuf],
     evicted: &mut Vec<PathBuf>,
 ) -> Result<(), String> {
+    let planned = plan_eviction(dir, max, incoming, protected)?;
+    for path in planned {
+        fs::remove_file(&path).map_err(|_| "Could not reclaim gallery space")?;
+        evicted.push(path);
+    }
+    Ok(())
+}
+
+// Compute victims without mutating disk. The Shelf publishes the new row set before cleanup.
+pub(crate) fn plan_eviction(
+    dir: &Path,
+    max: u64,
+    incoming: u64,
+    protected: &[PathBuf],
+) -> Result<Vec<PathBuf>, String> {
+    let mut evicted = Vec::new();
     let full = "Gallery cache full (pinned items preserved) \u{2014} unpin or clear items";
     let budget = max.checked_sub(incoming).ok_or(full)?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -406,6 +435,9 @@ pub fn reserve_budget(
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
+        if path.file_name().is_some_and(|n| n == ".staging") {
+            continue;
+        }
         let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
         if !meta.is_file() || crate::platform::storage::linked(&meta) {
             continue;
@@ -435,15 +467,13 @@ pub fn reserve_budget(
         if total <= budget {
             break;
         }
-        if fs::remove_file(&path).is_ok() {
-            evicted.push(path);
-            total = total.saturating_sub(len);
-        }
+        evicted.push(path);
+        total = total.saturating_sub(len);
     }
     if total > budget {
         Err(full.into())
     } else {
-        Ok(())
+        Ok(evicted)
     }
 }
 
@@ -489,6 +519,7 @@ fn received_phone_file_sanitization_and_dual_destination_delivery() {
     let mut t1 = tempfile::NamedTempFile::new_in(staging.path()).unwrap();
     t1.write_all(b"pdf-bytes-1").unwrap();
     let d1 = deliver_received_file_to_disk(
+        |_| Ok(()),
         staging.path(),
         t1,
         "invoice.pdf",
@@ -507,6 +538,7 @@ fn received_phone_file_sanitization_and_dual_destination_delivery() {
     let mut t2 = tempfile::NamedTempFile::new_in(staging.path()).unwrap();
     t2.write_all(b"pdf-bytes-2").unwrap();
     let d2 = deliver_received_file_to_disk(
+        |_| Ok(()),
         staging.path(),
         t2,
         "invoice.pdf",
@@ -525,6 +557,7 @@ fn received_phone_file_sanitization_and_dual_destination_delivery() {
     let mut t3 = tempfile::NamedTempFile::new_in(staging.path()).unwrap();
     t3.write_all(b"pdf-bytes-3").unwrap();
     let d3 = deliver_received_file_to_disk(
+        |_| Ok(()),
         staging.path(),
         t3,
         "invoice.pdf",
@@ -543,6 +576,7 @@ fn received_phone_file_sanitization_and_dual_destination_delivery() {
     let mut t4 = tempfile::NamedTempFile::new_in(staging.path()).unwrap();
     t4.write_all(b"zip-bytes").unwrap();
     let d4 = deliver_received_file_to_disk(
+        |_| Ok(()),
         staging.path(),
         t4,
         "archive.zip",
@@ -555,4 +589,56 @@ fn received_phone_file_sanitization_and_dual_destination_delivery() {
     assert_eq!(d4.shelf_path.file_name().unwrap(), "archive.zip");
     assert!(d4.folder_path.is_none());
     assert!(d4.folder_warning.is_some());
+}
+
+#[test]
+fn staging_budget_and_commit_order() {
+    for n in ["CON.extra.pdf", "COM¹.log", "LPT².a.exe", "COM³.log"] {
+        assert_eq!(sanitize_received_filename(n, 1).0, "phone_file_1");
+    }
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let staging = dir.join(".staging");
+    fs::create_dir(&staging).unwrap();
+    let size = 100 * 1024 * 1024;
+    let mut rows = Vec::new();
+    for i in 0..3 {
+        let temp = tempfile::NamedTempFile::new_in(&staging).unwrap();
+        temp.as_file().set_len(size).unwrap();
+        let mut removed = vec![];
+        let pins = if i == 2 { &rows[..1] } else { &rows[..0] };
+        reserve_budget(dir, MAX_GALLERY_DISK_BYTES, size, pins, &mut removed).unwrap();
+        assert_eq!(removed.len(), usize::from(i == 2));
+        rows.retain(|p| !removed.contains(p));
+        deliver_received_file_to_disk(
+            |p| {
+                rows.push(p.to_owned());
+                Ok(())
+            },
+            dir,
+            temp,
+            &format!("{i}.bin"),
+            1,
+            false,
+            "",
+        )
+        .unwrap();
+        assert_eq!(rows.len(), (i + 1).min(2));
+        assert!(rows.iter().all(|p| p.exists()));
+    }
+    assert!(rows[0].ends_with("0.bin"));
+    let dest = tempfile::tempdir().unwrap();
+    let temp = tempfile::NamedTempFile::new_in(staging).unwrap();
+    assert!(deliver_received_file_to_disk(
+        |_| Err("pinned".into()),
+        dir,
+        temp,
+        "failed.bin",
+        1,
+        true,
+        dest.path().to_str().unwrap()
+    )
+    .is_err());
+    assert!(!dir.join("failed.bin").exists());
+    assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
 }

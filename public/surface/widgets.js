@@ -265,18 +265,20 @@
     refs.mediaPlayBtn = playBtn;
   }
 
-  function flushScratchpadSave() {
+  function flushScratchpadSave(saveSnippets = false) {
     window.clearTimeout(scratchSaveTimer);
     scratchSaveTimer = 0;
     const ver = scratchDraftVersion;
     const textToSave = state.scratchpad_text;
+    const over = new TextEncoder().encode(textToSave).length > 16384;
+    if (over && !saveSnippets) return;
     const snippetsToSave = state.pinned_snippets;
     void invoke("widgets_scratchpad_save", {
-      text: textToSave,
+      text: over ? null : textToSave,
       snippets: snippetsToSave,
     })
       .then(() => {
-        if (ver > scratchSavedVersion) {
+        if (!over && ver > scratchSavedVersion) {
           scratchSavedVersion = ver;
         }
       })
@@ -291,7 +293,7 @@
   }
 
   function saveSnippetsImmediate() {
-    flushScratchpadSave();
+    flushScratchpadSave(true);
   }
 
   function renderSnippetsBar() {
@@ -371,7 +373,15 @@
     ta.setAttribute("aria-label", "Quick Scratchpad");
     ta.dataset.testid = "widget-scratchpad-textarea";
     ta.value = state.scratchpad_text || "";
+    const count = el("small", "wg-byte-count");
+    body.append(count);
+    const measure = () => {
+      const n = new TextEncoder().encode(ta.value).length;
+      count.textContent = n > 16384 ? "Over 16 KiB limit — not saved" : n + " / 16384 bytes";
+    };
+    measure();
     ta.addEventListener("input", () => {
+      measure();
       scratchDraftVersion += 1;
       state.scratchpad_text = ta.value;
       scheduleScratchpadSave();
@@ -409,7 +419,8 @@
       const value = valIn.value.trim();
       if (!label || !value) return;
       const id = "snip-" + Date.now().toString(36);
-      state.pinned_snippets = [...(state.pinned_snippets || []), { id, label, value }].slice(0, 24);
+      if (state.pinned_snippets.length >= 24) { count.textContent = "Limit reached (24/24) — remove a snippet first"; return; }
+      state.pinned_snippets = [...(state.pinned_snippets || []), { id, label, value }];
       lblIn.value = "";
       valIn.value = "";
       addingSnippet = false;
@@ -419,6 +430,7 @@
     });
 
     body.append(ta, bar, form);
+    refs.measureNote = measure;
     refs.scratchpadTa = ta;
     refs.snippetsBar = bar;
     refs.snippetAddForm = form;
@@ -744,6 +756,7 @@
 
     if (refs.scratchpadTa && !hasUnsavedDraft && !scratchFocused) {
       refs.scratchpadTa.value = state.scratchpad_text || "";
+      refs.measureNote();
     }
     renderSnippetsBar();
     syncTimers();

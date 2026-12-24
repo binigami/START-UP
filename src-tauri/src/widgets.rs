@@ -6,9 +6,8 @@ use crate::{
     preferences,
     settings::{
         widget_fields::{
-            clamp_placement, clamp_scratchpad_text, clamp_snap_grid, clamp_widget_opacity,
-            normalize_widget_items, sanitize_pinned_snippets, PinnedSnippet, WidgetPlacement,
-            MAX_SNIPPET_VALUE_CHARS,
+            clamp_placement, clamp_snap_grid, clamp_widget_opacity, normalize_widget_items,
+            sanitize_pinned_snippets, PinnedSnippet, WidgetPlacement, MAX_SNIPPET_VALUE_CHARS,
         },
         Reduce, Settings, Store,
     },
@@ -709,7 +708,13 @@ pub fn widgets_scratchpad_save(
     snippets: Option<Vec<PinnedSnippet>>,
 ) -> Result<Settings, String> {
     widgets_or_settings(&window)?;
-    let bounded_text = text.map(|t| clamp_scratchpad_text(&t));
+    if let Some(t) = &text {
+        crate::settings::widget_fields::validate_note(t)?;
+    }
+    if snippets.as_ref().is_some_and(|v| v.len() > 24) {
+        return Err("Limit reached (24/24) — remove a snippet first".into());
+    }
+    let bounded_text = text;
     let bounded_snippets = snippets.map(sanitize_pinned_snippets);
     preferences::change(
         &app,
@@ -853,7 +858,7 @@ mod tests {
 
         // Scratchpad 16 KiB cap (including multi-byte UTF-8 boundary safety)
         let huge = "a".repeat(MAX_SCRATCHPAD_BYTES + 2048);
-        let bounded = clamp_scratchpad_text(&huge);
+        let bounded = crate::settings::widget_fields::clamp_scratchpad_text(&huge);
         assert_eq!(bounded.len(), MAX_SCRATCHPAD_BYTES);
 
         // Pinned snippets max-24 and 1024-char value cap

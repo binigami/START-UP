@@ -393,7 +393,7 @@ impl InnerState {
                 let next_conn = ConnectionState::Connected {
                     transport: reported,
                     phone_name: clean_name,
-                    battery_pct: battery_pct.min(100),
+                    battery_pct: Some(battery_pct.min(100)),
                     charging,
                 };
                 let prev_conn = self.connection.clone();
@@ -573,7 +573,7 @@ impl InnerState {
                 total_bytes,
                 total_chunks,
             } => {
-                let staging_dir = self.gallery_dir.clone();
+                let staging_dir = self.gallery_dir.join(".staging");
                 match self.incoming_beams.start(
                     &staging_dir,
                     transfer_id.clone(),
@@ -2203,7 +2203,7 @@ mod tests {
             guard.connection = ConnectionState::Connected {
                 transport: TransportKind::Wifi,
                 phone_name: "Pixel 6a".into(),
-                battery_pct: 34,
+                battery_pct: Some(34),
                 charging: false,
             };
             guard.transports.active = "wifi".into();

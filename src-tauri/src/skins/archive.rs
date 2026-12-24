@@ -102,7 +102,7 @@ fn validate_entry_path(raw_name: &str) -> Result<Option<String>, String> {
     ))
 }
 
-fn is_video_asset(name: &str) -> bool {
+pub(super) fn is_video_asset(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.ends_with(".mp4") || lower.ends_with(".webm")
 }
@@ -134,7 +134,7 @@ pub(crate) fn verify_video_magic(name: &str, bytes: &[u8]) -> Result<(), String>
     Ok(())
 }
 
-fn verify_raster_magic(name: &str, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn verify_raster_magic(name: &str, bytes: &[u8]) -> Result<(), String> {
     let ext = name
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
@@ -153,7 +153,22 @@ fn verify_raster_magic(name: &str, bytes: &[u8]) -> Result<(), String> {
             "Asset '{name}' magic bytes do not match extension '.{ext}'."
         ));
     }
+    let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(bytes), expected)
+        .into_dimensions()
+        .map_err(|_| "Invalid image dimensions")?;
+    if w > 4096 || h > 4096 || w == 0 || h == 0 {
+        return Err("Image exceeds dimension limit".into());
+    }
     Ok(())
+}
+
+#[test]
+fn reject_wide_png() {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(4097, 1)
+        .write_to(&mut out, ImageFormat::Png)
+        .unwrap();
+    assert!(verify_raster_magic("wide.png", out.get_ref()).is_err());
 }
 
 fn check_lottie_value(val: &serde_json::Value, depth: usize) -> Result<(), String> {
@@ -190,13 +205,32 @@ fn check_lottie_value(val: &serde_json::Value, depth: usize) -> Result<(), Strin
     Ok(())
 }
 
-fn verify_lottie_json(name: &str, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn verify_lottie_json(name: &str, bytes: &[u8]) -> Result<(), String> {
     let parsed: serde_json::Value = serde_json::from_slice(bytes)
         .map_err(|e| format!("Lottie asset '{name}' is not valid JSON: {e}"))?;
     if !parsed.is_object() {
         return Err(format!("Lottie asset '{name}' must be a JSON object."));
     }
     check_lottie_value(&parsed, 0)?;
+    fn count(v: &serde_json::Value) -> usize {
+        match v {
+            serde_json::Value::Object(o) => {
+                o.get("layers")
+                    .and_then(|l| l.as_array())
+                    .map_or(0, Vec::len)
+                    + o.values().map(count).sum::<usize>()
+            }
+            serde_json::Value::Array(a) => a.iter().map(count).sum(),
+            _ => 0,
+        }
+    }
+    if count(&parsed) > 256
+        || (parsed["op"].as_f64().unwrap_or_default() - parsed["ip"].as_f64().unwrap_or_default())
+            .abs()
+            > 3600.0
+    {
+        return Err("Lottie complexity limit exceeded".into());
+    }
     Ok(())
 }
 
@@ -520,7 +554,7 @@ pub fn export_installed_pack(
     if let Some(dir) = source_dir {
         for rel in export_manifest.referenced_assets() {
             let clean = manifest::validate_asset_path("asset", rel)?;
-            let data = fs::read(dir.join(&clean))
+            let data = super::bounded_read(dir.join(&clean))
                 .map_err(|e| format!("Read skin asset '{clean}': {e}"))?;
             assets.push((clean, data));
         }
@@ -555,7 +589,7 @@ fn atomic_replace_file(tmp_file: &Path, final_file: &Path, bak_file: &Path) -> R
 pub fn pack_skin_dir(source_dir: &Path, output_zip: &Path) -> Result<(), String> {
     let manifest_path = source_dir.join("manifest.json");
     let manifest_bytes =
-        fs::read(&manifest_path).map_err(|e| format!("Read manifest.json: {e}"))?;
+        super::bounded_read(&manifest_path).map_err(|e| format!("Read manifest.json: {e}"))?;
     let manifest = manifest::parse_and_validate(&manifest_bytes, false)?;
     export_installed_pack(&manifest, Some(source_dir), output_zip).map(|_| ())
 }

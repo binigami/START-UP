@@ -247,12 +247,19 @@
   }
 
   function drawAnnotation(targetCtx, ann, offsetX, offsetY, scaleX, scaleY) {
-    if (ann.type === 'redact') {
+    if (['redact','pixelate'].includes(ann.type)) {
       const rx = (ann.x - offsetX) * scaleX;
       const ry = (ann.y - offsetY) * scaleY;
       const rw = ann.w * scaleX;
       const rh = ann.h * scaleY;
-      if (rw >= 2 && rh >= 2) {
+      if (ann.type === 'redact') {
+        targetCtx.save();
+        targetCtx.globalAlpha = 1;
+        targetCtx.fillStyle = '#000';
+        const x = Math.floor(rx), y = Math.floor(ry);
+        targetCtx.fillRect(x, y, Math.ceil(rx + rw) - x, Math.ceil(ry + rh) - y);
+        targetCtx.restore();
+      } else if (rw >= 2 && rh >= 2) {
         applyPixelate(targetCtx, rx, ry, rw, rh, Math.max(8, Math.round(12 * scaleX)));
       }
       return;
@@ -479,12 +486,16 @@
     render();
   }
 
+  let decodeGeneration = 0;
   function loadSession(session) {
     if (!session) return;
+    const generation = ++decodeGeneration;
+    state.ready = false;
     state.scaleFactor = Number(session.scale_factor) || 1;
     setMode(session.mode);
     const img = new Image();
     img.onload = () => {
+      if (generation !== decodeGeneration) return;
       state.imgW = img.naturalWidth || session.width_px || window.innerWidth;
       state.imgH = img.naturalHeight || session.height_px || window.innerHeight;
       srcCanvas.width = state.imgW;
@@ -498,7 +509,9 @@
       }
     };
     img.onerror = () => {
+      if (generation !== decodeGeneration) return;
       showError('Could not decode frozen monitor capture.');
+      void invoke('screen_tools_close').catch(() => {});
     };
     img.src = session.image_data_url;
   }
@@ -516,6 +529,7 @@
     state.pointerY = y;
 
     if (state.mode === 'eyedropper') {
+      if (!state.ready) return;
       updateLoupe(x, y);
       const { r, g, b, hex } = state.lastColor;
       const formatted = formatColor(r, g, b, state.formatIndex);
@@ -549,8 +563,8 @@
         } else if (state.activeTool === 'highlight') {
           state.draftStroke = { type: 'highlight', points: [[x, y]] };
           render();
-        } else if (state.activeTool === 'redact') {
-          state.draftRedact = { type: 'redact', originX: x, originY: y, x, y, w: 0, h: 0 };
+        } else if (['redact','pixelate'].includes(state.activeTool)) {
+          state.draftRedact = { type: state.activeTool, originX: x, originY: y, x, y, w: 0, h: 0 };
           render();
         }
       }
@@ -640,7 +654,7 @@
       if (state.draftRedact) {
         if (state.draftRedact.w >= 4 && state.draftRedact.h >= 4) {
           state.annotations.push({
-            type: 'redact',
+            type: state.draftRedact.type,
             x: state.draftRedact.x,
             y: state.draftRedact.y,
             w: state.draftRedact.w,

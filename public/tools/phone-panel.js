@@ -1252,7 +1252,7 @@
       };
       statusCol.append(
         renderTierStrip(),
-        makeBatteryRing(conn.battery_pct, conn.charging),
+        conn.battery_pct == null ? document.createTextNode("Waiting for phone…") : makeBatteryRing(conn.battery_pct, conn.charging),
         ringBtn,
         forgetConn
       );

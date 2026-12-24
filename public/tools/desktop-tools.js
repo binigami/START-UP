@@ -33,7 +33,21 @@
  async function act(action,id){
  interact(true);
  try{
+ if(current()==='shelf' && !action.startsWith('confirmed_') && ['remove','clear','clear_all'].includes(action)){
+ const affected=rows.filter(r=>r.managed&&(action==='remove'?r.id===id:action==='clear_all'||(!r.pinned&&!r.bookmark)));
+ if(affected.length){
+ confirm=true;
+ root.querySelectorAll('.dt-confirm,.dt-items,.dt-foot').forEach(el=>el.remove());
+ const panel=node('div','dt-confirm');
+ panel.append(node('span','','Delete '+affected.length+' managed phone file(s) from this PC?'),button('Cancel',back),
+ button('Save Copy…',async()=>{try{for(const r of affected)if(!await call('save_copy',r.id))return;back();flash('Copy saved')}catch(e){flash(e)}}),
+ button('Delete files',()=>act('confirmed_'+action,affected.map(r=>r.id))));
+ root.append(panel);return
+ }
+ }
  await call(action,id);
+ action=action.replace(/^confirmed_/,'');
+ if(action==='remove'&&Array.isArray(id))id=id[0];
  if(current()==='shelf')ShelfView.invalidate(action,id);
  if(action==='copy'||action==='drag'||action==='reveal'){if(action==='copy')flash('Copied');return}
  if(action==='merge'){selected=[];view='shelf'}
@@ -99,7 +113,7 @@
  if(view==='shelf'&&rows.some(x=>x.image&&!x.missing))hub.append(button('Merge PDF',()=>picker()));
  if(view==='merge')hub.append(button(selected.length===items.length?'Deselect All':'Select All',ctx.selectAll),button('Merge ('+selected.length+')',()=>selected.length&&act('merge',selected)));
  root.querySelectorAll('.mh-sector').forEach((b,i)=>{
- const row=items[index*6+i];b.title=row.name;
+ const row=items[index*6+i];b.title=row.name+(view==='shelf'?(row.managed?' · Phone copy (managed)':' · Linked file'):'');
  if(view==='merge'&&selected.includes(row.id))b.querySelector('small').textContent=(selected.indexOf(row.id)+1)+' · '+row.name.slice(0,7);
  if(view==='shelf')ShelfView.draggable(b,row,ctx)
  });

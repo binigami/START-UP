@@ -166,7 +166,7 @@ export function WidgetsStudio({
     const value = snipValue.trim();
     if (!label || !value) return;
     if (!editingId && snippets.length >= 24) {
-      setError("Maximum 24 pinned snippets reached. Delete one to add another.");
+      setError("Limit reached (24/24) — remove a snippet first");
       return;
     }
 
@@ -175,7 +175,7 @@ export function WidgetsStudio({
       nextList = snippets.map((x) => (x.id === editingId ? { ...x, label, value } : x));
     } else {
       const id = "snip-" + Date.now().toString(36);
-      nextList = [...snippets, { id, label, value }].slice(0, 24);
+      nextList = [...snippets, { id, label, value }];
     }
     const ok = await persistSnippets(nextList);
     if (ok) {

@@ -334,13 +334,19 @@ with sync_playwright() as p:
     anns = page_snip.evaluate("window.ScreenToolsDebug.state.annotations")
     assert len(anns) == 2 and anns[0]["n"] == 1 and anns[1]["n"] == 2, anns
 
-    # Switch to Redact and drag a blur/pixelate box
+    # Redaction is opaque, with a separate cosmetic pixelation tool
     page_snip.locator("button[data-tool='redact']").click()
     page_snip.mouse.move(300, 160)
     page_snip.mouse.down()
     page_snip.mouse.move(380, 220)
     page_snip.mouse.up()
     assert page_snip.evaluate("window.ScreenToolsDebug.state.annotations.length") == 3
+
+    expect(page_snip.locator("button[data-tool='pixelate']")).to_be_visible()
+    assert page_snip.evaluate("""() => {
+        const c=document.querySelector('#st-canvas');
+        return Array.from(c.getContext('2d').getImageData(Math.floor(340*c.width/innerWidth),Math.floor(190*c.height/innerHeight),1,1).data);
+    }""") == [0, 0, 0, 255]
 
     # Undo removes redact, keeps callouts 1 & 2
     page_snip.locator("#st-undo").click()

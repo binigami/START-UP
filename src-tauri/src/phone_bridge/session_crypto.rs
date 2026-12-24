@@ -776,7 +776,22 @@ mod tests {
     }
 
     #[test]
-    fn golden_v2_session_crypto_vectors() {
+    fn golden_v2_kotlin_parity_roundtrip() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/vectors/phone_bridge_v2.json"))
+                .unwrap();
+        let header = serde_json::json!({"index":0,"transfer_id":"beam-1","type":"file_beam_chunk"});
+        assert_eq!(
+            vectors["file_beam_chunk_header"],
+            to_hex(&serde_json::to_vec(&header).unwrap())
+        );
+        assert_eq!(
+            vectors["file_beam_chunk_frame"],
+            to_hex(
+                &crate::phone_bridge::protocol::encode_binary_body(&header, &[0, 1, 255]).unwrap()
+            )
+        );
+        golden_otp_v3();
         // Fixed golden inputs mirrored verbatim in docs/PHONE_BRIDGE_PROTOCOL.md for Step 17B Kotlin parity.
         let shared_token = "StartUpBridgeV2GoldenToken_0123456789abcdef";
         let phone_nonce: [u8; 32] = [
@@ -810,6 +825,20 @@ mod tests {
         )
         .unwrap();
 
+        let mut chunk_wire = Vec::new();
+        SessionCipher::new(PeerRole::Phone, &keys)
+            .write_binary_frame(&mut chunk_wire, &header, &[0, 1, 255])
+            .unwrap();
+        assert_eq!(vectors["file_beam_chunk_c2s_wire_0"], to_hex(&chunk_wire));
+        assert_eq!(
+            SessionCipher::new(PeerRole::Pc, &keys)
+                .read_frame(&mut Cursor::new(chunk_wire))
+                .unwrap(),
+            WireFrame::Binary {
+                header,
+                payload: vec![0, 1, 255]
+            }
+        );
         let mut phone_cipher = SessionCipher::new(PeerRole::Phone, &keys);
         let mut pc_cipher = SessionCipher::new(PeerRole::Pc, &keys);
 
@@ -825,28 +854,16 @@ mod tests {
         // Exact byte-level golden vector assertions (mirrored in docs/PHONE_BRIDGE_PROTOCOL.md).
         assert_eq!(
             to_hex(&keys.auth_key),
-            "e144b1597a7ac12787e4d767f34f65204a5e7a7c6b873dcae29599694032a88b"
+            vectors["auth_key"].as_str().unwrap()
         );
-        assert_eq!(
-            to_hex(&keys.c2s_key),
-            "c2d5af98e846c0c665bacbe4c76b1837ed5eed1588075f5979a8aa410c16ae49"
-        );
-        assert_eq!(
-            to_hex(&keys.s2c_key),
-            "54027271e672595e516a052d3dd8b014569aef052604e8a491145cc9d90c9b62"
-        );
+        assert_eq!(to_hex(&keys.c2s_key), vectors["c2s_key"].as_str().unwrap());
+        assert_eq!(to_hex(&keys.s2c_key), vectors["s2c_key"].as_str().unwrap());
         assert_eq!(
             to_hex(&phone_proof),
-            "0fdae8e7e710bcbcb0e985837af6a0909b78c13672e9e99efea87d5e5c398625"
+            vectors["phone_proof"].as_str().unwrap()
         );
-        assert_eq!(
-            to_hex(&pc_proof),
-            "79383038dd2f971606eada5935bfed3b94d1220488cb1e1af9ee7f4059198989"
-        );
-        assert_eq!(
-            to_hex(&c2s_wire),
-            "000000302947f00304767fbc2686f86db2369aaf485aad5a4732dd6a9d87942ec5d303022b386f020765f4b220084fefe988ff34"
-        );
+        assert_eq!(to_hex(&pc_proof), vectors["pc_proof"].as_str().unwrap());
+        assert_eq!(to_hex(&c2s_wire), vectors["c2s_frame_0"].as_str().unwrap());
     }
 
     #[cfg(windows)]
@@ -959,6 +976,9 @@ mod tests {
 
     #[test]
     fn golden_otp_v3() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../../tests/vectors/phone_bridge_v2.json"))
+                .unwrap();
         fn bytes<const N: usize>(h: &str) -> [u8; N] {
             std::array::from_fn(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap())
         }
@@ -987,7 +1007,18 @@ mod tests {
             to_hex(&k.proof(PeerRole::Pc).unwrap()),
             "066a51e9127a630a8ff80825111f935f4dc0f06ddde4dd23a2cb0e06bf06ef47"
         );
-        assert_eq!(to_hex(&k.seal(&bytes("8182838485868788898a8b8c"),&bytes::<32>("8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabac")).unwrap()),"c53d88131b7916d86fd8f85605bf636f04b521d6fffcf52b8fb8249044751241b5bdce19071e860c8c3c22d60b71e443");
+        assert_eq!(
+            to_hex(
+                &k.seal(
+                    &bytes("8182838485868788898a8b8c"),
+                    &bytes::<32>(
+                        "8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabac"
+                    )
+                )
+                .unwrap()
+            ),
+            vectors["otp_v3_grant"].as_str().unwrap()
+        );
     }
 
     #[test]

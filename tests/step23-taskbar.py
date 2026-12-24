@@ -525,16 +525,14 @@ def test_taskbar_studio_island_shapes_wave_hide_native_and_restore(page):
     expect(page.get_by_role("switch", name="Open with Windows Key (Win)")).to_have_attribute("aria-checked", "true")
     expect(page.get_by_role("switch", name="Also enable Alt+Space")).to_have_attribute("aria-checked", "true")
 
-    # Toggle Cursor Wave Hover & Hide Native Windows Taskbar
+    # Toggle Cursor Wave Hover and verify replacement notice
     wave_switch = page.get_by_role("switch", name="Cursor Wave Hover")
     expect(wave_switch).to_have_attribute("aria-checked", "true")
     wave_switch.click()
     expect(wave_switch).to_have_attribute("aria-checked", "false")
 
-    hide_switch = page.get_by_role("switch", name="Hide Native Windows Taskbar")
-    expect(hide_switch).to_have_attribute("aria-checked", "true")
-    hide_switch.click()
-    expect(hide_switch).to_have_attribute("aria-checked", "false")
+    expect(page.get_by_role("switch", name="Hide Native Windows Taskbar")).to_have_count(0)
+    expect(page.get_by_text("Replaces Windows' taskbar while active")).to_be_visible()
 
     # Restore Native Taskbar resets cleanly without stale state errors
     page.locator("[data-testid='taskbar-restore-default']").click()

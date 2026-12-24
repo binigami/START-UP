@@ -213,83 +213,103 @@ pub fn open_tool(app: &AppHandle, mode: &str) -> Result<(), String> {
     }
 
     #[cfg(windows)]
-    let capture = crate::platform::windows::screen_tools::capture_cursor_monitor()?;
-    #[cfg(not(windows))]
-    return Err("Screen tools capture is only available on Windows".into());
+    let result = (|| {
+        let capture = crate::platform::windows::screen_tools::capture_cursor_monitor()?;
+        #[cfg(not(windows))]
+        return Err("Screen tools capture is only available on Windows".into());
 
-    #[cfg(windows)]
-    {
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&capture.png_bytes);
-        let session = ScreenToolSession {
-            generation: gen,
-            mode: mode.to_string(),
-            monitor_rect: [
-                capture.x,
-                capture.y,
-                capture.width_px as i32,
-                capture.height_px as i32,
-            ],
-            scale_factor: capture.scale_factor,
-            width_px: capture.width_px,
-            height_px: capture.height_px,
-            image_data_url: format!("data:image/png;base64,{b64}"),
-        };
-
-        // Check generation before spawning so rapid cancel/close never resurrects a stale window.
-        {
-            let mgr = app.state::<ScreenToolsManager>();
-            let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if g.generation != gen {
-                return Ok(());
-            }
-            g.active_session = Some(session.clone());
-        }
-
-        #[allow(unused_mut)]
-        let mut builder = tauri::WebviewWindowBuilder::new(
-            app,
-            "screen-tools",
-            tauri::WebviewUrl::App("screen-tools.html".into()),
-        )
-        .title("")
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .focusable(true)
-        .resizable(false)
-        .shadow(false)
-        .visible(false);
         #[cfg(windows)]
         {
-            builder = builder.additional_browser_args(crate::studio::WEBVIEW2_LOW_MEM_ARGS);
-        }
-        let win = builder
-            .build()
-            .map_err(|e| format!("Create screen-tools overlay failed: {e}"))?;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&capture.png_bytes);
+            let session = ScreenToolSession {
+                generation: gen,
+                mode: mode.to_string(),
+                monitor_rect: [
+                    capture.x,
+                    capture.y,
+                    capture.width_px as i32,
+                    capture.height_px as i32,
+                ],
+                scale_factor: capture.scale_factor,
+                width_px: capture.width_px,
+                height_px: capture.height_px,
+                image_data_url: format!("data:image/png;base64,{b64}"),
+            };
 
-        let still_current = {
+            // Check generation before spawning so rapid cancel/close never resurrects a stale window.
+            {
+                let mgr = app.state::<ScreenToolsManager>();
+                let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if g.generation != gen {
+                    return Ok(());
+                }
+                g.active_session = Some(session.clone());
+            }
+
+            #[allow(unused_mut)]
+            let mut builder = tauri::WebviewWindowBuilder::new(
+                app,
+                "screen-tools",
+                tauri::WebviewUrl::App("screen-tools.html".into()),
+            )
+            .title("")
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .focusable(true)
+            .resizable(false)
+            .shadow(false)
+            .visible(false);
+            #[cfg(windows)]
+            {
+                builder = builder.additional_browser_args(crate::studio::WEBVIEW2_LOW_MEM_ARGS);
+            }
+            let win = builder
+                .build()
+                .map_err(|e| format!("Create screen-tools overlay failed: {e}"))?;
+
+            let still_current = {
+                let mgr = app.state::<ScreenToolsManager>();
+                let g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+                g.generation == gen
+            };
+            if !still_current {
+                let _ = win.destroy();
+                return Ok(());
+            }
+
+            crate::platform::windows::window::configure_overlay_window(&win)?;
+            {
+                let raw_hwnd = win.hwnd().map_err(|e| e.to_string())?;
+                crate::platform::windows::screen_tools::position_overlay(
+                    raw_hwnd.0 as usize,
+                    capture.x,
+                    capture.y,
+                    capture.width_px as i32,
+                    capture.height_px as i32,
+                )?;
+            }
+            app.emit_to("screen-tools", "screen-tools:init", &session)
+                .map_err(|e| e.to_string())
+        }
+    })();
+    #[cfg(windows)]
+    {
+        if result.is_err() {
+            crate::record_error("screen_open_failed");
             let mgr = app.state::<ScreenToolsManager>();
-            let g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
-            g.generation == gen
-        };
-        if !still_current {
-            let _ = win.destroy();
-            return Ok(());
+            let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.generation == gen {
+                g.active_session = None;
+                let win = app.get_webview_window("screen-tools");
+                drop(g);
+                if let Some(w) = win {
+                    let _ = w.destroy();
+                }
+            }
         }
-
-        let _ = crate::platform::windows::window::configure_overlay_window(&win);
-        if let Ok(raw_hwnd) = win.hwnd() {
-            crate::platform::windows::screen_tools::position_overlay(
-                raw_hwnd.0 as usize,
-                capture.x,
-                capture.y,
-                capture.width_px as i32,
-                capture.height_px as i32,
-            )?;
-        }
-        let _ = app.emit_to("screen-tools", "screen-tools:init", &session);
-        Ok(())
+        result
     }
 }
 

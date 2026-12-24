@@ -34,7 +34,7 @@ export type PhoneConnectionState =
       status: "connected";
       transport: PhoneTransport;
       phone_name: string;
-      battery_pct: number;
+      battery_pct: number | null;
       charging: boolean;
     }
   | {

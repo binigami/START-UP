@@ -34,7 +34,7 @@
     onPhone:()=>openTab('phone'),
     onScreenTool:mode=>{
       dismiss('escape');
-      void window.__TAURI__?.core?.invoke('screen_tools_open',{mode}).catch(()=>{});
+      void window.__TAURI__?.core?.invoke('screen_tools_open',{mode}).catch(()=>showScreenToolToast({text:'Could not open Screen Tools'}));
     },
     clockElement:island.querySelector('.bar-time-block'),remember:true,
     onSettings:()=>openTab('settings'),onClose:()=>dismiss('escape')

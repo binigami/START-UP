@@ -17,7 +17,7 @@ import { ScreenToolsFeatures } from "./components/ScreenToolsFeatures";
 import { MediaFeatures } from "./components/MediaFeatures";
 import { CompressionFeatures } from "./components/CompressionFeatures";
 import { FeaturesIndex, ConversionFeatures } from "./components/ConversionFeatures";
-import { Details } from "./components/Details";
+import { Details, ResetDefaults } from "./components/Details";
 import { SkinsStudio } from "./components/SkinsStudio";
 import { WallpaperStudio } from "./components/WallpaperStudio";
 import { WidgetsStudio } from "./components/WidgetsStudio";
@@ -329,13 +329,7 @@ export default function SettingsApp() {
                   </ToolButton>
                 ) : (
                   tab !== "system" && tab !== "about" && (
-                    <ToolButton
-                      icon="reset"
-                      disabled={p.acting}
-                      onClick={() => void p.action("settings_reset")}
-                    >
-                      Reset to defaults
-                    </ToolButton>
+                    <ResetDefaults disabled={p.acting} run={()=>void p.action("settings_reset")}/>
                   )
                 )}
                 <GlassButton

@@ -85,6 +85,7 @@ def policy(browser, w, h, url):
     assert crossfade_time(dock, '#orb') == 0
     assert crossfade_time(bar, '#bar-menu') == 0
     settings.get_by_role('button', name='Reset to defaults').click()
+    settings.get_by_role('button', name='Confirm reset').click()
     expect(settings.get_by_text('Defaults restored',exact=True).first).to_be_visible()
     for page in (bar, dock):
         expect(page.locator('html')).to_have_attribute('data-tier', 'modern')

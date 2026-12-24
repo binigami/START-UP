@@ -47,6 +47,8 @@ pub struct TaskbarRecoveryMarker {
     pub native_taskbar_hidden: bool,
     #[serde(default)]
     pub saved_appbar_state: Option<u32>,
+    #[serde(default)]
+    pub display: Option<String>,
     pub saved_work_area: Option<[i32; 4]>,
 }
 
@@ -122,7 +124,10 @@ pub fn restore_native_taskbar_and_workarea_sync(app: &AppHandle) {
             if let Some(state) = marker.saved_appbar_state {
                 host::seed_appbar(state);
             }
-            if let Some(rect) = marker.saved_work_area {
+            if let Some(rect) = marker
+                .saved_work_area
+                .filter(|_| marker.display.is_some() && marker.display == host::display_key())
+            {
                 host::seed_saved_work_area(rect);
             }
         }
@@ -782,7 +787,7 @@ pub fn build_state(app: &AppHandle, s: &Settings) -> TaskbarState {
         reclaim_work_area: s.taskbar_reclaim_work_area,
         icon_style: normalize_taskbar_icon_style(&s.taskbar_icon_style),
         shape,
-        hide_native: s.taskbar_hide_native,
+        hide_native: s.taskbar_enabled,
         native_hidden,
         wave_effect: s.taskbar_wave_effect,
         show_media: s.taskbar_show_media,
@@ -884,6 +889,7 @@ fn apply_work_area_policy(app: &AppHandle, s: &Settings, island_shown: bool) {
             &path,
             &TaskbarRecoveryMarker {
                 native_taskbar_hidden: true,
+                display: host::display_key(),
                 saved_work_area: host::current_saved_work_area(),
                 saved_appbar_state: host::saved_appbar(),
             },
@@ -900,6 +906,43 @@ fn apply_work_area_policy(app: &AppHandle, s: &Settings, island_shown: bool) {
         *enabled = false;
         host::restore_native_taskbar();
     }
+}
+
+static READY: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+pub fn island_lost(app: &AppHandle) {
+    if let Some(manager) = app.try_state::<TaskbarManager>() {
+        manager
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .island_hwnd = 0;
+    }
+    if READY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .is_some()
+    {
+        restore_native_taskbar_and_workarea_sync(app);
+    }
+}
+#[tauri::command]
+pub fn taskbar_island_ready(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    if window.label() != "taskbar-island" {
+        return Err("Island required".into());
+    }
+    let first = READY
+        .lock()
+        .map_err(|_| "Island unavailable")?
+        .replace(std::time::Instant::now())
+        .is_none();
+    if first {
+        let s = crate::shelf::config(&app);
+        if s.taskbar_enabled {
+            ensure_taskbar_island(&app, &s);
+        }
+    }
+    Ok(())
 }
 
 fn ensure_taskbar_island(app: &AppHandle, s: &Settings) {
@@ -921,7 +964,9 @@ fn ensure_taskbar_island(app: &AppHandle, s: &Settings) {
             let shown = crate::platform::windows::taskbar_host::position_and_show_taskbar_island(
                 hwnd, &shape,
             );
-            apply_work_area_policy(app, s, shown);
+            if READY.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                apply_work_area_policy(app, s, shown);
+            }
         }
         #[cfg(not(windows))]
         {
@@ -1030,6 +1075,7 @@ fn ensure_taskbar_island(app: &AppHandle, s: &Settings) {
 }
 
 fn destroy_taskbar_island(app: &AppHandle) {
+    READY.lock().unwrap_or_else(|e| e.into_inner()).take();
     let mgr = app.state::<TaskbarManager>();
     let hwnd = {
         let mut g = mgr.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -1291,6 +1337,7 @@ fn ensure_taskbar_watcher(app: &AppHandle) {
 
             let mut last_apps: Option<Vec<MergedTaskbarItem>> = None;
             let mut last_status: Option<SystemStatus> = None;
+            let mut waiting_since=None;
             while !stop_flag.load(Ordering::Acquire) {
                 if let Some(store) = app_handle.try_state::<Store>() {
                     let s = store
@@ -1306,6 +1353,16 @@ fn ensure_taskbar_watcher(app: &AppHandle) {
                             });
 
                         if island_ready {
+                            let heartbeat = *READY.lock().unwrap_or_else(|e| e.into_inner());
+                            let last = heartbeat.unwrap_or_else(|| *waiting_since.get_or_insert_with(Instant::now));
+                            if last.elapsed() > Duration::from_secs(8) {
+                                crate::record_error("island_timeout");
+                                restore_native_taskbar_and_workarea_sync(&app_handle);
+                                destroy_taskbar_island(&app_handle);
+                                waiting_since = None;
+                                continue;
+                            }
+                            if heartbeat.is_some() { waiting_since = None; }
                             let apps = island_items(&app_handle,&s);
                             if last_apps.as_ref() != Some(&apps) {
                                 let _ = app_handle.emit_to("taskbar-island", "taskbar:apps", &apps);
@@ -1342,6 +1399,7 @@ fn ensure_taskbar_watcher(app: &AppHandle) {
                                     && !EXITING.load(Ordering::Acquire)
                                     && s.taskbar_enabled
                                     && app_recovery_path(&app_handle).is_some_and(|p| p.exists())
+                                    && heartbeat.is_some()
                                     && host::reconcile_native_taskbar_visibility(true)
                             };
                             #[cfg(not(windows))]
@@ -1587,6 +1645,8 @@ pub fn stop(app: &AppHandle) {
 /// Tray & emergency failsafe action: restores native Windows taskbar and original work area
 /// immediately and disables Island Taskbar hiding.
 pub fn restore_native_taskbar_action(app: &AppHandle) -> Result<(), String> {
+    #[cfg(windows)]
+    host::rescue_secondary();
     restore_native_taskbar_and_workarea_sync(app);
     preferences::change(
         app,
@@ -2124,6 +2184,8 @@ pub fn taskbar_tray_action(
 #[tauri::command]
 pub fn taskbar_revert_now(app: AppHandle, window: WebviewWindow) -> Result<Settings, String> {
     settings_only(&window)?;
+    #[cfg(windows)]
+    host::rescue_secondary();
     restore_native_taskbar_and_workarea_sync(&app);
     preferences::change(
         &app,
@@ -2520,6 +2582,7 @@ mod tests {
         let marker = TaskbarRecoveryMarker {
             native_taskbar_hidden: true,
             saved_appbar_state: Some(0),
+            display: None,
             saved_work_area: Some([0, 0, 1920, 1032]),
         };
         write_recovery_marker(&path, &marker);
@@ -2539,6 +2602,7 @@ mod tests {
             &TaskbarRecoveryMarker {
                 native_taskbar_hidden: false,
                 saved_appbar_state: None,
+                display: None,
                 saved_work_area: None,
             },
         );
@@ -2550,6 +2614,7 @@ mod tests {
             &TaskbarRecoveryMarker {
                 native_taskbar_hidden: true,
                 saved_appbar_state: None,
+                display: None,
                 saved_work_area: None,
             },
         );

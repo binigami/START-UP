@@ -81,6 +81,7 @@
  const title=button(item.name,()=>act('copy',item.id));title.disabled=item.missing;title.classList.add('dt-name');
  const cover=node('span','dt-photo');thumb(cover,item,ctx,obs);const label=node('span','',item.name);label.dir='auto';
  title.replaceChildren(cover);if(!preview||!ctx.settings.shelf_show_thumbnails)title.append(label);draggable(title,item,ctx);row.append(title);
+ row.append(node('small','',item.managed?'Phone copy (managed)':'Linked file'));
  if(!preview&&(item.missing||item.origin==='download'))row.append(node('small','',item.missing?'Missing':'Download'));
  const actions=node('div','dt-actions');
  for(const [k,name,glyph] of [['pin',item.pinned?'Unpin':'Pin','pin'],['bookmark',item.bookmark?'Unbookmark':'Bookmark','bookmark'],['merge','Merge into PDF','merge'],['copy','Copy file','copy'],['reveal','Reveal in Explorer','reveal'],['remove','Remove from Shelf','remove']]){

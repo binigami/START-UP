@@ -602,6 +602,10 @@ impl IncomingFileBeamStore {
         }
         fs::create_dir_all(staging_dir)
             .map_err(|e| format!("Could not prepare phone staging folder: {e}"))?;
+        if fs::symlink_metadata(staging_dir).map_or(true, |m| crate::platform::storage::linked(&m))
+        {
+            return Err("Unsafe staging directory".into());
+        }
         let temp = tempfile::NamedTempFile::new_in(staging_dir)
             .map_err(|e| format!("Could not allocate temp file for incoming beam: {e}"))?;
         self.active.insert(
@@ -656,10 +660,7 @@ impl IncomingFileBeamStore {
             if done.received_bytes != done.total_bytes {
                 return Err("Incoming file size did not match announced total.".into());
             }
-            done.temp
-                .as_file()
-                .sync_all()
-                .map_err(|e| format!("Failed flushing incoming file: {e}"))?;
+
             return Ok(Some(CompletedIncomingBeam {
                 transfer_id: tid.to_string(),
                 raw_name: done.raw_name,

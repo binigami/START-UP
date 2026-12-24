@@ -55,7 +55,7 @@ impl SkinStore {
                     continue;
                 }
                 let manifest_path = path.join("manifest.json");
-                let Ok(bytes) = fs::read(&manifest_path) else {
+                let Ok(bytes) = bounded_read(&manifest_path) else {
                     continue;
                 };
                 if let Ok(m) = manifest::parse_and_validate(&bytes, false) {
@@ -76,7 +76,7 @@ impl SkinStore {
         }
         manifest::validate_skin_id(id).ok()?;
         let dir = self.root.join(id);
-        let bytes = fs::read(dir.join("manifest.json")).ok()?;
+        let bytes = bounded_read(dir.join("manifest.json")).ok()?;
         let m = manifest::parse_and_validate(&bytes, false).ok()?;
         if m.id != id {
             return None;
@@ -332,7 +332,7 @@ impl SkinStore {
                 return Ok(());
             };
             let clean = manifest::validate_asset_path("asset", &rel)?;
-            let data = fs::read(base.join(&clean))
+            let data = bounded_read(base.join(&clean))
                 .map_err(|e| format!("Read {surface} asset '{clean}': {e}"))?;
             let orig_name = clean.strip_prefix("assets/").unwrap_or("asset.bin");
             let mut candidate = format!("assets/{surface}-{orig_name}");
@@ -455,7 +455,9 @@ fn sanitize_mix_text(
     let cleaned: String = raw
         .replace("..", " ")
         .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+        })
         .collect();
     let collapsed: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
@@ -519,12 +521,26 @@ pub fn derive_mix_skin_id(name: &str) -> String {
     slug
 }
 
+fn bounded_read(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let cap = if archive::is_video_asset(&path.as_ref().to_string_lossy()) {
+        archive::MAX_VIDEO_ASSET_BYTES
+    } else {
+        archive::MAX_ASSET_BYTES
+    };
+    fs::File::open(path)?
+        .take(cap + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > cap {
+        return Err(std::io::Error::other("Asset too large"));
+    }
+    Ok(bytes)
+}
 fn read_safe_image_data_url(base: &Path, rel: &str) -> Option<String> {
     let clean = manifest::validate_asset_path("asset", rel).ok()?;
-    let bytes = fs::read(base.join(&clean)).ok()?;
-    if bytes.len() as u64 > archive::MAX_ASSET_BYTES {
-        return None;
-    }
+    let bytes = bounded_read(base.join(&clean)).ok()?;
+    archive::verify_raster_magic(&clean, &bytes).ok()?;
     let mime = match clean
         .rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())?
@@ -541,10 +557,8 @@ fn read_safe_image_data_url(base: &Path, rel: &str) -> Option<String> {
 
 fn read_safe_json_asset(base: &Path, rel: &str) -> Option<serde_json::Value> {
     let clean = manifest::validate_asset_path("asset", rel).ok()?;
-    let bytes = fs::read(base.join(&clean)).ok()?;
-    if bytes.len() as u64 > archive::MAX_ASSET_BYTES {
-        return None;
-    }
+    let bytes = bounded_read(base.join(&clean)).ok()?;
+    archive::verify_lottie_json(&clean, &bytes).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 

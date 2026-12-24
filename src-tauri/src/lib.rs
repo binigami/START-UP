@@ -1,3 +1,4 @@
+mod clipboard;
 mod compression;
 mod conversion;
 mod converter;
@@ -5,23 +6,22 @@ mod features;
 mod focus;
 mod media;
 mod media_hud;
-mod clipboard;
 mod phone_bridge;
-mod shelf;
 mod platform;
 mod preferences;
 mod screen_tools;
 mod settings;
+mod shelf;
 mod shells;
 mod skins;
 mod studio;
 #[cfg(windows)]
 pub use studio::WEBVIEW2_LOW_MEM_ARGS;
 mod taskbar;
-mod wallpaper;
-mod widgets;
 #[cfg(windows)]
 mod tray;
+mod wallpaper;
+mod widgets;
 
 use features::notch::controller;
 use tauri::Manager;
@@ -32,6 +32,7 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
         .app_config_dir()
         .map_err(|e| format!("app config directory: {e}"))?
         .join("settings.json");
+    taskbar::recover_from_unclean_exit(app);
     let loaded = settings::load(&path).map_err(|e| format!("load settings: {e}"))?;
     let saved = loaded.settings;
     app.manage(settings::Store {
@@ -70,7 +71,6 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     if saved.widgets_enabled {
         widgets::configure(app, &saved);
     }
-    taskbar::recover_from_unclean_exit(app);
     if saved.taskbar_enabled || saved.start_drawer_enabled {
         taskbar::configure(app, &saved);
     }
@@ -85,9 +85,69 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+static DIAGNOSTIC_ERRORS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+fn record_error(code: &'static str) {
+    let mut errors = DIAGNOSTIC_ERRORS.lock().unwrap_or_else(|e| e.into_inner());
+    if errors.len() >= 16 {
+        errors.remove(0);
+    }
+    errors.push(code);
+}
+#[tauri::command]
+async fn export_diagnostics(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
+    if window.label() != "settings" {
+        return Err("Settings required".into());
+    }
+    let choice = platform::power_tier::performance_tier(window, app.clone(), false).await?;
+    let s = shelf::config(&app);
+    #[cfg(windows)]
+    let build = platform::windows::health::build_number();
+    #[cfg(not(windows))]
+    let build = None::<u32>;
+    // Explicit allowlist. Never serialize a settings snapshot or a raw error message.
+    let report = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "windows_build": build,
+        "tier": serde_json::to_value(choice).map_err(shelf::error)?["tier"],
+        "surfaces": {
+            "bar": s.bar_enabled, "dock": s.dock_enabled, "widgets": s.widgets_enabled,
+            "taskbar": s.taskbar_enabled, "start": s.start_drawer_enabled,
+            "wallpaper": s.wallpaper_enabled, "phone": s.phone_bridge_enabled,
+            "shelf": s.shelf_enabled, "clipboard": s.clipboard_enabled, "media": s.media_enabled
+        },
+        "recent_errors": DIAGNOSTIC_ERRORS.lock().map_err(shelf::error)?.clone()
+    });
+    let path = app
+        .path()
+        .download_dir()
+        .map_err(shelf::error)?
+        .join(format!(
+            "StartUp-diagnostics-{}.json",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+        ));
+    serde_json::to_writer_pretty(
+        std::fs::File::create_new(path).map_err(shelf::error)?,
+        &report,
+    )
+    .map_err(shelf::error)
+}
+
 pub fn run() {
+    #[cfg(windows)]
+    if !platform::windows::health::first_instance() {
+        return;
+    }
     tauri::Builder::default()
         .on_window_event(|win, event| {
+            if win.label() == "taskbar-island" && matches!(event, tauri::WindowEvent::Destroyed) {
+                taskbar::island_lost(win.app_handle());
+            }
             studio::window_event(win, event);
             if let tauri::WindowEvent::DragDrop(evt) = event {
                 if let Ok(k) = features::notch::positioning::Shell::from_label(win.label()) {
@@ -147,6 +207,8 @@ pub fn run() {
             widgets::widgets_copy_snippet,
             widgets::widgets_system_glance,
             widgets::widgets_set_edit_mode,
+            export_diagnostics,
+            taskbar::taskbar_island_ready,
             taskbar::taskbar_state,
             taskbar::taskbar_set_alignment,
             taskbar::taskbar_revert_now,

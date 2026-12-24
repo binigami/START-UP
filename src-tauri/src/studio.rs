@@ -152,7 +152,7 @@ pub fn studio_take_route(window: WebviewWindow, app: AppHandle) -> Result<Option
 #[cfg(windows)]
 pub use crate::platform::windows::health::WEBVIEW2_LOW_MEM_ARGS;
 #[cfg(all(test, not(windows)))]
-pub const WEBVIEW2_LOW_MEM_ARGS: &str = "--disable-gpu-shader-disk-cache --js-flags=--max-old-space-size=64 --disable-features=SkiaGraphite,msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints --disable-background-networking --disable-component-update --process-per-site --renderer-process-limit=1 --num-raster-threads=1 --force-gpu-mem-available-mb=64";
+pub const WEBVIEW2_LOW_MEM_ARGS: &str = "--disable-gpu-shader-disk-cache --js-flags=--max-old-space-size=64 --disable-features=SkiaGraphite,msWebOOUI,msPdfOOUI,Translate,OptimizationHints --disable-background-networking --process-per-site --renderer-process-limit=1 --num-raster-threads=1 --force-gpu-mem-available-mb=64";
 
 pub fn memory_target(_win: &WebviewWindow, _low: bool) {
     #[cfg(windows)]

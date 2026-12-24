@@ -1057,5 +1057,9 @@
   }
   document.addEventListener("visibilitychange", scheduleClock);
   scheduleClock();
-  void bootstrap();
+  void bootstrap().then(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const ready = () => tauriInvoke("taskbar_island_ready")?.catch(() => {});
+    ready();
+    setInterval(ready, 2000);
+  })));
 })();
