@@ -203,6 +203,7 @@ fn read(cfg: &crate::settings::Settings) -> Option<Capture> {
 }
 
 pub fn read_text() -> Option<String> {
+    let _serial = PASTE.try_lock().ok()?;
     unsafe {
         let hwnd = hidden();
         if hwnd.is_null() {
@@ -229,6 +230,11 @@ pub fn read_text() -> Option<String> {
         out
     }
 }
+pub fn sequence() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+// Explicit PC copies can sync, but shouldn't reinsert a local history row.
+static LOCAL_COPY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static OWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn listen(app: tauri::AppHandle, ready: std::sync::mpsc::Sender<u32>) {
     unsafe {
@@ -244,17 +250,30 @@ pub fn listen(app: tauri::AppHandle, ready: std::sync::mpsc::Sender<u32>) {
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message == WM_CLIPBOARDUPDATE {
-                if OWN.load(std::sync::atomic::Ordering::Acquire) == GetClipboardSequenceNumber() {
+                let mut cfg = crate::shelf::config(&app);
+                let serial = PASTE.lock().unwrap_or_else(|e| e.into_inner());
+                let unified = cfg.phone_bridge_enabled && cfg.phone_auto_clipboard;
+                if !(cfg.clipboard_enabled || unified) || !open(hwnd) {
                     continue;
                 }
-                let cfg = crate::shelf::config(&app);
-                if !cfg.clipboard_enabled || !open(hwnd) {
+                let lock = ClipboardLock;
+                if OWN.load(std::sync::atomic::Ordering::Acquire) == sequence() {
                     continue;
                 }
+                cfg.clipboard_capture_images |= unified;
                 let value = read(&cfg);
-                CloseClipboard();
+                let seq = sequence();
+                drop(lock);
+                drop(serial);
                 if let Some(v) = value {
-                    crate::clipboard::capture(&app, v)
+                    if unified {
+                        crate::phone_bridge::sync_pc(&app, &v, seq)
+                    }
+                    if cfg.clipboard_enabled
+                        && LOCAL_COPY.load(std::sync::atomic::Ordering::Acquire) != seq
+                    {
+                        crate::clipboard::capture(&app, v)
+                    }
                 }
             } else {
                 DispatchMessageW(&msg);
@@ -309,57 +328,89 @@ pub fn copy(content: &Content) -> Result<(), String> {
         }
         Content::Image(file) => {
             let bytes = std::fs::read(file.path()).map_err(crate::shelf::error)?;
-            let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
-                .map_err(crate::shelf::error)?;
-            let mut bmp = std::io::Cursor::new(vec![]);
-            img.write_to(&mut bmp, image::ImageFormat::Bmp)
-                .map_err(crate::shelf::error)?;
-            formats.push((8, bmp.into_inner().split_off(14)));
-            formats.push((format("PNG"), bytes))
+            return copy_image_bytes(&bytes);
         }
     }
-    unsafe {
-        let hwnd = hidden();
-        if hwnd.is_null() {
-            return Err("Clipboard window unavailable".into());
-        }
-        let mut ok = false;
-        if open(hwnd) {
-            if EmptyClipboard() != 0 {
-                ok = formats.iter().all(|(k, b)| put(*k, b));
-            }
-            OWN.store(
-                GetClipboardSequenceNumber(),
-                std::sync::atomic::Ordering::Release,
-            );
-            CloseClipboard();
-        }
-        DestroyWindow(hwnd);
-        if ok {
-            Ok(())
-        } else {
-            Err("Windows clipboard is busy".into())
-        }
-    }
+    write_formats(&formats)
 }
 
 pub enum PastePayload {
     Text(String),
-    Image(std::sync::Arc<Vec<u8>>),
+    Image(std::sync::Arc<Vec<u8>>, Option<std::sync::Arc<Vec<u8>>>),
 }
 
 fn image_formats_from_bytes(raw: &[u8]) -> Result<Vec<(u32, Vec<u8>)>, String> {
     let img = image::load_from_memory(raw).map_err(crate::shelf::error)?;
-    let mut bmp = std::io::Cursor::new(vec![]);
-    img.write_to(&mut bmp, image::ImageFormat::Bmp)
-        .map_err(crate::shelf::error)?;
-    let mut png = std::io::Cursor::new(vec![]);
-    img.write_to(&mut png, image::ImageFormat::Png)
-        .map_err(crate::shelf::error)?;
-    Ok(vec![
-        (8, bmp.into_inner().split_off(14)),
-        (format("PNG"), png.into_inner()),
-    ])
+    let dib = to_dib(img);
+    let mut formats = vec![(8, dib)];
+    if raw.starts_with(b"\x89PNG") {
+        formats.push((format("PNG"), raw.to_vec()));
+    }
+    Ok(formats)
+}
+
+pub(crate) fn to_dib(img: image::DynamicImage) -> Vec<u8> {
+    let mut pixels = img.into_rgba8();
+    let (w, h) = pixels.dimensions();
+    image::imageops::flip_vertical_in_place(&mut pixels);
+    for p in pixels.pixels_mut() {
+        p.0.swap(0, 2);
+    }
+    let mut dib = vec![0; 40];
+    dib[0..4].copy_from_slice(&40u32.to_le_bytes());
+    dib[4..8].copy_from_slice(&w.to_le_bytes());
+    dib[8..12].copy_from_slice(&h.to_le_bytes());
+    dib[12] = 1;
+    dib[14] = 32;
+    dib[20..24].copy_from_slice(&(w * h * 4).to_le_bytes());
+    dib.extend_from_slice(pixels.as_raw());
+    dib
+}
+
+#[test]
+fn png_to_bottom_up_dib() {
+    let mut b = std::io::Cursor::new(vec![]);
+    image::RgbImage::from_raw(1, 2, vec![1, 2, 3, 4, 5, 6])
+        .unwrap()
+        .write_to(&mut b, image::ImageFormat::Png)
+        .unwrap();
+    let formats = image_formats_from_bytes(b.get_ref()).unwrap();
+    let d = &formats[0].1;
+    assert_eq!(
+        &d[..16],
+        &[40, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 32, 0]
+    );
+    assert_eq!(&d[40..], &[6, 5, 4, 255, 3, 2, 1, 255]);
+}
+
+pub fn mirror(data: &[u8], dib: Option<&[u8]>, expected: Option<u32>) -> Result<u32, String> {
+    let text;
+    let (kind, bytes) = if let Some(pixels) = dib {
+        (8, pixels)
+    } else {
+        text = std::str::from_utf8(data)
+            .map_err(crate::shelf::error)?
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        (13, text.as_slice())
+    };
+    let _serial = PASTE.lock().map_err(|_| PROTECTED)?;
+    let hwnd = PasteWindow(hidden());
+    if hwnd.0.is_null() || !open(hwnd.0) {
+        return Err(PROTECTED.into());
+    }
+    let _lock = ClipboardLock;
+    if expected.is_some_and(|s| s != sequence()) {
+        return Err("Newer PC copy".into());
+    }
+    if unsafe { EmptyClipboard() } == 0 || !put(kind, bytes) {
+        return Err("Clipboard write failed".into());
+    }
+    let seq = sequence();
+    OWN.store(seq, std::sync::atomic::Ordering::Release);
+    Ok(seq)
 }
 
 fn write_formats(formats: &[(u32, Vec<u8>)]) -> Result<(), String> {
@@ -373,7 +424,7 @@ fn write_formats(formats: &[(u32, Vec<u8>)]) -> Result<(), String> {
             if EmptyClipboard() != 0 {
                 ok = formats.iter().all(|(k, b)| put(*k, b));
             }
-            OWN.store(
+            LOCAL_COPY.store(
                 GetClipboardSequenceNumber(),
                 std::sync::atomic::Ordering::Release,
             );
@@ -395,7 +446,7 @@ pub fn copy_image_bytes(raw: &[u8]) -> Result<(), String> {
 
 const PROTECTED: &str =
     "PC clipboard holds protected/large content \u{2014} copy from Phone Vault instead";
-const SNAP_LIMIT: usize = 16 * 1024 * 1024;
+const SNAP_LIMIT: usize = 128 * 1024 * 1024;
 type Formats = Vec<(u32, Vec<u8>)>;
 struct PasteWindow(windows_sys::Win32::Foundation::HWND);
 impl Drop for PasteWindow {
@@ -438,7 +489,9 @@ fn snapshot_clipboard() -> Result<Formats, String> {
             return Ok(saved);
         }
         // Windows synthesizes CF_BITMAP for DIB sources, including PNG screenshots.
-        if kind == 2 && saved.iter().any(|(k, _)| matches!(*k, 8 | 17)) {
+        if kind == 2
+            && unsafe { IsClipboardFormatAvailable(8) != 0 || IsClipboardFormatAvailable(17) != 0 }
+        {
             continue;
         }
         if !preservable(kind) {
@@ -614,20 +667,18 @@ pub fn paste_restore_safe(payload: PastePayload) -> Result<(), String> {
                 .flat_map(u16::to_le_bytes)
                 .collect::<Vec<_>>(),
         )],
-        PastePayload::Image(raw) => image_formats_from_bytes(&raw)?,
+        PastePayload::Image(_, Some(dib)) => vec![(8, (*dib).clone())],
+        PastePayload::Image(raw, None) => image_formats_from_bytes(&raw)?,
     };
 
     let _serial = PASTE.lock().map_err(|_| PROTECTED)?;
-    let before = unsafe { GetClipboardSequenceNumber() };
     let hwnd = PasteWindow(hidden());
     if hwnd.0.is_null() || !open(hwnd.0) {
         return Err(PROTECTED.into());
     }
     let lock = ClipboardLock;
     let saved = snapshot_clipboard()?;
-    if !still_ours(before, unsafe { GetClipboardSequenceNumber() })
-        || unsafe { EmptyClipboard() } == 0
-    {
+    if unsafe { EmptyClipboard() } == 0 {
         return Err(PROTECTED.into());
     }
     let marker = format("ExcludeClipboardContentFromMonitorProcessing");
@@ -641,20 +692,47 @@ pub fn paste_restore_safe(payload: PastePayload) -> Result<(), String> {
     let ours = unsafe { GetClipboardSequenceNumber() };
     OWN.store(ours, std::sync::atomic::Ordering::Release);
     drop(lock);
+    let mut cleanup = Restore {
+        hwnd: &hwnd,
+        saved: Some(saved),
+    };
     let injected = if still_ours(ours, unsafe { GetClipboardSequenceNumber() }) {
         send_ctrl_v()
     } else {
         Err("Clipboard changed before paste".into())
     };
-    std::thread::sleep(std::time::Duration::from_millis(120));
-    if !open(hwnd.0) {
-        return Err("Clipboard busy during restore".into());
-    }
-    let _lock = ClipboardLock;
-    if still_ours(ours, unsafe { GetClipboardSequenceNumber() }) {
-        restore_formats(&saved)?;
-    }
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    cleanup.finish()?;
     injected
+}
+
+// Delayed rendering may advance the sequence without changing ownership.
+// Never replace a concurrent external copy. Retain the snapshot through contention.
+struct Restore<'a> {
+    hwnd: &'a PasteWindow,
+    saved: Option<Formats>,
+}
+impl Restore<'_> {
+    fn finish(&mut self) -> Result<(), String> {
+        let Some(saved) = self.saved.take() else {
+            return Ok(());
+        };
+        while unsafe { GetClipboardOwner() } == self.hwnd.0 {
+            if !open(self.hwnd.0) {
+                continue;
+            }
+            let _lock = ClipboardLock;
+            if unsafe { GetClipboardOwner() } == self.hwnd.0 {
+                return restore_formats(&saved);
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for Restore<'_> {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
 }
 
 #[test]

@@ -14,9 +14,17 @@ use std::{
 pub const MAX_CLIPBOARD_BYTES: usize = 262_144;
 pub const CLIPBOARD_ACK_TIMEOUT: Duration = Duration::from_millis(2500);
 
+pub struct ValidatedImage {
+    pub mime: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub thumb: String,
+    pub dib: Option<std::sync::Arc<Vec<u8>>>,
+}
+
 /// Validates PNG/JPEG magic bytes for `clipboard_image` (cap <= 12 MiB), decodes dimensions
 /// with strict allocation limits, and produces a compact JPEG data-URL thumbnail.
-pub fn validate_clipboard_image(bytes: &[u8]) -> Option<(&'static str, u32, u32, String)> {
+pub fn validate_clipboard_image(bytes: &[u8]) -> Option<ValidatedImage> {
     if bytes.is_empty() || bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
         return None;
     }
@@ -38,7 +46,19 @@ pub fn validate_clipboard_image(bytes: &[u8]) -> Option<(&'static str, u32, u32,
     let w = img.width();
     let h = img.height();
     let thumb = crate::clipboard::thumbnail(&img);
-    Some((mime, w, h, thumb))
+    #[cfg(windows)]
+    let dib = Some(std::sync::Arc::new(
+        crate::platform::windows::transfer::to_dib(img),
+    ));
+    #[cfg(not(windows))]
+    let dib = None;
+    Some(ValidatedImage {
+        mime,
+        width: w,
+        height: h,
+        thumb,
+        dib,
+    })
 }
 
 pub fn looks_sensitive_clip(t: &str) -> bool {
@@ -64,6 +84,7 @@ pub fn looks_sensitive_clip(t: &str) -> bool {
 
 #[derive(Debug, Default)]
 pub struct ClipboardVault {
+    pub sync: SyncState,
     pub last_clipboard: Option<PhoneClipboardItem>,
     pub history: Vec<PhoneClipboardEntry>,
     clip_seq: u64,
@@ -71,6 +92,73 @@ pub struct ClipboardVault {
     pending_acks: HashMap<String, Sender<bool>>,
 }
 
+#[derive(Debug, Default)]
+pub struct SyncState {
+    last_applied_hash: String,
+    last_applied_seq: Option<u32>,
+    last_phone: String,
+    seen: std::collections::VecDeque<(String, u64)>,
+}
+impl SyncState {
+    // None acknowledges a replay without moving it ahead of a newer vault item.
+    // A reflected PC write must not displace the last genuine phone hash.
+    pub fn receive(&mut self, hash: &str, ts: u64, unified: bool) -> Option<bool> {
+        if (unified && self.last_applied_hash == hash)
+            || self.last_phone == hash
+            || self.seen.iter().any(|(h, t)| h == hash && ts <= *t)
+        {
+            return None;
+        }
+        self.last_phone = hash.into();
+        self.seen.push_back((hash.into(), ts));
+        if self.seen.len() > 32 {
+            self.seen.pop_front();
+        }
+        Some(unified)
+    }
+    pub fn applied(&mut self, hash: String, seq: u32) {
+        self.last_applied_hash = hash;
+        self.last_applied_seq = Some(seq);
+    }
+    pub fn pc(&mut self, hash: String, seq: u32) -> bool {
+        let new = self.last_applied_seq != Some(seq) && self.last_applied_hash != hash;
+        self.applied(hash, seq);
+        new
+    }
+}
+#[test]
+fn separate_keeps_pc_unchanged() {
+    let mut s = SyncState::default();
+    s.applied("pc".into(), 7);
+    for hash in ["text", "screenshot"] {
+        assert_eq!(s.receive(hash, 1, false), Some(false));
+    }
+    assert_eq!(s.last_applied_seq, Some(7));
+    assert_eq!(s.last_applied_hash, "pc");
+}
+#[test]
+fn reconnect_cannot_reapply_old_link() {
+    let mut s = SyncState::default();
+    assert_eq!(s.receive("link", 2, true), Some(true));
+    s.applied("link".into(), 10);
+    assert!(s.pc("pc".into(), 11));
+    assert_eq!(s.receive("pc", 3, true), None);
+    assert_eq!(s.receive("link", 4, true), None);
+    assert_eq!(s.last_applied_hash, "pc");
+}
+#[test]
+fn unified_newest_wins_once() {
+    let mut s = SyncState::default();
+    assert_eq!(s.receive("a", 1, true), Some(true));
+    s.applied("a".into(), 10);
+    assert!(!s.pc("a".into(), 10));
+    assert!(s.pc("b".into(), 11));
+    assert!(!s.pc("b".into(), 12));
+    assert_eq!(s.receive("c", 2, true), Some(true));
+    s.applied("c".into(), 13);
+    assert_eq!(s.receive("a", 1, true), None);
+    assert_eq!(s.last_applied_hash, "c");
+}
 impl ClipboardVault {
     pub fn next_clip_id(&mut self) -> String {
         self.clip_seq = self.clip_seq.wrapping_add(1);
@@ -78,6 +166,10 @@ impl ClipboardVault {
     }
 
     pub fn push_entry(&mut self, entry: PhoneClipboardEntry) {
+        // Keep only the newest decoded bitmap. Older entries retain their compressed originals.
+        if let Some(PhoneClipboardEntry::Image { dib, .. }) = self.history.first_mut() {
+            *dib = None;
+        }
         self.history.insert(0, entry);
         while self.history.len() > MAX_PHONE_CLIPBOARD_ITEMS {
             self.history.pop();
@@ -138,6 +230,7 @@ impl ClipboardVault {
     }
 
     pub fn clear_all(&mut self) {
+        self.sync = SyncState::default();
         self.clear_history();
         self.fail_all_pending_acks();
     }
@@ -224,6 +317,7 @@ fn item_and_memory_limits() {
     let bytes = std::sync::Arc::new(vec![0; 16 * 1024 * 1024]);
     for i in 0..3 {
         v.push_entry(PhoneClipboardEntry::Image {
+            dib: None,
             id: i.to_string(),
             mime: "image/png".into(),
             width: 1,

@@ -1553,7 +1553,11 @@
             saveBtn.title = isSaving ? 'Saving to File Shelf…' : 'Save to File Shelf';
             saveBtn.dataset.phoneSave = g.id;
             saveBtn.onclick = () => void dispatch('save_to_shelf', { id: g.id });
-            tile.append(saveBtn);
+            const clipBtn = el('button', 'ph-thumb-save ph-thumb-clip', 'Clipboard');
+            clipBtn.type = 'button';
+            clipBtn.title = 'Send to Phone Clipboard Vault for Ctrl+Shift+V';
+            clipBtn.onclick = () => void dispatch('gallery_clipboard', { id: g.id });
+            tile.append(clipBtn, saveBtn);
             grid.append(tile);
           }
           wrap.append(grid);

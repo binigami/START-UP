@@ -132,6 +132,8 @@ pub enum PhoneClipboardEntry {
         height: u32,
         #[serde(skip)]
         bytes: std::sync::Arc<Vec<u8>>,
+        #[serde(skip)]
+        dib: Option<std::sync::Arc<Vec<u8>>>,
         thumb_data_url: String,
         timestamp: u64,
         #[serde(default = "default_clipboard_source")]
@@ -184,6 +186,15 @@ pub struct GalleryThumb {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BridgeMessage {
+    // Internal outbound queue only. Images travel as encrypted binary frames.
+    #[serde(skip)]
+    LocalImage {
+        bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+        seq: u32,
+        timestamp: u64,
+    },
     /// v2 cleartext handshake hello (first frame exchanged in both directions).
     Hello {
         v: u8,

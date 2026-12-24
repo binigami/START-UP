@@ -1,4 +1,5 @@
 mod clipboard;
+mod guest_drop;
 mod compression;
 mod conversion;
 mod converter;
@@ -54,6 +55,7 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
         .unwrap_or_else(|_| config_dir.clone());
     app.manage(skins::SkinStore::new(&data_dir));
     app.manage(shelf::Shelf::load(&config_dir));
+    app.manage(guest_drop::Guest::default());
     app.manage(clipboard::Vault::default());
     app.manage(pin_overlay::Pins::default());
     app.manage(screen_tools::ScreenToolsManager::default());
@@ -190,6 +192,7 @@ pub fn run() {
             conversion::pickers::conversion_pick,
             conversion::pickers::conversion_open_folder,
             shelf::shelf_action,
+            guest_drop::guest_drop,
             clipboard::clipboard_action,
             focus::focus_action,
             phone_bridge::phone_bridge_state,
@@ -304,6 +307,7 @@ pub fn run() {
                 platform::windows::watchers::stop(app);
                 clipboard::clear_session(app);
                 focus::stop(app);
+                guest_drop::stop(app);
                 phone_bridge::stop(app);
                 wallpaper::stop(app);
                 widgets::stop(app);

@@ -57,6 +57,11 @@ const handlePhoneMock = async (cmd, args = {}, fallback) => {
     qa.emit('focus:updated', snap);
     return snap;
   }
+  if (cmd === 'guest_drop') {
+    if (args.action === 'start') window.guestQr = await handlePhoneMock('phone_bridge_qr_svg');
+    if (args.action === 'stop') window.guestQr = '';
+    return window.guestQr || '';
+  }
   if (cmd === 'phone_bridge_state') {
     return structuredClone(window.phoneState);
   }
@@ -343,6 +348,8 @@ def test_phone_tab_states_and_peek(page):
     # Switch to Photos sub-tab: Save to Shelf shows pending "Saving…" until durable receipt arrives
     panel.locator("[data-phone-subtab='gallery']").click()
     expect(panel.locator("[data-phone-gallery='true'] .ph-thumb")).to_have_count(1)
+    panel.locator(".ph-thumb-clip").click()
+    assert page.evaluate("window.phoneOps.some(o => o.action === 'gallery_clipboard' && o.id === 'g1')")
     save_btn = panel.locator("[data-phone-save='g1']")
     save_btn.click()
     expect(save_btn).to_have_attribute("data-saving", "true")
@@ -510,7 +517,13 @@ def test_settings_phone_bridge(page):
     page.get_by_role("button", name="Features").click()
     page.locator(".cv-feature-row").filter(has_text="Phone Bridge").first.click()
     bridge_toggle = page.get_by_role("switch", name="Phone Bridge")
-    clip_toggle = page.get_by_role("switch", name="Also overwrite Windows Ctrl+V")
+    guest = page.get_by_role("button", name="Guest Web-Drop (iPhone / No App)")
+    guest.click()
+    guest_svg = page.locator("[aria-label='Scan to upload files'] svg")
+    expect(guest_svg).to_be_visible()
+    page.get_by_role("button", name="Stop Session").click()
+    expect(guest_svg).to_have_count(0)
+    clip_toggle = page.get_by_role("switch", name="Unified Clipboard Sync")
     notif_toggle = page.get_by_role("switch", name="Live phone notifications")
     pc_notif_toggle = page.get_by_role("switch", name="Windows PC notifications in Notch")
     hotkeys = page.get_by_role("switch", name="Phone clipboard hotkeys")

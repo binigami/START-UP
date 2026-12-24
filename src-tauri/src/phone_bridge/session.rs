@@ -44,12 +44,15 @@ pub(crate) enum IncomingEffect {
     None,
     Updated,
     Clipboard {
+        seq: u32,
         item: PhoneClipboardItem,
         auto_copy: bool,
         phone_name: String,
         op_id: Option<String>,
     },
     ClipboardImage {
+        dib: Option<Arc<Vec<u8>>>,
+        seq: u32,
         id: String,
         summary: String,
         source: String,
@@ -60,6 +63,10 @@ pub(crate) enum IncomingEffect {
         timestamp: u64,
         auto_copy: bool,
         phone_name: String,
+        op_id: Option<String>,
+    },
+    ClipboardReplay {
+        timestamp: u64,
         op_id: Option<String>,
     },
     ClipboardRejected {
@@ -624,7 +631,28 @@ where
         // 1. Flush any queued PC -> Phone commands; any write error terminates the dead link immediately.
         while let Ok(out_msg) = rx.try_recv() {
             let is_unpair = matches!(out_msg, BridgeMessage::Unpair);
-            if cipher.write_json_frame(stream, &out_msg).is_err() {
+            let result = match &out_msg {
+                BridgeMessage::LocalImage {
+                    bytes,
+                    width,
+                    height,
+                    seq,
+                    timestamp,
+                } => {
+                    let header = serde_json::json!({
+                        "type":"clipboard_image",
+                        "mime":"image/png",
+                        "width":width,
+                        "height":height,
+                        "source":"clipboard",
+                        "op_id":format!("sync-{seq}"),
+                        "timestamp":timestamp
+                    });
+                    cipher.write_binary_frame(stream, &header, bytes)
+                }
+                _ => cipher.write_json_frame(stream, &out_msg),
+            };
+            if result.is_err() {
                 return SessionExit::LinkLost;
             }
             if is_unpair {
@@ -855,6 +883,7 @@ fn serve_connected_stream(
                             .and_then(|v| v.as_str())
                             .unwrap_or("photo")
                             .to_string();
+                        let auto = crate::shelf::config(app).phone_auto_clipboard;
                         let allowed = {
                             let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
                             if guard.worker_generation != gen_id
@@ -862,8 +891,23 @@ fn serve_connected_stream(
                             {
                                 return Some(SessionExit::Shutdown);
                             }
-                            !photo_id.trim().is_empty()
-                                && guard.pending_gallery_fetches.take(session_gen, &photo_id)
+                            let valid = !photo_id.trim().is_empty()
+                                && guard.pending_gallery_fetches.take(session_gen, &photo_id);
+                            if valid
+                                && guard
+                                    .pending_gallery_fetches
+                                    .take_clip(session_gen, &photo_id)
+                            {
+                                let effect = guard.apply_incoming_clipboard_image(
+                                    &serde_json::json!({"source":"gallery"}),
+                                    payload,
+                                    auto,
+                                );
+                                drop(guard);
+                                handle_effect(app, inner, effect);
+                                return None;
+                            }
+                            valid
                         };
                         if allowed {
                             let effect = match validate_image_magic(&payload) {
@@ -1017,7 +1061,7 @@ fn send_outbound(inner: &Arc<Mutex<InnerState>>, msg: BridgeMessage) {
     }
 }
 
-static ADMISSION: Mutex<()> = Mutex::new(());
+pub(crate) static ADMISSION: Mutex<()> = Mutex::new(());
 type Delivery = Box<dyn FnOnce() + Send>;
 fn delivery_queue() -> &'static mpsc::SyncSender<Delivery> {
     static QUEUE: std::sync::OnceLock<mpsc::SyncSender<Delivery>> = std::sync::OnceLock::new();
@@ -1150,12 +1194,45 @@ fn queue_delivery(
         });
     }
 }
+#[cfg(windows)]
+fn mirror(
+    app: &AppHandle,
+    inner: &Arc<Mutex<InnerState>>,
+    seq: u32,
+    data: &[u8],
+    dib: Option<&[u8]>,
+) -> bool {
+    let cfg = crate::shelf::config(app);
+    if !cfg.phone_bridge_enabled || !cfg.phone_auto_clipboard {
+        return false;
+    }
+    let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+    if let Ok(written) = crate::platform::windows::transfer::mirror(data, dib, Some(seq)) {
+        guard
+            .clipboard
+            .sync
+            .applied(crate::clipboard::hash(data), written);
+        true
+    } else {
+        false
+    }
+}
 fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: IncomingEffect) {
     match effect {
         IncomingEffect::None => {}
         IncomingEffect::Updated | IncomingEffect::Unpaired => {
             emit_state(app, inner);
         }
+        IncomingEffect::ClipboardReplay { timestamp, op_id } => send_outbound(
+            inner,
+            BridgeMessage::ClipboardAck {
+                ok: true,
+                timestamp,
+                op_id,
+                status: Some("stored_only".into()),
+                preview: None,
+            },
+        ),
         IncomingEffect::ClipboardRejected { timestamp, op_id } => {
             send_outbound(
                 inner,
@@ -1169,6 +1246,7 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
             );
         }
         IncomingEffect::Clipboard {
+            seq,
             item,
             auto_copy,
             phone_name,
@@ -1177,10 +1255,7 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
             let (ack_ok, ack_status, copied) = if auto_copy {
                 #[cfg(windows)]
                 {
-                    let ok = crate::platform::windows::transfer::copy(
-                        &crate::clipboard::Content::Text(item.text.clone()),
-                    )
-                    .is_ok();
+                    let ok = mirror(app, inner, seq, item.text.as_bytes(), None);
                     if ok {
                         (true, "copied", true)
                     } else {
@@ -1226,6 +1301,8 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
             emit_state(app, inner);
         }
         IncomingEffect::ClipboardImage {
+            seq,
+            dib,
             id,
             summary,
             source,
@@ -1241,7 +1318,10 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
             let (ack_ok, ack_status, copied) = if auto_copy {
                 #[cfg(windows)]
                 {
-                    if crate::platform::windows::transfer::copy_image_bytes(&bytes).is_ok() {
+                    if dib
+                        .as_ref()
+                        .is_some_and(|d| mirror(app, inner, seq, &bytes, Some(d)))
+                    {
                         (true, "copied", true)
                     } else {
                         (false, "write_failed", false)

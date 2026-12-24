@@ -194,6 +194,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ├─ widgets.rs     lazy single-WebView Desktop Widgets engine, hit-testing, scratchpad & commands
 ├─ taskbar.rs     Floating/Docked Island, Auto-Slim hit testing, ordered pins, window groups, recovery and Start Drawer
 ├─ shelf.rs       File Shelf, gallery admission, staging outcomes, merge-to-PDF and drag in/out
+├─ guest_drop.rs  Opt-in ten-minute LAN guest uploads to File Shelf
 ├─ clipboard.rs   Clipboard Vault (session-scoped — no disk persistence)
 ├─ safe_mode.rs   Screen-Share Safe Mode flag (privacy:changed; hides previews / pauses wallpaper)
 ├─ usage_receipt.rs anonymous weekly activity receipts (Converted/Beamed/Links/Ocr/Paused/Stripped)

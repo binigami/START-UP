@@ -31,6 +31,7 @@ pub fn on_main<T: Send + 'static>(
 }
 fn watchers_changed(a: &Settings, b: &Settings) -> bool {
     a.clipboard_enabled != b.clipboard_enabled
+        || a.phone_auto_clipboard != b.phone_auto_clipboard
         || a.phone_bridge_enabled != b.phone_bridge_enabled
         || a.phone_clipboard_hotkeys_enabled != b.phone_clipboard_hotkeys_enabled
         || a.pc_notifications_enabled != b.pc_notifications_enabled

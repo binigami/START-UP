@@ -68,7 +68,7 @@ fn sensitive(t: &str) -> bool {
                 .all(|c| c.is_ascii_alphanumeric() || "-_+/=".contains(c))
             && s.contains(|c: char| c.is_ascii_digit()))
 }
-fn decode(bytes: &[u8], fmt: ImageFormat) -> Option<DynamicImage> {
+pub(crate) fn decode(bytes: &[u8], fmt: ImageFormat) -> Option<DynamicImage> {
     if bytes.len() > 48 << 20 {
         return None;
     }

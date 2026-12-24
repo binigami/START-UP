@@ -203,7 +203,7 @@ Both Rust (`phone_bridge::session_crypto::tests::golden_v2_session_crypto_vector
 | `verify_bt_response` | PC ↔ Phone | `bt_ready` (`bool`), `pc_bt_mac` *(optional string)* |
 | `heartbeat` | Phone → PC | `phone_name`, `battery_pct` (`0..=100`), `charging` (`bool`), `transport` (`"wifi" \| "bluetooth" \| "usb"`) |
 | `clipboard_push` | Phone ↔ PC | `text` (UTF-8, max 256 KiB), `sensitive` (boolean, defaults to false, suppresses previews), `timestamp`, `op_id?`. Stored in `ClipboardVault` (max 20 items / 32 MiB RAM); overwrites Windows `Ctrl+V` only when `phone_auto_clipboard == true` (default `false`). |
-| `clipboard_image` *(binary `kind = 0x02`)* | Phone → PC | JSON header `{ "type": "clipboard_image", "op_id", "mime", "width", "height", "timestamp", "source": "screenshot" \| "clipboard" }` + raw PNG/JPEG bytes (`<= 12 MiB`). |
+| `clipboard_image` *(binary `kind = 0x02`)* | Phone ↔ PC | JSON header `{ "type": "clipboard_image", "op_id", "mime", "width", "height", "timestamp", "source": "screenshot" \| "clipboard" }` + raw PNG/JPEG bytes (`<= 12 MiB`). |
 | `clipboard_ack` | Phone ↔ PC | `ok`, `timestamp`, `op_id?`, `status?`, `preview?` |
 | `notification_post` | Phone → PC | `id` *(preserved verbatim)*, `app`, `title`, `text`, `timestamp`, `icon_b64?` *(PNG/WebP `<= 24 KiB`)*, `accent_hex?` |
 | `notification_dismiss` | PC ↔ Phone | `id` |
@@ -231,7 +231,7 @@ File Beam items belong to one authenticated peer and session generation. The sen
 
 ### PC UI Events (Tauri Internal)
 
-The PC registers `Ctrl+Shift+V` (temporary paste) and `Ctrl+Alt+V` (vault) only when paired and both `phone_bridge_enabled` and `phone_clipboard_hotkeys_enabled` are true. The hotkey preference defaults to true. A temporary paste refuses unsupported formats and snapshots over 16 MiB, and restores the previous clipboard only if the sequence number still identifies its own write. A sensitive clip retains its explicit item ID but uses a generic peek, tooltip and toast. Ring responses are associated with the pending `op_id`. A lost connection during a call keeps media paused until manual intervention or an authenticated end event.
+The PC registers `Ctrl+Shift+V` (temporary paste) and `Ctrl+Alt+V` (vault) only when paired and both `phone_bridge_enabled` and `phone_clipboard_hotkeys_enabled` are true. The hotkey preference defaults to true. A temporary paste refuses unsupported formats and snapshots over 128 MiB. Restoration retries while the temporary window owns the clipboard. Unified mode watches Windows independently of local history and ignores self-writes and repeated phone pushes. Gallery clipboard requests use the existing session-bound fetch with a local destination flag. The newest image has a separate in-memory DIB cache until the next item arrives. A sensitive clip retains its explicit item ID but uses a generic peek, tooltip and toast. Ring responses are associated with the pending `op_id`. A lost connection during a call keeps media paused until manual intervention or an authenticated end event.
 
 Only `notch` and `settings` receive full `phone:state` and `phone:updated` snapshots. The taskbar receives a count. Only Settings and Widgets receive private scratchpad text and pinned snippets in settings updates.
 

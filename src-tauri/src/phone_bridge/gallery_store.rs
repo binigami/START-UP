@@ -18,10 +18,20 @@ pub const MAX_GALLERY_DISK_BYTES: u64 = 256 * 1024 * 1024;
 /// or stale `gallery_file` / `gallery_fetch_response` frames are rejected.
 #[derive(Debug, Default)]
 pub struct PendingGalleryFetches {
+    clips: HashSet<(u64, String)>,
     entries: HashSet<(u64, String)>,
 }
 
 impl PendingGalleryFetches {
+    pub fn request_clip(&mut self, session: u64, id: String) {
+        self.clips.insert((session, id));
+    }
+    pub fn take_clip(&mut self, session: u64, id: &str) -> bool {
+        self.clips.remove(&(session, id.into()))
+    }
+    pub fn pending(&self, session: u64, id: &str) -> bool {
+        self.entries.contains(&(session, id.into()))
+    }
     pub fn insert(&mut self, session_gen: u64, photo_id: String) {
         self.entries.insert((session_gen, photo_id));
     }
@@ -35,10 +45,12 @@ impl PendingGalleryFetches {
     }
 
     pub fn clear_session(&mut self, session_gen: u64) {
+        self.clips.retain(|(sg, _)| *sg != session_gen);
         self.entries.retain(|(sg, _)| *sg != session_gen);
     }
 
     pub fn clear_all(&mut self) {
+        self.clips.clear();
         self.entries.clear();
     }
 }
@@ -285,8 +297,8 @@ pub fn copy_file_to_folder_noclobber(
         .to_str()
         .ok_or_else(|| "Dedicated phone save folder path is not valid UTF-8.".to_string())?;
     let validated_dir = crate::settings::phone_fields::validate_phone_save_folder(dest_str)?;
-    let src_meta = fs::symlink_metadata(src)
-        .map_err(|e| format!("Could not read staged phone file: {e}"))?;
+    let src_meta =
+        fs::symlink_metadata(src).map_err(|e| format!("Could not read staged phone file: {e}"))?;
     if !src_meta.is_file() || crate::platform::storage::linked(&src_meta) {
         return Err("Staged phone file is not a regular local file.".into());
     }

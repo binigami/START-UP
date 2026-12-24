@@ -107,8 +107,10 @@ pub fn configure(app: &AppHandle, s: &Settings) {
     let state = app.state::<Watchers>();
     let Ok(mut t) = state.0.lock() else { return };
     if !s.clipboard_enabled {
-        t.stop_clipboard();
         crate::clipboard::clear_session(app);
+    }
+    if !(s.clipboard_enabled || s.phone_bridge_enabled && s.phone_auto_clipboard) {
+        t.stop_clipboard();
     } else if t.listener.is_none() {
         let (tx, rx) = std::sync::mpsc::channel();
         let handle = app.clone();
