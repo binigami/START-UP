@@ -63,7 +63,7 @@ Complete these live checks on a physical Windows 11 machine before public releas
 2. **8 GB RAM / Integrated GPU Performance Burn-In**
    - [ ] Measure Task Manager idle CPU (`<0.5%`) and Notch-only idle WebView2 RAM (`<150 MiB`) and renderer process count.
    - [ ] Verify smooth 60 FPS Notch hover open and 200 ms retract / interruptible reopen.
-   - [ ] Confirm lazy surfaces stay at `0 MB` RAM when disabled, `start-drawer` tears down after 45 s hidden, and occluded Wallpaper/Widgets suspend and resume cleanly.
+   - [ ] Confirm disabled lazy surfaces own no active resources, no replacement taskbar or Start window is created, and occluded Wallpaper/Widgets suspend and resume cleanly.
 3. **125%–200% DPI & Multi-Monitor Scaling**
    - [ ] Test at `100%`, `125%`, `150%`, and `200%` display scaling (including mixed-DPI secondary displays).
    - [ ] Verify Notch placement, Floating Dock radial wheel bounds, Desktop Widgets drag/snap, Taskbar Island (`96 <-> 268 DIP`), Start Drawer, and Screen Tools (Eyedropper 9x9 loupe, Pixel Ruler, Markup Snip).

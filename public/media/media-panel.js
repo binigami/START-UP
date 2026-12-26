@@ -10,6 +10,8 @@
  function update(){for(const render of listeners)render()}
  function message(e){error=String(e);update();clearTimeout(timeout);timeout=setTimeout(()=>{error='';update()},3200)}
  const native=window.__TAURI__;
+ let privateMode=!!native?.core?.invoke;
+ document.addEventListener('privacy-state',e=>{privateMode=!!e.detail;update()});
  async function command(action,value,sessionId){
  const args={command:{action,value}};
  if(typeof sessionId==='number'&&sessionId>=0)args.sessionId=sessionId;
@@ -31,7 +33,7 @@
  }
  function resting(t,s){
  const opener=document.getElementById('bar-opener');if(!opener)return;
- const eligible=!!(t?.title&&s.media_enabled!==false&&s.media_notch_mini_indicator!==false);
+ const eligible=!privateMode&&!!(t?.title&&s.media_enabled!==false&&s.media_notch_mini_indicator!==false);
  let on=false;
  if(!eligible){
  clearTimeout(graceTimer);graceTimer=null;graceUntil=0;lastPlayedId=null;
@@ -161,7 +163,8 @@
  function close(){dragging=false;lock=null;cancelAnimationFrame(frame);clearTimeout(waveTimer);waveTimer=null;active=false;output=false;mixerOpen=false;mixerReqId++;stopMixerPoll();mixerError='';mixerLoading=false;root.hidden=true;root.replaceChildren();delete host.dataset.media;ticks.delete(run);if(!ticks.size){clearInterval(ticker);ticker=null}}
  document.addEventListener('visibilitychange',()=>{if(document.hidden)stopMixerPoll();else if(mixerOpen&&active)startMixerPoll();render()},{signal});
  const run=()=>{if(!document.hidden)tick()};
- function open(){if(get()?.media_enabled===false&&!preview)return;active=true;host.dataset.media='true';root.hidden=false;render();ticks.add(run);ticker??=setInterval(()=>ticks.forEach(f=>f()),1000);if(preview!==true)root.querySelector('button')?.focus({preventScroll:true})}
+ document.addEventListener('privacy-state',e=>{if(e.detail&&!preview)close()},{signal});
+ function open(){if(privateMode&&!preview)return;if(get()?.media_enabled===false&&!preview)return;active=true;host.dataset.media='true';root.hidden=false;render();ticks.add(run);ticker??=setInterval(()=>ticks.forEach(f=>f()),1000);if(preview!==true)root.querySelector('button')?.focus({preventScroll:true})}
  function back(){
  if(mixerOpen){closeMixer(true);return}
  if(output){output=false;render();root.querySelector('.mh-output')?.focus({preventScroll:true})}

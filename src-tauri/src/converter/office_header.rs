@@ -31,29 +31,9 @@ pub(super) fn matches(f: &mut File, format: &str, size: u64, header: &[u8]) -> i
     if !matches!(format, "docx" | "pptx" | "xlsx") {
         return Ok(true);
     }
-    // EOCD + maximum comment; only the metadata directory is ever loaded.
-    let len = size.min(22 + 65535) as usize;
-    if len < 22 {
-        return Ok(false);
-    }
-    let mut tail = vec![0; len];
-    f.seek(SeekFrom::Start(size - len as u64))?;
-    f.read_exact(&mut tail)?;
-    let Some(end) = (0..=len - 22).rev().find(|&i| {
-        tail[i..].starts_with(b"PK\x05\x06") && i + 22 + usize::from(u16le(&tail, i + 20)) == len
-    }) else {
+    let Some((pos, n, _count)) = central_info(f, size)? else {
         return Ok(false);
     };
-    let b = &tail[end..];
-    let pos = u64::from(u32le(b, 16));
-    let n = u64::from(u32le(b, 12));
-    if u16le(b, 4) != 0
-        || u16le(b, 6) != 0
-        || n > 8 * 1024 * 1024
-        || pos + n > size - len as u64 + end as u64
-    {
-        return Ok(false);
-    }
     let mut index = vec![0; n as usize];
     f.seek(SeekFrom::Start(pos))?;
     f.read_exact(&mut index)?;
@@ -80,6 +60,37 @@ pub(super) fn matches(f: &mut File, format: &str, size: u64, header: &[u8]) -> i
         j += 46 + n + extra + comment;
     }
     Ok(false)
+}
+
+/// Read bounded classic EOCD metadata. ZIP64/multidisk output from the local
+/// document engine is refused rather than trusting unbounded directory counts.
+pub(super) fn central_info(f: &mut File, size: u64) -> io::Result<Option<(u64, u64, usize)>> {
+    // EOCD + maximum comment; only the metadata directory is ever loaded.
+    let len = size.min(22 + 65535) as usize;
+    if len < 22 {
+        return Ok(None);
+    }
+    let mut tail = vec![0; len];
+    f.seek(SeekFrom::Start(size - len as u64))?;
+    f.read_exact(&mut tail)?;
+    let Some(end) = (0..=len - 22).rev().find(|&i| {
+        tail[i..].starts_with(b"PK\x05\x06") && i + 22 + usize::from(u16le(&tail, i + 20)) == len
+    }) else {
+        return Ok(None);
+    };
+    let b = &tail[end..];
+    let pos = u64::from(u32le(b, 16));
+    let n = u64::from(u32le(b, 12));
+    if u16le(b, 4) != 0
+        || u16le(b, 6) != 0
+        || u16le(b, 8) != u16le(b, 10)
+        || u16le(b, 10) == u16::MAX
+        || n > 8 * 1024 * 1024
+        || pos + n > size - len as u64 + end as u64
+    {
+        return Ok(None);
+    }
+    Ok(Some((pos, n, usize::from(u16le(b, 10)))))
 }
 
 #[cfg(test)]

@@ -438,7 +438,6 @@ unsafe extern "system" fn win_event_proc(
             if !crate::safe_mode::active(){
                 let _ = app.emit_to("notch", "notch:notification", &payload);
             }
-            let _ = app.emit_to("taskbar-island", "taskbar:pc-notification", ());
         });
 }
 

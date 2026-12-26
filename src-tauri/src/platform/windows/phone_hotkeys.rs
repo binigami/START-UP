@@ -51,10 +51,11 @@ pub fn listen(app: AppHandle, ready: std::sync::mpsc::Sender<Result<u32, String>
                 match msg.wParam as i32 {
                     HOTKEY_PASTE_LATEST => {
                         let handle = app.clone();
+                        let target = super::transfer::foreground_id();
                         let _ = std::thread::Builder::new()
                             .name("phone-paste-hotkey".into())
                             .spawn(move || {
-                                crate::phone_bridge::paste_latest_from_hotkey(&handle);
+                                crate::phone_bridge::paste_latest_from_hotkey(&handle, target);
                             });
                     }
                     HOTKEY_OPEN_VAULT => {

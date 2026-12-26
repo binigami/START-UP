@@ -3,27 +3,29 @@ use std::{
     path::Path,
     process::{Command, Stdio},
 };
-pub const MEDIA_PAGE: &str = "https://www.gyan.dev/ffmpeg/builds/";
-pub const OFFICE_PAGE: &str = "https://www.libreoffice.org/download/";
+pub const WEBSITE_TOOLS_URL: &str = "https://jugaad-os-notch.vercel.app/tools/";
 
+#[cfg(windows)]
+use super::windows::engine_install::hidden;
 #[cfg(windows)]
 pub(crate) use super::windows::engine_install::{
     archive_handle, choose_folder, download, package, user_engine_dir, winget,
 };
-#[cfg(windows)]
-use super::windows::engine_install::{hidden, official as open_publisher};
+#[cfg(not(windows))]
+use fallback::hidden;
 #[cfg(not(windows))]
 pub(crate) use fallback::{
     archive_handle, choose_folder, download, package, user_engine_dir, winget,
 };
-#[cfg(not(windows))]
-use fallback::{hidden, open_publisher};
 
-pub fn official(page: &str) -> Result<(), String> {
-    if page != MEDIA_PAGE && page != OFFICE_PAGE {
-        return Err("Unknown publisher.".into());
-    }
-    open_publisher(page)
+/// Manual setup always opens the app's fixed Tools hub, never an IPC-supplied URL.
+pub fn official(engine: &str) -> Result<(), String> {
+    let anchor = match engine {
+        "ffmpeg" => "ffmpeg",
+        "soffice" => "libreoffice",
+        _ => return Err("Unknown engine.".into()),
+    };
+    super::launcher::open_url(&format!("{WEBSITE_TOOLS_URL}#{anchor}"))
 }
 pub fn version(exe: &Path, media: bool) -> Option<String> {
     use std::{
@@ -32,11 +34,21 @@ pub fn version(exe: &Path, media: bool) -> Option<String> {
     };
     // Redirect bounded output to a private temp file, never PIPE-wait a blocked child.
     let log = tempfile::NamedTempFile::new().ok()?;
+    if crate::conversion::engines::STOPPING.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
     let mut cmd = Command::new(exe);
     if media {
         cmd.arg("-version");
     } else {
-        cmd.arg("--version");
+        cmd.args([
+            "--headless",
+            "--nologo",
+            "--nodefault",
+            "--nolockcheck",
+            "--norestore",
+            "--version",
+        ]);
     }
     let mut p = hidden(&mut cmd)
         .stdout(log.reopen().ok()?)
@@ -48,8 +60,10 @@ pub fn version(exe: &Path, media: bool) -> Option<String> {
         match p.try_wait() {
             Ok(Some(status)) if status.success() => break,
             Ok(None)
-                if began.elapsed() < Duration::from_secs(3)
-                    && fs::metadata(log.path()).ok()?.len() < 1024 * 1024 =>
+                if !crate::conversion::engines::STOPPING
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    && began.elapsed() < Duration::from_secs(3)
+                    && fs::metadata(log.path()).is_ok_and(|m| m.len() < 1024 * 1024) =>
             {
                 thread::sleep(Duration::from_millis(30))
             }
@@ -98,13 +112,10 @@ mod fallback {
         Err("The Media Engine installer is available in the Windows desktop app.".into())
     }
     pub(crate) fn package(_: &str) -> Result<Child, String> {
-        Err("WinGet was not found. Choose Open Official Download, install LibreOffice, then Re-check.".into())
+        Err("WinGet was not found. Choose Manual Install on Website, install LibreOffice, then Re-check.".into())
     }
     pub(crate) fn hidden(cmd: &mut Command) -> &mut Command {
         cmd.stdin(Stdio::null())
-    }
-    pub(crate) fn open_publisher(_: &str) -> Result<(), String> {
-        Err("Open the publisher page on the Windows desktop.".into())
     }
     pub(crate) fn user_engine_dir() -> Option<PathBuf> {
         None

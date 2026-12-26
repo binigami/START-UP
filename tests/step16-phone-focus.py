@@ -272,7 +272,7 @@ def test_phone_tab_states_and_peek(page):
               { kind: 'text', id: 'pc2', text: 'Hello from phone', timestamp: 101, sensitive: false, direction: 'from_phone' }
             ],
             notifications: [
-              { id: 'n1', can_reply:true, app: 'Messages', title: 'Sam', text: 'On my way!', timestamp: 102, icon_b64: thumb, accent_hex: '#25D366' }
+              { id: 'n1', can_reply:true, action_revision:'rev-n1', app: 'Messages', title: 'Sam', text: 'On my way!', timestamp: 102, icon_b64: thumb, accent_hex: '#25D366' }
             ],
             pc_notifications: [
               { id: 'pc-1', source: 'pc', app: 'Slack', title: 'Deploy Ready', text: 'v1.0.0 build passed', timestamp: 105 }
@@ -323,7 +323,7 @@ def test_phone_tab_states_and_peek(page):
     field.fill("See you soon")
     field.press("Enter")
     expect(panel.locator(".ph-reply span")).to_have_text("Sent")
-    assert page.evaluate("phoneOps.some(o=>o.action==='notification_reply'&&o.id==='n1'&&o.text==='See you soon')")
+    assert page.evaluate("phoneOps.some(o=>o.action==='notification_reply'&&o.id==='n1'&&o.text==='See you soon'&&o.actionRevision==='rev-n1')")
     expect(field).to_have_count(0)
     panel.locator("[data-phone-dismiss='n1']").click()
     expect(panel.locator(".ph-notif-item")).to_have_count(0)
@@ -427,7 +427,7 @@ def test_phone_tab_states_and_peek(page):
     page.evaluate(
         """(icon) => {
           qa.emit('notch:notification', {
-            id: 'n2', can_reply:true,
+            id: 'n2', can_reply:true, action_revision:'rev-n2',
             source: 'phone',
             app: 'WhatsApp',
             title: 'Maya',

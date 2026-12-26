@@ -40,9 +40,13 @@ pub(super) fn safe_dir(p: &Path, create: bool) -> R<()> {
         if matches!(c, Component::ParentDir) {
             return Err("Choose a folder without parent traversal.".into());
         }
-        if !matches!(c, Component::Normal(_)) {
-            continue;
+        let Component::Normal(name) = c else { continue };
+        #[cfg(windows)]
+        if name.to_string_lossy().contains(':') {
+            return Err("Alternate file streams are not engine folders.".into());
         }
+        #[cfg(not(windows))]
+        let _ = name;
         if create && !d.exists() {
             match fs::create_dir(&d) {
                 Ok(()) => (),
@@ -56,6 +60,31 @@ pub(super) fn safe_dir(p: &Path, create: bool) -> R<()> {
         }
     }
     Ok(())
+}
+/// Prevent a Windows junction/directory from being swapped while another
+/// process receives an archive path. Keep each ancestor pinned, not just root.
+pub(super) fn pin_existing_dirs(p: &Path) -> R<Vec<File>> {
+    safe_dir(p, false)?;
+    #[cfg(windows)]
+    {
+        let mut d = PathBuf::new();
+        let mut pins = Vec::new();
+        for c in p.components() {
+            d.push(c);
+            if !matches!(c, Component::Normal(_)) {
+                continue;
+            }
+            let f = crate::platform::storage::pin_dir(&d).map_err(err)?;
+            let metadata = f.metadata().map_err(err)?;
+            if !metadata.is_dir() || link(&metadata) {
+                return Err("Engine folder changed or became a link.".into());
+            }
+            pins.push(f);
+        }
+        Ok(pins)
+    }
+    #[cfg(not(windows))]
+    Ok(Vec::new())
 }
 fn plain(path: &Path) -> R<u64> {
     let m = fs::symlink_metadata(path).map_err(err)?;
@@ -92,6 +121,24 @@ fn root(base: &Path, create: bool) -> R<PathBuf> {
     Ok(r)
 }
 fn current(r: &Path) -> R<Option<PathBuf>> {
+    read_pointer(r, false)
+}
+fn recover(r: &Path) -> R<Option<PathBuf>> {
+    read_pointer(r, true)
+}
+fn read_pointer(r: &Path, repair: bool) -> R<Option<PathBuf>> {
+    let invalid = || {
+        if !repair {
+            return Err("The engine manifest is invalid.".into());
+        }
+        let quarantine = tempfile::Builder::new()
+            .prefix("invalid-pointer-")
+            .tempdir_in(r)
+            .map_err(err)?;
+        fs::rename(r.join(PTR), quarantine.path().join(PTR)).map_err(err)?;
+        let _ = quarantine.keep();
+        Ok(None)
+    };
     let p = r.join(PTR);
     match fs::symlink_metadata(&p) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -99,9 +146,13 @@ fn current(r: &Path) -> R<Option<PathBuf>> {
         Ok(_) => (),
     }
     if plain(&p)? > 80 {
-        return Err("The engine manifest is invalid.".into());
+        return invalid();
     }
-    let v = fs::read_to_string(p).map_err(err)?;
+    let v = match fs::read_to_string(p) {
+        Ok(v) => v,
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => return invalid(),
+        Err(e) => return Err(err(e)),
+    };
     let id = v.trim_end();
     if !id.strip_prefix("gen-").is_some_and(|s| {
         s.len() >= 6
@@ -109,13 +160,26 @@ fn current(r: &Path) -> R<Option<PathBuf>> {
             && s.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     }) {
-        return Err("The engine manifest is invalid.".into());
+        return invalid();
     }
     let p = r.join(id);
-    safe_dir(&p, false)?;
-    marker(&p.join(MARK))?;
-    for n in NAMES {
-        plain(&p.join(n))?;
+    for path in std::iter::once(p.clone())
+        .chain(std::iter::once(p.join(MARK)))
+        .chain(NAMES.map(|n| p.join(n)))
+    {
+        let m = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return invalid(),
+            Err(e) => return Err(err(e)),
+            Ok(m) => m,
+        };
+        if link(&m) || if path == p { !m.is_dir() } else { !m.is_file() } {
+            return invalid();
+        }
+        if path == p.join(MARK)
+            && (m.len() != PROOF.len() as u64 || fs::read(&path).map_err(err)? != PROOF)
+        {
+            return invalid();
+        }
     }
     Ok(Some(p))
 }
@@ -148,7 +212,7 @@ pub(super) fn disk_bytes(base: &Path) -> Option<u64> {
     }
     Some(total)
 }
-fn wipe_gen(p: &Path) -> R<()> {
+fn validate_gen(p: &Path) -> R<()> {
     safe_dir(p, false)?;
     marker(&p.join(MARK))?;
     // Never recursively remove an arbitrary tree, even inside a managed folder.
@@ -162,6 +226,10 @@ fn wipe_gen(p: &Path) -> R<()> {
         }
         plain(&e.path())?;
     }
+    Ok(())
+}
+fn wipe_gen(p: &Path) -> R<()> {
+    validate_gen(p)?;
     for n in NAMES {
         let f = p.join(n);
         if f.exists() {
@@ -172,7 +240,7 @@ fn wipe_gen(p: &Path) -> R<()> {
     fs::remove_dir(p).map_err(err)
 }
 fn publish(r: &Path, stage: TempDir, c: &AtomicBool) -> R<()> {
-    let prev = current(r)?;
+    let prev = recover(r)?;
     File::create_new(stage.path().join(MARK))
         .and_then(|mut m| {
             m.write_all(PROOF)?;
@@ -203,7 +271,8 @@ fn publish(r: &Path, stage: TempDir, c: &AtomicBool) -> R<()> {
 fn safe_entry(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('/')
-        && !name.contains(['\\', ':', '\0'])
+        && !name.contains(['\\', ':'])
+        && !name.chars().any(char::is_control)
         && name
             .trim_end_matches('/')
             .split('/')
@@ -293,6 +362,8 @@ fn install_checked(
     }
     // Validate every member first; the only extracted files have constant names.
     let mut ids = [None; 2];
+    let mut root_name: Option<String> = None;
+    let mut members = std::collections::HashSet::new();
     for i in 0..z.len() {
         cancelled(c)?;
         let e = z
@@ -307,13 +378,48 @@ fn install_checked(
         {
             return Err("Unsafe path or link in engine archive. Nothing was installed.".into());
         }
+        if !members.insert(n.trim_end_matches('/').to_ascii_lowercase()) {
+            return Err("Duplicate archive member.".into());
+        }
         let parts = n.split('/').collect::<Vec<_>>();
-        if parts.len() != 3
-            || !parts[0].starts_with("ffmpeg-")
-            || !parts[0].ends_with("-essentials_build")
-            || parts[1] != "bin"
-        {
+        let known_bin = parts.len() == 3
+            && parts[0].starts_with("ffmpeg-")
+            && parts[0].ends_with("-essentials_build")
+            && parts[1] == "bin"
+            && matches!(parts[2], "ffmpeg.exe" | "ffprobe.exe" | "ffplay.exe");
+        // Official essentials ZIPs include ffplay.exe. It is recognised but never
+        // extracted. Reject executable payloads elsewhere, including Windows aliases.
+        let executable = !e.is_dir()
+            && n.rsplit_once('.').is_some_and(|(_, ext)| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "exe"
+                        | "com"
+                        | "dll"
+                        | "scr"
+                        | "bat"
+                        | "cmd"
+                        | "ps1"
+                        | "msi"
+                        | "msp"
+                        | "cpl"
+                        | "ocx"
+                        | "sys"
+                        | "lnk"
+                )
+            });
+        if executable && !known_bin {
+            return Err("Unexpected executable in engine archive.".into());
+        }
+        if !known_bin {
             continue;
+        }
+        if root_name.as_deref().is_some_and(|r| r != parts[0]) {
+            return Err("Engine binaries came from different archive roots.".into());
+        }
+        root_name.get_or_insert_with(|| parts[0].to_owned());
+        if e.is_dir() || e.size() == 0 || e.size() > MAX_BINARY {
+            return Err("Unexpected engine binary size or type.".into());
         }
         if let Some(j) = NAMES.iter().position(|s| *s == parts[2]) {
             if ids[j].replace(i).is_some() || e.size() == 0 || e.size() > MAX_BINARY {
@@ -322,10 +428,12 @@ fn install_checked(
         }
     }
     let r = root(base, true)?;
+    let _pins = pin_existing_dirs(&r)?;
     let stage = tempfile::Builder::new()
         .prefix("gen-")
         .tempdir_in(&r)
         .map_err(err)?;
+    let stage_pins = pin_existing_dirs(stage.path())?;
     for (name, i) in NAMES.into_iter().zip(ids) {
         let ix = i.ok_or("The archive is missing FFmpeg or FFprobe.")?;
         let mut entry = z
@@ -355,14 +463,17 @@ fn install_checked(
         pe(&dest)?;
     }
     check(stage.path())?;
+    drop(stage_pins);
     publish(&r, stage, c)
 }
 pub(super) fn migrate(from: &Path, to: &Path, c: &AtomicBool) -> R<bool> {
     let Some(src) = active(from) else {
         return Ok(false);
     };
+    let _source_pins = pin_existing_dirs(&src)?;
     let dest = root(to, true)?;
-    if current(&dest)?.is_some() {
+    let _destination_pins = pin_existing_dirs(&dest)?;
+    if recover(&dest)?.is_some() {
         return Err(
             "There is already a managed engine in that folder. Choose an empty location.".into(),
         );
@@ -371,35 +482,61 @@ pub(super) fn migrate(from: &Path, to: &Path, c: &AtomicBool) -> R<bool> {
         .prefix("gen-")
         .tempdir_in(&dest)
         .map_err(err)?;
+    let stage_pins = pin_existing_dirs(stage.path())?;
     for n in NAMES {
         cancelled(c)?;
         let source = src.join(n);
         let sz = plain(&source)?;
         let d = stage.path().join(n);
-        if fs::copy(&source, &d).map_err(err)? != sz {
+        let mut input = crate::platform::engine_install::archive_handle(&source).map_err(err)?;
+        let mut output = File::create_new(&d).map_err(err)?;
+        let mut copied = 0u64;
+        let mut buf = [0; 65536];
+        loop {
+            cancelled(c)?;
+            let n = input.read(&mut buf).map_err(err)?;
+            if n == 0 {
+                break;
+            }
+            copied += n as u64;
+            if copied > sz || copied > MAX_BINARY {
+                return Err("Engine changed while moving; old engine was kept.".into());
+            }
+            output.write_all(&buf[..n]).map_err(err)?;
+        }
+        if copied != sz {
             return Err("Incomplete copy; old engine was kept.".into());
         }
+        output.sync_all().map_err(err)?;
+        drop(output);
         pe(&d)?;
     }
+    drop(stage_pins);
     publish(&dest, stage, c)?;
     Ok(true)
 }
+/// A disabled installation may still contain files locked by Windows; keep the
+/// manager able to retry Free Space without ever resolving a partial generation.
+pub(super) fn has_managed_files(base: &Path) -> bool {
+    root(base, false)
+        .ok()
+        .and_then(|r| fs::read_dir(&r).ok())
+        .is_some_and(|entries| {
+            entries.filter_map(Result::ok).any(|e| {
+                e.file_name().to_string_lossy().starts_with("gen-")
+                    && safe_dir(&e.path(), false).is_ok()
+                    && marker(&e.path().join(MARK)).is_ok()
+            })
+        })
+}
 pub(super) fn uninstall(base: &Path) -> R<()> {
     let r = root(base, false)?;
-    let current = current(&r)?;
-    // Rename the live directory first: if in use, keep the manifest intact.
-    if let Some(gen) = current {
-        let pick = tempfile::Builder::new()
-            .prefix("retired-")
-            .tempdir_in(&r)
-            .map_err(err)?;
-        let trash = pick.path().join("engine");
-        fs::rename(&gen, &trash).map_err(err)?;
-        if let Err(e) = wipe_gen(&trash) {
-            let _ = fs::rename(&trash, &gen);
-            let _ = pick.keep();
-            return Err(e);
-        }
+    let _pins = pin_existing_dirs(&r)?;
+    // Validate before deactivating, including extra files. A cleanup failure can
+    // never point "current" at a half-deleted active generation.
+    let current = recover(&r)?;
+    if let Some(gen) = &current {
+        validate_gen(gen)?;
         fs::remove_file(r.join(PTR)).map_err(err)?;
     }
     for item in fs::read_dir(&r).map_err(err)? {
@@ -408,7 +545,9 @@ pub(super) fn uninstall(base: &Path) -> R<()> {
             && safe_dir(&e.path(), false).is_ok()
             && marker(&e.path().join(MARK)).is_ok()
         {
-            wipe_gen(&e.path())?
+            wipe_gen(&e.path()).map_err(|e| {
+                format!("Managed engine disabled, but some files remain. Close programs using FFmpeg and retry Free Space: {e}")
+            })?;
         }
     }
     Ok(())
@@ -443,6 +582,18 @@ mod tests {
         z.finish().unwrap();
     }
     #[test]
+    fn corrupt_or_stale_pointer_is_quarantined_only_on_mutation() {
+        let d = tempfile::tempdir().unwrap();
+        let r = root(d.path(), true).unwrap();
+        for v in [b"../../other".as_slice(), b"gen-absent", b"\xff"] {
+            fs::write(r.join(PTR), v).unwrap();
+            assert!(active(d.path()).is_none());
+            assert!(r.join(PTR).exists());
+            uninstall(d.path()).unwrap();
+            assert!(!r.join(PTR).exists());
+        }
+    }
+    #[test]
     fn matches_publisher_checksum_rejects_mismatch() {
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("abc");
@@ -474,6 +625,31 @@ mod tests {
         ] {
             assert!(!safe_entry(n));
         }
+    }
+    #[test]
+    fn official_ffplay_is_skipped_but_unexpected_executables_rejected() {
+        let d = tempfile::tempdir().unwrap();
+        let z = d.path().join("pkg.zip");
+        let r = d.path().join("engines");
+        let c = AtomicBool::new(false);
+        for name in [
+            "ffmpeg-9.1-essentials_build/bin/evil.exe",
+            "doc/evil.DLL",
+            "other/ffprobe.exe",
+            "ffmpeg-9.1-essentials_build/bin/FFMPEG.EXE",
+        ] {
+            fixture(&z, false, Some(name), 3);
+            assert!(install(&z, &r, &c).is_err(), "{name}");
+            assert!(!r.exists());
+        }
+        fixture(
+            &z,
+            false,
+            Some("ffmpeg-9.1-essentials_build/bin/ffplay.exe"),
+            3,
+        );
+        install(&z, &r, &c).unwrap();
+        assert!(!active(&r).unwrap().join("ffplay.exe").exists());
     }
     #[test]
     fn atomic_upgrade_rollback_move_and_uninstall_preserve_user_outputs() {

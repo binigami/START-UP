@@ -82,3 +82,24 @@
 .dt-media-grid .dt-actions{background:linear-gradient(#10131ac9,#080b10f2)}
 .dt-confirm{background:#ffffff0d;border:1px solid #ffffff20;border-radius:12px;padding:4px;overflow:auto;overflow-wrap:anywhere}
 .dt-confirm span{width:100%;text-align:center}
+
+/* Sprint 32A — bounded horizontal preview strip, not a second scroll engine. */
+.dt-view-toggle{margin:0;flex:none}
+.dt-panel .dt-header:has(.dt-view-toggle){gap:2px}
+.dt-panel .dt-header:has(.dt-view-toggle) .dt-caption{display:none}
+.dt-panel .dt-view-toggle button{font-size:10px;padding:2px 5px}
+.dt-clip-actions{display:flex;align-items:center;gap:2px;flex:none}
+.dt-clip-actions button{padding-inline:4px}
+.dt-large-icons{display:flex;align-items:stretch;gap:6px;overflow-x:auto;overflow-y:hidden;scrollbar-gutter:auto;scrollbar-width:thin}
+.dt-large-icons .dt-item{display:flex;position:relative;flex-direction:column;flex:0 0 132px;min-width:0;min-height:0;padding:3px;gap:1px;background:#ffffff0a;border:1px solid #ffffff1c}
+.dt-large-icons .dt-name{width:100%;flex:1;min-height:0;flex-direction:column;white-space:normal;padding:2px;gap:1px}
+.dt-large-icons .dt-name .dt-thumb{width:100%;max-width:100%;min-height:0;flex:1;object-fit:contain}
+.dt-large-icons .dt-name span{font-size:10px;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.dt-large-icons .dt-item small{display:none}
+.dt-large-icons .dt-chips{display:none}
+.dt-large-icons .dt-clip-actions{justify-content:center;width:100%;min-height:20px}
+.dt-large-icons .dt-clip-actions button{font-size:9px;padding-inline:2px}
+.dt-large-icons .dt-clip-actions svg{width:13px;height:13px}
+.dt-privacy{align-self:center;text-align:center;color:var(--dt-color);margin:0}
+.dt-wheel .dt-privacy{position:absolute;inset:40% 15% auto}
+.dt-wheel:not(.mh-wheel)>button{position:absolute;top:24%;left:43%;color:inherit;background:transparent;border:0;border-radius:9px}

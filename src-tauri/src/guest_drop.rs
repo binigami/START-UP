@@ -17,14 +17,14 @@ use tauri::{AppHandle, Emitter, Manager};
 use tempfile::NamedTempFile;
 
 const MAX: usize = 100 * 1024 * 1024;
-const PAGE: &str = r#"<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Guest Web-Drop</title><link rel="stylesheet" href="STYLE"><main><small>START UP / LOCAL TRANSFER</small><h1>Send to File Shelf</h1><p>Up to 10 files · 100 MiB each</p><label>Choose or drop files<input type=file multiple></label><p role=status></p></main><script src="SCRIPT"></script>"#;
+const PAGE: &str = r#"<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><title>Guest Web-Drop</title><link rel="stylesheet" href="STYLE"><main><small>START UP / LOCAL TRANSFER</small><h1>Send to File Shelf</h1><p>Up to 10 files · 100 MiB each · 256 MiB per session</p><label>Choose or drop files<input type=file multiple></label><p role=status></p></main><script src="SCRIPT"></script>"#;
 const CSS:&str="body{color:white;background:radial-gradient(ellipse at top,#286568,#141831 75%);min-height:100svh;display:grid;place-items:center;margin:0;font:16px system-ui}main{padding:2rem;background:#ffffff14;border:1px solid #ffffff42;border-radius:2rem;backdrop-filter:blur(24px);max-width:75vw}label{display:block;position:relative;padding:2rem;text-align:center;border:1px dashed #8affdf;border-radius:1rem;background:#ffffff14}input{position:absolute;inset:0;width:100%;height:100%;opacity:0}small{color:#8affdf}";
 const SCRIPT: &str = r#"const input=document.querySelector('input'),statusLine=document.querySelector('[role=status]');
 input.onchange=async()=>{input.disabled=true;try{for(const file of input.files){
 statusLine.textContent='Sending '+file.name;
 if(file.size>104857600)throw Error('File exceeds 100 MiB');
 const r=await fetch(location.pathname+'/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(file.name)},body:file});
-if(!r.ok)throw Error(r.status===429?'Session limit reached':'Upload failed. Check the session.');
+if(!r.ok)throw Error(r.status===429?'Session limit reached':r.status===507?'Shelf capacity reached. Previously saved files are kept.':'Upload failed. Check the session.');
 statusLine.textContent='Saved '+file.name;
 }}catch(e){statusLine.textContent=e.message}finally{input.value='';input.disabled=false}}"#;
 
@@ -43,9 +43,26 @@ impl Drop for Session {
         }
     }
 }
+impl Session {
+    fn cancel_now(mut self) {
+        // Privacy toggle need not wait for a disk flush or a serialized Shelf admission.
+        // The worker observes cancellation and cannot accept another request.
+        self.cancel.store(true, Ordering::Release);
+        drop(self.worker.take());
+    }
+}
 pub fn stop(app: &AppHandle) {
     if let Some(g) = app.try_state::<Guest>() {
-        *g.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let session = g.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(session) = session {
+            if crate::safe_mode::active() {
+                session.cancel_now();
+            } else {
+                // On application shutdown, retain the existing bounded socket cancellation
+                // and join so no completed Shelf commit is interrupted by explicit Quit.
+                drop(session);
+            }
+        }
     }
 }
 #[tauri::command]
@@ -57,13 +74,20 @@ pub fn guest_drop(
     crate::preferences::settings_only(&window)?;
     let state = app.state::<Guest>();
     let mut slot = state.0.lock().map_err(|_| "Guest session unavailable")?;
-    if action == "stop"
-        || slot.as_ref().is_some_and(|s| {
-            s.worker
-                .as_ref()
-                .is_none_or(thread::JoinHandle::is_finished)
-        })
-    {
+    if action == "stop" || crate::safe_mode::active() {
+        if let Some(session) = slot.take() {
+            session.cancel_now();
+        }
+        if action == "start" {
+            return Err("Enable File Shelf outside safe mode first".into());
+        }
+        return Ok(String::new());
+    }
+    if slot.as_ref().is_some_and(|s| {
+        s.worker
+            .as_ref()
+            .is_none_or(thread::JoinHandle::is_finished)
+    }) {
         *slot = None;
     }
     if action == "start" && slot.is_none() {
@@ -82,28 +106,29 @@ pub fn guest_drop(
             .join("phone_gallery");
         let dest = dir.clone();
         let handle = app.clone();
+        let batch = crate::shelf::GuestBatch::begin(&app)?;
         *slot = Some(start(
             TcpListener::bind((ip, 0)).map_err(crate::shelf::error)?,
             dir,
             Duration::from_secs(600),
-            move |temp, name| {
-                let cfg = crate::shelf::config(&handle);
-                if !cfg.shelf_enabled {
-                    return Err("Shelf disabled".into());
-                }
+            move |temp, name, cancel| {
                 let _lock = crate::phone_bridge::session::ADMISSION
                     .lock()
                     .map_err(|_| "Shelf busy")?;
+                let cfg = crate::shelf::config(&handle);
+                if !cfg.shelf_enabled || cancel.load(Ordering::Acquire) || crate::safe_mode::active() {
+                    return Err("Guest session ended or Shelf disabled".into());
+                }
+                crate::shelf::prepare_phone_admission(&handle)?;
                 let result = gallery_store::deliver_received_file_to_disk(
-                    |path| match crate::shelf::stage(
-                        &handle,
-                        &[path.to_path_buf()],
-                        "phone",
-                        0,
-                        false,
-                    )? {
-                        crate::shelf::StageOutcome::Staged(_) => Ok(()),
-                        crate::shelf::StageOutcome::Skipped(reason) => Err(reason),
+                    |path| {
+                        if cancel.load(Ordering::Acquire) || crate::safe_mode::active() {
+                            return Err("Guest session ended".into());
+                        }
+                        match batch.stage(path)? {
+                            crate::shelf::StageOutcome::Staged(_) => Ok(()),
+                            crate::shelf::StageOutcome::Skipped(reason) => Err(reason),
+                        }
                     },
                     &dest,
                     temp,
@@ -120,10 +145,18 @@ pub fn guest_drop(
                 } else {
                     "Saved to File Shelf"
                 };
-                let _=handle.emit_to("notch","phone:toast",serde_json::json!({"title":"Guest Web-Drop","text":message,"source":"phone","timestamp":unix_now()}));
+                if !cancel.load(Ordering::Acquire) && !crate::safe_mode::active() {
+                    let _=handle.emit_to("notch","phone:toast",serde_json::json!({"title":"Guest Web-Drop","text":message,"source":"phone","timestamp":unix_now()}));
+                }
                 Ok(())
             },
         )?);
+    }
+    if crate::safe_mode::active() {
+        if let Some(session) = slot.take() {
+            session.cancel_now();
+        }
+        return Ok(String::new());
     }
     Ok(slot.as_ref().map(|s| s.qr.clone()).unwrap_or_default())
 }
@@ -135,9 +168,10 @@ struct Server<F> {
     until: Instant,
     cancel: Arc<AtomicBool>,
     count: u8,
+    accepted_bytes: u64,
     save: F,
 }
-fn start<F: Fn(NamedTempFile, &str) -> Result<(), String> + Send + 'static>(
+fn start<F: Fn(NamedTempFile, &str, &AtomicBool) -> Result<(), String> + Send + 'static>(
     listener: TcpListener,
     dir: PathBuf,
     ttl: Duration,
@@ -162,6 +196,7 @@ fn start<F: Fn(NamedTempFile, &str) -> Result<(), String> + Send + 'static>(
         until: Instant::now() + ttl,
         cancel: cancel.clone(),
         count: 0,
+        accepted_bytes: 0,
         save,
     };
     let worker = thread::Builder::new()
@@ -174,7 +209,7 @@ fn start<F: Fn(NamedTempFile, &str) -> Result<(), String> + Send + 'static>(
         cancel,
     })
 }
-impl<F: Fn(NamedTempFile, &str) -> Result<(), String>> Server<F> {
+impl<F: Fn(NamedTempFile, &str, &AtomicBool) -> Result<(), String>> Server<F> {
     fn run(&mut self, listener: TcpListener) {
         while self.active() {
             match listener.accept() {
@@ -223,8 +258,12 @@ impl<F: Fn(NamedTempFile, &str) -> Result<(), String>> Server<F> {
                 return Err(400);
             }
             let mut b = [0];
-            reader.read_exact(&mut b).map_err(|_| 400u16)?;
-            headers.push(b[0]);
+            match reader.read(&mut b) {
+                Ok(0) => return Err(400),
+                Ok(_) => headers.push(b[0]),
+                Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => continue,
+                Err(_) => return Err(400),
+            }
         }
         let mut lines = std::str::from_utf8(&headers).map_err(|_| 400u16)?.lines();
         let mut parts = lines.next().unwrap_or_default().split_whitespace();
@@ -276,6 +315,10 @@ impl<F: Fn(NamedTempFile, &str) -> Result<(), String>> Server<F> {
         if left > MAX {
             return Err(413);
         }
+        let incoming = left as u64;
+        if !batch_fits(self.accepted_bytes, incoming) {
+            return Err(507);
+        }
         let encoded = fields.get("x-filename").ok_or(400u16)?;
         let mut decoded = vec![];
         let mut chars = encoded.bytes();
@@ -293,7 +336,18 @@ impl<F: Fn(NamedTempFile, &str) -> Result<(), String>> Server<F> {
             })
         }
         let name = String::from_utf8(decoded).map_err(|_| 400u16)?;
+        if let Some(parent) = self.dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|_| 500u16)?;
+            let meta = std::fs::symlink_metadata(parent).map_err(|_| 500u16)?;
+            if !meta.is_dir() || crate::platform::storage::linked(&meta) {
+                return Err(500);
+            }
+        }
         std::fs::create_dir_all(&self.dir).map_err(|_| 500u16)?;
+        let meta = std::fs::symlink_metadata(&self.dir).map_err(|_| 500u16)?;
+        if !meta.is_dir() || crate::platform::storage::linked(&meta) {
+            return Err(500);
+        }
         let mut file = NamedTempFile::new_in(&self.dir).map_err(|_| 500u16)?;
         let mut buf = [0; 32768];
         let mut idle = Instant::now();
@@ -326,10 +380,23 @@ impl<F: Fn(NamedTempFile, &str) -> Result<(), String>> Server<F> {
         if !self.active() {
             return Err(408);
         }
-        (self.save)(file, &name).map_err(|_| 500u16)?;
+        (self.save)(file, &name, &self.cancel).map_err(|reason| {
+            if reason.starts_with("Gallery cache full") || reason.starts_with("Shelf full")
+                || reason.starts_with("Gallery cleanup pending") || reason.starts_with("Guest batch")
+            {
+                507u16
+            } else {
+                500u16
+            }
+        })?;
         self.count += 1;
+        self.accepted_bytes += incoming;
         Ok((201, "text/plain", "Saved".into()))
     }
+}
+
+fn batch_fits(accepted: u64, incoming: u64) -> bool {
+    accepted.checked_add(incoming).is_some_and(|total| total <= gallery_store::MAX_GALLERY_DISK_BYTES)
 }
 
 #[test]
@@ -342,7 +409,8 @@ fn requests() {
         until: Instant::now() + Duration::from_secs(5),
         cancel: Arc::default(),
         count: 0,
-        save: |file: NamedTempFile, name: &str| {
+        accepted_bytes: 0,
+        save: |file: NamedTempFile, name: &str, _: &AtomicBool| {
             gallery_store::deliver_received_file_to_disk(
                 |_| Ok(()),
                 tmp.path(),
@@ -382,7 +450,7 @@ fn stop_and_expire() {
     for ttl in [Duration::ZERO, Duration::from_secs(600)] {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
-        let mut session = start(l, PathBuf::new(), ttl, |_, _| Ok(())).unwrap();
+        let mut session = start(l, PathBuf::new(), ttl, |_, _, _| Ok(())).unwrap();
         if ttl.is_zero() {
             session.worker.take().unwrap().join().unwrap();
         }
@@ -405,7 +473,8 @@ fn http_loopback() {
         until: Instant::now() + Duration::from_secs(10),
         cancel: cancel.clone(),
         count: 0,
-        save: |_: NamedTempFile, _: &str| Ok(()),
+        accepted_bytes: 0,
+        save: |_: NamedTempFile, _: &str, _: &AtomicBool| Ok(()),
     };
     let worker = thread::spawn(move || server.run(listener));
     for (route, expected) in [
@@ -429,4 +498,59 @@ fn http_loopback() {
     }
     cancel.store(true, Ordering::Release);
     worker.join().unwrap();
+}
+
+#[test]
+fn batch_quota_is_checked_before_reading_another_body() {
+    let mut server = Server {
+        dir: PathBuf::new(),
+        path: "/drop/test".into(),
+        host: "test".into(),
+        until: Instant::now() + Duration::from_secs(5),
+        cancel: Arc::default(),
+        count: 2,
+        accepted_bytes: (2 * MAX) as u64,
+        save: |_: NamedTempFile, _: &str, _: &AtomicBool| -> Result<(), String> {
+            panic!("over-cap upload must never be written")
+        },
+    };
+    let post = format!(
+        "POST /drop/test/upload HTTP/1.1\r\nHost: test\r\nContent-Length: {MAX}\r\nX-Filename: third.bin\r\n\r\n"
+    );
+    assert_eq!(server.request(post.as_bytes()), Err(507));
+    assert_eq!(server.count, 2);
+    assert!(batch_fits((2 * MAX) as u64, 56 * 1024 * 1024));
+    assert!(!batch_fits(u64::MAX, 1));
+}
+
+#[test]
+fn headers_survive_socket_read_timeouts_until_deadline() {
+    struct SlowHeader {
+        bytes: std::io::Cursor<Vec<u8>>,
+        timeout: bool,
+    }
+    impl Read for SlowHeader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.timeout = !self.timeout;
+            if self.timeout {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.bytes.read(&mut buf[..1])
+        }
+    }
+    let mut server = Server {
+        dir: PathBuf::new(),
+        path: "/drop/test".into(),
+        host: "test".into(),
+        until: Instant::now() + Duration::from_secs(5),
+        cancel: Arc::default(),
+        count: 0,
+        accepted_bytes: 0,
+        save: |_: NamedTempFile, _: &str, _: &AtomicBool| Ok(()),
+    };
+    let request = SlowHeader {
+        bytes: std::io::Cursor::new(b"GET /drop/test HTTP/1.1\r\nHost: test\r\n\r\n".to_vec()),
+        timeout: false,
+    };
+    assert_eq!(server.request(request).unwrap().0, 200);
 }

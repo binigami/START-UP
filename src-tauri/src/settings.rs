@@ -172,25 +172,27 @@ pub struct Settings {
     pub pinned_snippets: Vec<PinnedSnippet>,
     #[serde(deserialize_with = "taskbar_fields::bool_default_false")]
     pub taskbar_enabled: bool,
+    #[serde(deserialize_with = "taskbar_fields::taskbar_integration")]
+    pub taskbar_integration: String,
     #[serde(deserialize_with = "taskbar_fields::taskbar_mode")]
     pub taskbar_mode: String,
-    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    #[serde(deserialize_with = "taskbar_fields::bool_default_false")]
     pub taskbar_auto_slim: bool,
-    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    #[serde(deserialize_with = "taskbar_fields::bool_default_false")]
     pub taskbar_slim_indicator_visible: bool,
     #[serde(deserialize_with = "taskbar_fields::taskbar_notification_action")]
     pub taskbar_notification_action: String,
-    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    #[serde(deserialize_with = "taskbar_fields::bool_default_false")]
     pub taskbar_reclaim_work_area: bool,
     #[serde(deserialize_with = "taskbar_fields::taskbar_icon_style")]
     pub taskbar_icon_style: String,
     #[serde(deserialize_with = "taskbar_fields::taskbar_shape")]
     pub taskbar_shape: String,
-    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    #[serde(deserialize_with = "taskbar_fields::bool_default_false")]
     pub taskbar_hide_native: bool,
-    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    #[serde(deserialize_with = "taskbar_fields::bool_default_false")]
     pub taskbar_wave_effect: bool,
-    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    #[serde(deserialize_with = "taskbar_fields::bool_default_false")]
     pub taskbar_show_media: bool,
     #[serde(deserialize_with = "taskbar_fields::taskbar_style")]
     pub taskbar_style: String,
@@ -206,9 +208,9 @@ pub struct Settings {
     pub taskbar_maximized_style: String,
     #[serde(deserialize_with = "taskbar_fields::bool_default_false")]
     pub start_drawer_enabled: bool,
-    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    #[serde(deserialize_with = "taskbar_fields::bool_default_false")]
     pub start_menu_win_key: bool,
-    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    #[serde(deserialize_with = "taskbar_fields::bool_default_false")]
     pub start_menu_alt_space: bool,
     #[serde(deserialize_with = "taskbar_fields::start_drawer_pinned")]
     pub start_drawer_pinned: Vec<PinnedApp>,
@@ -222,11 +224,11 @@ pub struct Settings {
     pub screen_ocr_fix_line_breaks: bool,
     #[serde(deserialize_with = "screen_tools_fields::opacity")]
     pub screen_pin_opacity_pct: u8,
-    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    #[serde(deserialize_with = "taskbar_fields::bool_default_false")]
     pub mic_hotkey: bool,
-    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    #[serde(deserialize_with = "taskbar_fields::bool_default_false")]
     pub pin_hotkey: bool,
-    #[serde(deserialize_with = "taskbar_fields::bool_default_true")]
+    #[serde(deserialize_with = "taskbar_fields::bool_default_false")]
     pub plain_paste_hotkey: bool,
     #[serde(default)]
     pub push_selection_hotkey: bool,
@@ -502,16 +504,17 @@ impl Default for Settings {
             scratchpad_text: String::new(),
             pinned_snippets: widget_fields::default_pinned_snippets(),
             taskbar_enabled: false,
+            taskbar_integration: taskbar_fields::DEFAULT_TASKBAR_INTEGRATION.into(),
             taskbar_mode: taskbar_fields::DEFAULT_TASKBAR_MODE.into(),
-            taskbar_auto_slim: true,
-            taskbar_slim_indicator_visible: true,
+            taskbar_auto_slim: false,
+            taskbar_slim_indicator_visible: false,
             taskbar_notification_action: taskbar_fields::DEFAULT_TASKBAR_NOTIFICATION_ACTION.into(),
-            taskbar_reclaim_work_area: true,
+            taskbar_reclaim_work_area: false,
             taskbar_icon_style: taskbar_fields::DEFAULT_TASKBAR_ICON_STYLE.into(),
             taskbar_shape: taskbar_fields::DEFAULT_TASKBAR_SHAPE.into(),
-            taskbar_hide_native: true,
-            taskbar_wave_effect: true,
-            taskbar_show_media: true,
+            taskbar_hide_native: false,
+            taskbar_wave_effect: false,
+            taskbar_show_media: false,
             taskbar_style: taskbar_fields::DEFAULT_TASKBAR_STYLE.into(),
             taskbar_opacity: taskbar_fields::DEFAULT_TASKBAR_OPACITY,
             taskbar_tint_hex: taskbar_fields::DEFAULT_TASKBAR_TINT_HEX.into(),
@@ -519,8 +522,8 @@ impl Default for Settings {
             taskbar_dynamic_maximized: true,
             taskbar_maximized_style: taskbar_fields::DEFAULT_TASKBAR_MAXIMIZED_STYLE.into(),
             start_drawer_enabled: false,
-            start_menu_win_key: true,
-            start_menu_alt_space: true,
+            start_menu_win_key: false,
+            start_menu_alt_space: false,
             start_drawer_pinned: Vec::new(),
             screen_tools_hotkeys_enabled: false,
             screen_ocr_hotkey_enabled: false,
@@ -528,9 +531,9 @@ impl Default for Settings {
             screen_ocr_fix_line_breaks: false,
             screen_pin_opacity_pct: 100,
 
-            mic_hotkey: true,
-            pin_hotkey: true,
-            plain_paste_hotkey: true,
+            mic_hotkey: false,
+            pin_hotkey: false,
+            plain_paste_hotkey: false,
             push_selection_hotkey: false,
             caps_hud: true,
             clean_tracking_links: true,
@@ -750,6 +753,17 @@ impl Settings {
         self.widgets_items = widget_fields::normalize_widget_items(self.widgets_items);
         self.scratchpad_text = widget_fields::clamp_scratchpad_text(&self.scratchpad_text);
         self.pinned_snippets = widget_fields::sanitize_pinned_snippets(self.pinned_snippets);
+        self.taskbar_integration = taskbar_fields::normalize_taskbar_integration(&self.taskbar_integration);
+        // Old replacement controls are accepted on disk but cannot resurrect native hiding or keyboard interception.
+        self.taskbar_auto_slim = false;
+        self.taskbar_slim_indicator_visible = false;
+        self.taskbar_reclaim_work_area = false;
+        self.taskbar_hide_native = false;
+        self.taskbar_wave_effect = false;
+        self.taskbar_show_media = false;
+        self.start_drawer_enabled = false;
+        self.start_menu_win_key = false;
+        self.start_menu_alt_space = false;
         self.taskbar_mode = taskbar_fields::normalize_taskbar_mode(&self.taskbar_mode);
         self.taskbar_notification_action = taskbar_fields::normalize_taskbar_notification_action(
             &self.taskbar_notification_action,
@@ -1131,7 +1145,7 @@ mod tests {
             .unwrap()
             .extend(media.as_object().unwrap().clone());
         let mut added = json!({"shelf_enabled":true,"shelf_watch_downloads":true,"shelf_downloads_path":"","shelf_auto_open_on_output":true,"shelf_auto_close_ms":2500,"shelf_max_items":100,"shelf_show_thumbnails":true,"clipboard_enabled":false,"clipboard_capture_images":true,"clipboard_capture_files":true,"clipboard_max_items":100,"clipboard_filter_sensitive":true,"clipboard_deduplicate":true,"media_surface_finish":"adaptive","phone_call_autopause":true,"phone_auto_open_links":false,"phone_save_to_folder_enabled":false,"phone_save_folder_path":"","onboarding_dismissed":false,"start_with_windows":false,"skin_slots":{"notch":"default","dock":"default","settings":"default","wallpaper":"default","widgets":"default","taskbar":"default"},"wallpaper_enabled":false,"wallpaper_mode":"skin","wallpaper_custom_path":null,"wallpaper_fit":"cover","wallpaper_pause_fullscreen":true,"wallpaper_pause_maximized":true,"wallpaper_pause_battery":true,"wallpaper_dim":0.0,"wallpaper_muted":true,"wallpaper_monitor":"primary","widgets_enabled":false,"widgets_locked":false,"widgets_snap_grid":12,"widgets_opacity":0.9200000166893005,"widgets_monitor":"primary","widgets_items":widget_fields::default_widget_items(),"scratchpad_text":"","pinned_snippets":[]});
-        let added_taskbar = json!({"taskbar_enabled":false,"taskbar_mode":"floating","taskbar_auto_slim":true,"taskbar_slim_indicator_visible":true,"taskbar_notification_action":"windows","taskbar_reclaim_work_area":true,"taskbar_icon_style":"original","taskbar_shape":"island","taskbar_hide_native":true,"taskbar_wave_effect":true,"taskbar_show_media":true,"taskbar_style":"acrylic","taskbar_opacity":taskbar_fields::DEFAULT_TASKBAR_OPACITY,"taskbar_tint_hex":"#0d1016","taskbar_use_skin_tint":true,"taskbar_dynamic_maximized":true,"taskbar_maximized_style":"opaque","start_drawer_enabled":false,"start_menu_win_key":true,"start_menu_alt_space":true,"start_drawer_pinned":[],"screen_tools_hotkeys_enabled":false,"screen_ocr_hotkey_enabled":false,"screen_pin_hotkey_enabled":false,"screen_ocr_fix_line_breaks":false,"screen_pin_opacity_pct":100,"shelf_show_downloads_tab":true,"recent_color_swatches":[],"mic_hotkey":true,"pin_hotkey":true,"push_selection_hotkey":false,"plain_paste_hotkey":true,"caps_hud":true,"clean_tracking_links":true,"media_unplug_autopause":true,"battery_alerts_enabled":true,"battery_low_alert_pct":15,"battery_high_alert_pct":85,"awake_until":0});
+        let added_taskbar = json!({"taskbar_enabled":false,"taskbar_integration":"native_styled","taskbar_mode":"floating","taskbar_auto_slim":false,"taskbar_slim_indicator_visible":false,"taskbar_notification_action":"windows","taskbar_reclaim_work_area":false,"taskbar_icon_style":"original","taskbar_shape":"island","taskbar_hide_native":false,"taskbar_wave_effect":false,"taskbar_show_media":false,"taskbar_style":"acrylic","taskbar_opacity":taskbar_fields::DEFAULT_TASKBAR_OPACITY,"taskbar_tint_hex":"#0d1016","taskbar_use_skin_tint":true,"taskbar_dynamic_maximized":true,"taskbar_maximized_style":"opaque","start_drawer_enabled":false,"start_menu_win_key":false,"start_menu_alt_space":false,"start_drawer_pinned":[],"screen_tools_hotkeys_enabled":false,"screen_ocr_hotkey_enabled":false,"screen_pin_hotkey_enabled":false,"screen_ocr_fix_line_breaks":false,"screen_pin_opacity_pct":100,"shelf_show_downloads_tab":true,"recent_color_swatches":[],"mic_hotkey":false,"pin_hotkey":false,"push_selection_hotkey":false,"plain_paste_hotkey":false,"caps_hud":true,"clean_tracking_links":true,"media_unplug_autopause":true,"battery_alerts_enabled":true,"battery_low_alert_pct":15,"battery_high_alert_pct":85,"awake_until":0});
         added
             .as_object_mut()
             .unwrap()
@@ -1779,4 +1793,26 @@ mod step15_focus_preferences {
         assert!(!recovered.phone_auto_clipboard);
         assert!(recovered.pc_notifications_enabled);
     }
+    #[test]
+    fn migrated_taskbar_cannot_reenable_legacy_shells() {
+        let s = decode_disk(serde_json::json!({
+            "taskbar_enabled": true, "taskbar_integration": "island_experimental",
+            "taskbar_hide_native": true, "taskbar_reclaim_work_area": true,
+            "start_drawer_enabled": true, "start_menu_win_key": true, "start_menu_alt_space": true
+        }).as_object().unwrap().clone());
+        assert!(s.taskbar_enabled);
+        assert_eq!(s.taskbar_integration, "native_styled");
+        assert!(!s.taskbar_hide_native && !s.taskbar_reclaim_work_area);
+        assert!(!s.start_drawer_enabled && !s.start_menu_win_key && !s.start_menu_alt_space);
+    }
+}
+
+
+#[test]
+fn fresh_optional_shortcuts_do_not_collide_with_media() {
+    let s = Settings::default();
+    assert!(!s.mic_hotkey && !s.pin_hotkey && !s.plain_paste_hotkey && !s.push_selection_hotkey);
+    assert!(s.media_hotkey_enabled && s.media_hotkey == "Alt+M");
+    let explicit: Settings = serde_json::from_str(r#"{"mic_hotkey":true}"#).unwrap();
+    assert!(explicit.mic_hotkey);
 }

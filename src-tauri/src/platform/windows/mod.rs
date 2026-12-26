@@ -25,3 +25,5 @@ pub(crate) mod widgets_host;
 pub(crate) mod taskbar_host;
 pub(crate) mod screen_tools;
 pub(crate) mod ocr;
+
+pub(crate) mod deep_link;

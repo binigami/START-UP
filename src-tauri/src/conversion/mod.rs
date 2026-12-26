@@ -37,7 +37,8 @@ fn config(app: &AppHandle) -> Settings {
     lock(&app.state::<Store>().current).clone()
 }
 fn allowed(s: &Settings, k: Shell) -> bool {
-    s.conversion_enabled
+    !crate::safe_mode::active()
+        && s.conversion_enabled
         && match k {
             Shell::Bar => s.bar_enabled && s.conversion_allow_on_bar,
             Shell::Dock => s.dock_enabled && s.conversion_allow_on_dock,
@@ -173,7 +174,7 @@ fn engines(app: &AppHandle, s: &Settings, recheck: bool) -> Engines {
 pub async fn conversion_engines(window: WebviewWindow, app: AppHandle) -> Result<Value, String> {
     settings_only(&window)?;
     tauri::async_runtime::spawn_blocking(move||{
- let s=config(&app);let e=engines(&app,&s,true);maybe_resume(&app,None); Ok(json!({"ffmpeg":e.ffmpeg,"ffprobe":e.ffprobe,"soffice":e.soffice,"pdf_writer":e.pdf_writer,"pdf_impress":e.pdf_impress,"images":converter::BUILTIN_IMAGES,"output_dir":output(&app,&s)?}))
+ let manager=app.state::<engines::EngineManager>();let _check=manager.check_guard();let (_slot,_)=manager.begin("check")?;let s=config(&app);let e=engines(&app,&s,true);maybe_resume(&app,None); Ok(json!({"ffmpeg":e.ffmpeg,"ffprobe":e.ffprobe,"soffice":e.soffice,"pdf_writer":e.pdf_writer,"pdf_impress":e.pdf_impress,"images":converter::BUILTIN_IMAGES,"output_dir":output(&app,&s)?}))
  }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
@@ -210,7 +211,7 @@ fn visible_targets(
 // displays to the left of the primary. Divide once, using this window's DPI.
 fn logical(pos: PhysicalPosition<f64>, scale: f64) -> Option<Point> {
     (scale.is_finite() && scale > 0. && pos.x.is_finite() && pos.y.is_finite())
-        .then(|| [pos.x / scale, pos.y / scale])
+        .then_some([pos.x / scale, pos.y / scale])
 }
 fn drag_msg(app: &AppHandle, k: Shell, phase: &str, s: &Session, with_targets: bool) {
     let mut data = json!({"phase":phase,"token":s.token.to_string(),"x":s.xy[0],"y":s.xy[1],"count":s.paths.len()});
@@ -335,6 +336,9 @@ pub fn dragging_files(app: &AppHandle, k: Shell) -> bool {
 pub fn invalidate(app: &AppHandle, k: Shell) {
     if let Some(rt) = app.try_state::<Runtime>() {
         lock(&rt.compression).cancel(k, None);
+        if !crate::safe_mode::active() {
+            maybe_resume(app, None);
+        }
         rt.os_drag[k.idx()].store(false, Ordering::Relaxed);
         let mut d = lock(&rt.drags);
         d.pending[k.idx()] = None;
@@ -349,6 +353,15 @@ pub fn invalidate(app: &AppHandle, k: Shell) {
         }
     }
 }
+fn native_drop_allowed(safe: bool, enabled: bool) -> bool {
+    !safe && enabled
+}
+#[test]
+fn safe_mode_blocks_all_native_drop_targets() {
+    assert!(native_drop_allowed(false, true));
+    assert!(!native_drop_allowed(true, true));
+    assert!(!native_drop_allowed(false, false));
+}
 pub fn native_event(win: &tauri::Window, k: Shell, evt: &DragDropEvent) {
     let app = win.app_handle();
     let Some(rt) = app.try_state::<Runtime>() else {
@@ -359,9 +372,12 @@ pub fn native_event(win: &tauri::Window, k: Shell, evt: &DragDropEvent) {
     };
     let enabled = {
         let s = lock(&store.current);
-        s.shelf_enabled
-            || allowed(&s, k)
-            || (k == Shell::Bar && crate::phone_bridge::connected_phone_info(app).is_some())
+        native_drop_allowed(
+            crate::safe_mode::active(),
+            s.shelf_enabled
+                || allowed(&s, k)
+                || (k == Shell::Bar && crate::phone_bridge::connected_phone_info(app).is_some()),
+        )
     };
     let i = k.idx();
     if !matches!(evt, DragDropEvent::Over { .. }) {
@@ -466,6 +482,7 @@ pub fn conversion_cancel(
 ) -> Result<(), String> {
     let k = Shell::from_label(window.label())?;
     let rt = app.state::<Runtime>();
+    let mut d = lock(&rt.drags);
     let released = if let Ok(t) = token.parse::<u64>() {
         let mut panels = lock(&rt.compression);
         let old = panels.occupied(k);
@@ -474,7 +491,6 @@ pub fn conversion_cancel(
     } else {
         false
     };
-    let mut d = lock(&rt.drags);
     if let Some((owner, t, cancel)) = d.job.as_mut() {
         if *owner == k && Some(*t) == token.parse().ok() {
             *cancel = true
@@ -488,7 +504,11 @@ pub fn conversion_cancel(
         d.lanes[k.idx()] = None;
         d.pending[k.idx()] = None
     }
+    let removed = lock(&rt.waiting).cancel_owned(k, &token);
     drop(d);
+    if removed {
+        publish_pending(&app);
+    }
     if released {
         maybe_resume(&app, None)
     }
@@ -529,6 +549,9 @@ pub async fn conversion_drop(
     let k = Shell::from_label(window.label())?;
     let t = token.parse().map_err(|_| "Invalid drop ticket.")?;
     tauri::async_runtime::spawn_blocking(move || {
+        if crate::safe_mode::active() {
+            return Err("File drops are disabled in Screen-Share Safe Mode".into());
+        }
         let rt = app.state::<Runtime>();
         let cfg = config(&app);
         if matches!(target.as_str(),"shelf"|"merge_pdf")&&cfg.shelf_enabled{
@@ -542,23 +565,40 @@ pub async fn conversion_drop(
         if !allowed(&cfg, k) {
             return Err("Conversion is disabled.".into());
         }
-        let ticket=lock(&rt.drags).consume(k,t,&target)?;
-        if let Some(engine)=ticket.requires{
-            if cfg.conversion_ready_only{return Err("Ready-only formats are enabled.".into())}
+        let mut drags = lock(&rt.drags);
+        let ticket = drags.consume(k, t, &target)?;
+        if let Some(engine) = ticket.requires {
+            if cfg.conversion_ready_only {
+                return Err("Ready-only formats are enabled.".into());
+            }
             lock(&rt.waiting).set(queue::Job::capture(t,k,ticket.paths,target,engine)?)?;
+            drop(drags);
             publish_pending(&app);
             let payload=json!({"token":token,"status":"queued","message":"File is waiting in Settings › Conversion › Engines.","index":0,"total":0});
             let _=app.emit_to(k.label(),"conversion:progress",payload);
-            if cfg.conversion_engine_autopopup {
-                crate::studio::show_engines(&app,engine)?;
+            if cfg.conversion_engine_autopopup && !crate::safe_mode::active() {
+                // The drop is still queued; report the routing failure without
+                // falsely cancelling its pending ticket.
+                crate::studio::show_engines(&app, engine).unwrap_or_else(|e| {
+                    eprintln!("[conversion] Open Engine Manager: {e}");
+                });
             }
             // Handles the race where installation completed between DragEnter and Drop.
             maybe_resume(&app,Some(engine));
             return Ok(())
         }
-        if target == "compress" { return compression_bridge::scan(&app,k,t,ticket.paths,None) }
-        if rt.busy.swap(true, Ordering::AcqRel){return Err("A conversion is already running.".into())}
-        let guarded=Busy(&rt);lock(&rt.drags).job=Some((k,t,false));
+        if target == "compress" {
+            drop(drags);
+            return compression_bridge::scan(&app,k,t,ticket.paths,None)
+        }
+        if rt.busy.swap(true, Ordering::AcqRel) {
+            return Err("A conversion or engine setup is already running. Try this drop again when ready.".into())
+        }
+        // Publish the cancellable job in the same lock acquisition as consuming
+        // the native drop so Escape cannot fall into the gap between them.
+        drags.job=Some((k,t,false));
+        drop(drags);
+        let guarded=Busy(&rt);
         let result=run_files(&app,k,t,ticket.paths,&target);
         drop(guarded); maybe_resume(&app,None);result.map(|_|())
     }).await.map_err(|e|e.to_string())?
@@ -577,7 +617,6 @@ fn run_files(
     let rt = app.state::<Runtime>();
     let cfg = config(app);
     let token = t.to_string();
-    let e = engines(app, &cfg, false);
     let opt = Options {
         output_dir: output(app, &cfg)?,
         save_duplicates: cfg.conversion_save_duplicates,
@@ -586,36 +625,65 @@ fn run_files(
     };
     if target == "split_images" {
         let mut count = 0;
+        let mut job_total = converter::pdf_ops::SplitBudget::default();
         for input in &paths {
-            converter::pdf_ops::split(input, &opt.output_dir, |path, index, total| {
-                remember_result(&rt, k, &token, &path);
-                count += 1;
-                emit(
-                    app,
-                    k,
-                    &Progress {
-                        token: &token,
-                        status: "working",
-                        index,
-                        total,
-                        name: "",
-                        message: "Saving PDF pages",
-                        source_bytes: None,
-                        output_bytes: None,
-                        percent: Some((100 * index / total) as u8),
-                    },
-                );
-                if lock(&rt.drags).job.is_some_and(|j| j.2) {
-                    return Err("Split cancelled".into());
+            let cancelled = || {
+                !allowed(&config(app), k)
+                    || lock(&rt.drags)
+                        .job
+                        .is_some_and(|(owner, id, cancel)| owner == k && id == t && cancel)
+            };
+            let result = converter::pdf_ops::split(
+                input,
+                &opt.output_dir,
+                cancelled,
+                |path, index, total| {
+                    remember_result(&rt, k, &token, &path);
+                    count += 1;
+                    emit(
+                        app,
+                        k,
+                        &Progress {
+                            token: &token,
+                            status: "working",
+                            index,
+                            total,
+                            name: "",
+                            message: "Saving PDF pages",
+                            source_bytes: None,
+                            output_bytes: None,
+                            percent: Some((100 * index / total) as u8),
+                        },
+                    );
+                    Ok(())
+                },
+                &mut job_total,
+            );
+            match result {
+                Ok(()) => {
+                    crate::usage_receipt::add(app, crate::usage_receipt::Metric::Converted, 1)
                 }
-                Ok(())
-            })?;
+                Err(reason) => {
+                    let message = format!("Saved {count} page PDFs in {}. Split stopped: {reason} Previously saved pages and the original are unchanged.", opt.output_dir.display());
+                    emit(
+                        app,
+                        k,
+                        &Progress {
+                            token: &token,
+                            status: "error",
+                            index: count,
+                            total: count,
+                            name: "",
+                            message: &message,
+                            source_bytes: None,
+                            output_bytes: None,
+                            percent: None,
+                        },
+                    );
+                    return Err(message);
+                }
+            }
         }
-        crate::usage_receipt::add(
-            app,
-            crate::usage_receipt::Metric::Converted,
-            paths.len() as u64,
-        );
         let message = format!("Saved {count} page PDFs in {}", opt.output_dir.display());
         emit(
             app,
@@ -633,13 +701,16 @@ fn run_files(
             },
         );
         if cfg.conversion_open_folder_after {
-            pickers::open_dir(&opt.output_dir)?
+            if let Err(reason) = pickers::open_dir(&opt.output_dir) {
+                eprintln!("[conversion] PDF pages saved but could not open folder: {reason}");
+            }
         }
         return Ok(BatchResult {
             message,
             failed: false,
         });
     }
+    let e = engines(app, &cfg, false);
     let total = paths.len();
     let mut saved = 0;
     let mut skipped = 0;
@@ -758,7 +829,7 @@ fn run_files(
         failed: errors != 0 || cancelled != 0,
     })
 }
-fn publish_pending(app: &AppHandle) {
+pub(crate) fn publish_pending(app: &AppHandle) {
     let auto = config(app).conversion_engine_autopopup;
     let v = lock(&app.state::<Runtime>().waiting).view(auto);
     let _ = app.emit_to("settings", "conversion:pending", v);
@@ -788,7 +859,10 @@ pub fn engine_available(app: &AppHandle, engine: &str) {
 fn maybe_resume(app: &AppHandle, engine: Option<&str>) {
     let rt = app.state::<Runtime>();
     let s = config(app);
-    if !s.conversion_auto_resume {
+    if engines::STOPPING.load(Ordering::Acquire)
+        || crate::safe_mode::active()
+        || !s.conversion_auto_resume
+    {
         return;
     }
     let Some(p) = lock(&rt.waiting).view(s.conversion_engine_autopopup) else {
@@ -830,6 +904,7 @@ fn resume(app: &AppHandle, id: &str, automatic: bool) -> Result<(), String> {
     let consent = config(app).conversion_auto_resume;
     // Reserve the panel before consuming a waiting ticket. An engine-ready event must
     // never replace another open size editor or drop its file on the floor.
+    let mut drags = lock(&rt.drags);
     let (job, compression_slot) = {
         let mut waiting = lock(&rt.waiting);
         let owner = waiting.owner(id).ok_or("This drop is no longer waiting.")?;
@@ -853,8 +928,9 @@ fn resume(app: &AppHandle, id: &str, automatic: bool) -> Result<(), String> {
     let t = job.token;
     let shell = job.shell;
     let target = job.target.clone();
+    drags.job = Some((shell, t, false));
+    drop(drags);
     publish_pending(app);
-    lock(&rt.drags).job = Some((shell, t, false));
     let res = if !allowed(&config(app), shell) {
         Err("This shell's conversion was disabled; drop the file again when ready.".into())
     } else {
@@ -883,6 +959,8 @@ fn resume(app: &AppHandle, id: &str, automatic: bool) -> Result<(), String> {
         "conversion:queue_result",
         json!({"id":id,"status":status,"message":message}),
     );
+    drop(_busy);
+    maybe_resume(app, None);
     res.map(|_| ())
 }
 #[tauri::command]

@@ -1339,3 +1339,15 @@
 .ph-reply input{flex:1;min-width:55px;border:0;border-radius:7px;background:#0004;color:white;padding:6px}
 .ph-reply span{font-size:11px;overflow-wrap:anywhere;max-width:42%}
 .share-safe .ph-reply,.share-safe [data-reply]{display:none}
+
+/* Shared Clipboard view preference; native horizontal swipe with visible actions. */
+.ph-vault-toggle{display:flex;flex:none;gap:2px;background:#ffffff0a;border-radius:99px;padding:2px}
+.ph-vault-toggle [aria-pressed=true]{background:#ffffff1e;color:#fff}
+.ph-vault-head{flex-wrap:wrap}
+.ph-vault-large{display:flex;overflow-x:auto;overflow-y:hidden;gap:6px;overscroll-behavior-x:contain;scrollbar-width:thin}
+.ph-vault-large .ph-vault-item{display:flex;flex:0 0 164px;flex-wrap:wrap;align-content:start;gap:4px;padding:5px;min-width:0}
+.ph-vault-large .ph-vault-thumb{width:100%;height:64px}
+.ph-vault-large .ph-vault-thumb img{object-fit:contain}
+.ph-vault-large .ph-vault-copy{flex-basis:100%;min-width:0}
+.ph-vault-large .ph-vault-text{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.ph-vault-large .ph-btn{font-size:10px;padding-inline:4px}

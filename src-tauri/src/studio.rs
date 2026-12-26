@@ -11,6 +11,8 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Window, WindowEvent};
 struct Requests {
     opening: bool,
     again: bool,
+    manual: bool,
+    external: bool,
     route: Option<String>,
 }
 #[derive(Default)]
@@ -20,7 +22,9 @@ pub struct Studio {
 }
 impl Requests {
     fn enqueue(&mut self, route: Option<&str>) -> bool {
+        self.manual |= route.is_none();
         if let Some(r) = route {
+            self.external = true;
             self.route = Some(r.to_owned());
         }
         if self.opening {
@@ -41,11 +45,38 @@ impl Requests {
         }
     }
 }
+pub fn clear_external(app: &AppHandle) {
+    if let Some(st) = app.try_state::<Studio>() {
+        let mut requests = st.requests.lock().unwrap_or_else(|e| e.into_inner());
+        requests.route = None;
+        requests.external = false;
+    }
+}
+impl Requests {
+    fn allow_focus(&mut self, safe: bool) -> bool {
+        if safe {
+            self.route = None;
+        }
+        let external = std::mem::take(&mut self.external);
+        std::mem::take(&mut self.manual) || (external && !safe)
+    }
+}
+#[test]
+fn safe_focus_keeps_manual_requests() {
+    let mut q = Requests::default();
+    q.enqueue(Some("ffmpeg"));
+    assert!(!q.allow_focus(true));
+    assert!(q.route.is_none());
+    q.enqueue(Some("soffice"));
+    q.enqueue(None);
+    assert!(q.allow_focus(true));
+    assert!(q.route.is_none());
+}
 pub fn open(app: &AppHandle) -> Result<(), String> {
     request(app, None)
 }
 pub fn show_engines(app: &AppHandle, engine: &str) -> Result<(), String> {
-    if !matches!(engine, "ffmpeg" | "soffice") {
+    if !matches!(engine, "engines" | "ffmpeg" | "soffice") {
         return Err("Unknown engine.".into());
     }
     request(app, Some(engine))
@@ -116,29 +147,44 @@ fn open_or_focus(app: &AppHandle) -> Result<(), String> {
                 .map_err(|e| format!("Create Settings: {e}"))?
         }
     };
-    win.unminimize().map_err(|e| e.to_string())?;
-    positioning::clamp_studio(&win)?;
-    resume_webview(&win);
-    memory_target(&win, false);
-    win.show()
-        .and_then(|_| win.set_focus())
-        .map_err(|e| e.to_string())?;
-    visible(app, true);
-    let route = app
-        .state::<Studio>()
-        .requests
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .route
-        .clone();
-    if let Some(route) = route {
-        let _ = win.emit_to("settings", "studio:navigate", route);
-    }
-    Ok(())
+    crate::preferences::on_main(app, move |app| {
+        if !app
+            .state::<Studio>()
+            .requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .allow_focus(crate::safe_mode::active())
+        {
+            return Ok(());
+        }
+        win.unminimize().map_err(|e| e.to_string())?;
+        positioning::clamp_studio(&win)?;
+        resume_webview(&win);
+        memory_target(&win, false);
+        win.show()
+            .and_then(|_| win.set_focus())
+            .map_err(|e| e.to_string())?;
+        visible(app, true);
+        let route = app
+            .state::<Studio>()
+            .requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .route
+            .clone();
+        if let Some(route) = route {
+            let _ = win.emit_to("settings", "studio:navigate", route);
+        }
+        Ok(())
+    })
 }
 #[tauri::command]
 pub fn studio_take_route(window: WebviewWindow, app: AppHandle) -> Result<Option<String>, String> {
     crate::preferences::settings_only(&window)?;
+    if crate::safe_mode::active() {
+        clear_external(&app);
+        return Ok(None);
+    }
     Ok(app
         .state::<Studio>()
         .requests

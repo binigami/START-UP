@@ -61,6 +61,12 @@ pub async fn conversion_pick(
         Kind::parse(&kind)?
     };
     tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<super::engines::EngineManager>();
+        let _lane = if matches!(k, Kind::Ffmpeg | Kind::Soffice) {
+            Some(manager.begin("advanced")?)
+        } else {
+            None
+        };
         let selected = if reset {
             String::new()
         } else {

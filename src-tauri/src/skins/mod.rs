@@ -654,7 +654,7 @@ pub struct ResolvedSurfaceSkin {
 fn shell_or_settings(win: &WebviewWindow) -> Result<(), String> {
     if matches!(
         win.label(),
-        "notch" | "dock" | "settings" | "wallpaper" | "widgets" | "start-drawer"
+        "notch" | "dock" | "settings" | "wallpaper" | "widgets"
     ) {
         Ok(())
     } else {

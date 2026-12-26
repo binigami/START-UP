@@ -132,6 +132,9 @@ pub(super) fn scan(
         Some(c) => c,
         None => {
             let mut panels = lock(&rt.compression);
+            if rt.busy.load(Ordering::Acquire) {
+                return Err("A conversion or engine setup is already running.".into());
+            }
             if panels.occupied(k) {
                 return Err("Finish or cancel the open compression panel first.".into());
             }
@@ -160,6 +163,7 @@ pub(super) fn scan(
             && range.safe_min_bytes == source.original
         {
             lock(&rt.compression).cancel(k, Some(t));
+            maybe_resume(app, None);
             events.finish(
                 "skipped",
                 "Already compact",
@@ -186,6 +190,7 @@ pub(super) fn scan(
     if let Err(reason) = &result {
         let dismissed = c.load(Ordering::Acquire);
         lock(&rt.compression).cancel(k, Some(t));
+        maybe_resume(app, None);
         if !dismissed {
             events.finish("error", reason, "error", None, false);
         }

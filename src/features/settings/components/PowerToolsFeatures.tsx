@@ -6,7 +6,7 @@ import type {Settings,Patch} from "../types";
 import {GlassToggle,GlassButton} from "./Glass";
 
 const tools = [
-  ["mic_hotkey","Mute microphone","Alt+M"],
+  ["mic_hotkey","Mute microphone","Ctrl+Alt+M"],
   ["pin_hotkey","Pin foreground window","Ctrl+Alt+T"],
   ["plain_paste_hotkey","Paste plain text","Ctrl+Alt+Shift+V · replaces clipboard formatting"],
   ["push_selection_hotkey","Send selection to phone","Ctrl+Shift+C · falls back to current clipboard text"],

@@ -152,7 +152,7 @@
   function connect(kind,host,settings,openFrame,closeFrame){
     const ac=new AbortController(),signal=ac.signal;
     let session=null,gen=0,view=null,timer=0,frame=Promise.resolve(),retiring=null,lastSaved='',finalState='',dropped=false,lastTargets=[],jobToken=null,working=false;
-    let panel=null,banner=null,retiringBanner=null,plan=null,scanning=false,compressionToken=null,compressionContext=false,editingEpoch=0,deferredEstimate=null;
+    let panel=null,banner=null,retiringBanner=null,plan=null,scanning=false,compressionToken=null,compressionContext=false,editingEpoch=0,deferredEstimate=null,splitToken=null,splitCancelling=false;
     const dismissed=new Set();function retire(token){if(!token)return;dismissed.add(token);if(dismissed.size>32)dismissed.delete(dismissed.values().next().value);}
     const hostState=(open,focus=false)=>new Promise(done=>window.dispatchEvent(new CustomEvent('startup:compression-host',{detail:{kind:kind==='wheel'?'dock':'bar',open,focus,done}})));
     const geometry=()=>window.dispatchEvent(new Event('startup:compression-geometry'));
@@ -185,6 +185,16 @@
       const old=session,a=view,notice=banner;if(!old&&!a)return;
       if(panel&&!immediate&&!preserveJob){panel.cancel();return;}
       if(notice&&!immediate&&!preserveJob&&!notice.terminal){await cancelInline(old);return;}
+      // Escape during a split requests cancellation rather than hiding its receipt.
+      // The final native result says how many page PDFs were already committed.
+      if(old===splitToken&&working&&!immediate&&!preserveJob){
+        if(!splitCancelling){
+          splitCancelling=true;view?.message('Cancelling after current page…','working');
+          try{await invoke('conversion_cancel',{token:old});}catch(e){if(session===old&&splitToken===old){splitCancelling=false;view?.message('Could not request cancellation: '+String(e),'error');}}
+        }
+        return;
+      }
+      if(old===splitToken){splitToken=null;splitCancelling=false;}
       const ticket=++gen;session=null;dropped=false;view=null;banner=null;plan=null;scanning=false;removePanel();
       if(old&&(!preserveJob||notice)&&compressionToken===old){retire(old);compressionToken=null;}
       if(old&&!preserveJob&&jobToken===old){working=false;jobToken=null;}
@@ -203,6 +213,7 @@
       if(state==='working'&&(session===p.token||jobToken===p.token)){working=true;jobToken=p.token;clearTimeout(timer);}
       if(state==='queued'){working=false;jobToken=p.token;}
       if(state==='done'&&jobToken===p.token){working=false;jobToken=null;}
+      if(p.token===splitToken&&(state==='done'||state==='error')){working=false;jobToken=null;splitToken=null;splitCancelling=false;}
       window.dispatchEvent(new CustomEvent('startup:conversion-status',{detail:{running:working,status:state,message:p.message||'',token:p.token,percent:p.percent??null}}));
       if(!session||p.token!==session||!view)return;
       if(compressionToken===p.token){
@@ -224,6 +235,7 @@
         const text=(p.total>1&&p.message?[p.message,lastSaved].filter(Boolean).join(' · '):lastSaved||p.message)||'Finished';view.message(text,finalState||'saved');dismiss(finalState==='skipped'||p.message?.includes('page PDFs')?5400:1550);return;
       }
       let text=p.message||(state==='working'?'Converting…':state);
+      if(p.token===splitToken&&splitCancelling&&state==='working')text='Cancelling after current page…';
       if(state==='saved'&&p.name&&!text.includes(p.name))text+=': '+p.name;
       if(state==='working'&&Number.isFinite(p.percent))text+=' '+p.percent+'%';
       if(state==='working'&&p.total)text+=' · '+p.index+'/'+p.total;
@@ -243,11 +255,12 @@
         const token=session;dropped=false;
         void invoke('conversion_drop',{token,target:t.id}).then(()=>{if(token===session)void close(true,true)}).catch(e=>{view?.message(String(e),'error');dismiss(2500)});return;
       }
-      const token=session;if(t.id==='compress')compressionToken=token;jobToken=token;working=!missing(t);dropped=false;view.message(missing(t)?'Waiting for the engine…':'Preparing '+t.label+'…',missing(t)?'queued':'working');
-      void invoke('conversion_drop',{token,target:t.id}).catch(e=>{if(jobToken===token){working=false;jobToken=null;}if(session===token&&!dismissed.has(token)){if(compressionToken===token){startBanner(token,plan||{});finishInline({token,status:'error',message:String(e)});}else{view?.message(String(e),'error');dismiss(2600);}}});
+      const token=session;if(t.id==='compress')compressionToken=token;if(t.id==='split_images'){splitToken=token;splitCancelling=false;}jobToken=token;working=!missing(t);dropped=false;view.message(missing(t)?'Waiting for the engine…':'Preparing '+t.label+'…',missing(t)?'queued':'working');
+      void invoke('conversion_drop',{token,target:t.id}).catch(e=>{if(jobToken===token){working=false;jobToken=null;}if(session===token&&!dismissed.has(token)){if(compressionToken===token){startBanner(token,plan||{});finishInline({token,status:'error',message:String(e)});}else{if(splitToken===token){splitToken=null;splitCancelling=false;}view?.message(String(e),'error');dismiss(t.id==='split_images'?5400:2600);}}});
     }
     async function enter(p){
       const old=session;
+      if(old&&old!==p.token&&old===splitToken){splitToken=null;splitCancelling=false;}
       if(old&&old!==p.token&&!banner?.terminal){void invoke('conversion_cancel',{token:old}).catch(e=>warn('cancel',e));}
       if(old&&old!==p.token&&compressionToken===old){retire(old);compressionToken=null;}
       const ticket=++gen;clearTimeout(timer);retiringBanner?.destroy();retiringBanner=null;banner?.destroy();banner=null;plan=null;scanning=false;session=p.token;dropped=false;lastSaved='';finalState='';lastTargets=p.targets||[];
@@ -329,7 +342,7 @@
       }
       view.select(t.id);if(t===more)dismiss(12000);
     }
-    return {drag,progress:report,close,destroy(){ac.abort();void close(true);},suspend:()=>close(false,true),get working(){return working&&!panel&&session!==compressionToken;},update(){if(!allowed()){if(session)void close(true);}else if(view&&!banner&&!panel)view.update({settings:settings(),targets:lastTargets,prepare:true});},get active(){return !!session||!host.hidden;}};
+    return {drag,progress:report,close,destroy(){ac.abort();void close(true);},suspend:()=>close(false,true),get working(){return working&&!panel&&session!==compressionToken;},get splitting(){return working&&session===splitToken;},update(){if(!allowed()){if(session)void close(true);}else if(view&&!banner&&!panel)view.update({settings:settings(),targets:lastTargets,prepare:true});},get active(){return !!session||!host.hidden;}};
   }
   window.StartupConversion=Object.freeze({mount,connect,pages});
 })();

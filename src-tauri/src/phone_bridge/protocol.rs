@@ -90,6 +90,8 @@ pub enum TransportKind {
 pub struct PhoneNotification {
     #[serde(default)]
     pub can_reply: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action_revision: Option<String>,
     pub id: String,
     pub app: String,
     pub title: String,
@@ -138,6 +140,8 @@ pub enum PhoneClipboardEntry {
         timestamp: u64,
         #[serde(default = "default_clipboard_source")]
         source: String,
+        #[serde(default)]
+        sensitive: bool,
         #[serde(default = "default_clipboard_direction")]
         direction: String,
     },
@@ -165,8 +169,9 @@ impl PhoneClipboardEntry {
             Self::Image {
                 bytes,
                 thumb_data_url,
+                dib,
                 ..
-            } => bytes.len().saturating_add(thumb_data_url.len()),
+            } => bytes.len().saturating_add(thumb_data_url.len()).saturating_add(dib.as_ref().map_or(0, |d| d.len())),
         }
     }
 }
@@ -277,6 +282,8 @@ pub enum BridgeMessage {
         op_id: String,
         id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action_revision: Option<String>,
     },
     NotificationReplyAck {
         op_id: String,
@@ -299,6 +306,8 @@ pub enum BridgeMessage {
     NotificationPost {
         #[serde(default)]
         can_reply: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action_revision: Option<String>,
         id: String,
         app: String,
         title: String,

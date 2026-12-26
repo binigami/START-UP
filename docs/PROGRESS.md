@@ -1385,3 +1385,119 @@ Modified files (37)
 - Typecheck 1/1, real dist build 1/1 (561.61 kB Settings chunk warning), strict CSP 1/1, pages 9/9, local references 96/96. Node 2/2 including wheel 5/5. Sequential Chromium 23/23, no reported page or console errors, phone 4/4. Locked Rust library 298/298 executed, 0 failed, 1 ignored of 299. Strict locked all-target Clippy passed. Locked startup build passed on retry after preserving the running PID 19312 executable as D:\Caches\cargo-target\debug\startup.running-19312-20261225.exe. New D:\Caches\cargo-target\debug\startup.exe measured 27,976,704 bytes at 03:19:55 PKT. No app launched or stopped. Protected assets, manifest and lockfile unchanged. Added-line attribution scan clean.
 - Live Windows 11 checks remain for clipboard history, modifiers, concurrent copies and restore across target apps, real Android reconnect and binary image support, iPhone Safari QR, firewall, full-size uploads, folder delivery, Notch receipt, expiry and quit.
 - Added src-tauri/src/guest_drop.rs. Modified `docs/FOLDER_STRUCTURE.md`, `docs/PHONE_BRIDGE_PROTOCOL.md`, `docs/PROGRESS.md`, `public/tools/phone-panel.css`, `public/tools/phone-panel.js`, `src/features/settings/components/PhoneFeatures.tsx`, `src-tauri/src/clipboard.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/phone_bridge/clipboard_vault.rs`, `src-tauri/src/phone_bridge/gallery_store.rs`, `src-tauri/src/phone_bridge/mod.rs`, `src-tauri/src/phone_bridge/protocol.rs`, `src-tauri/src/phone_bridge/session.rs`, `src-tauri/src/platform/windows/transfer.rs`, `src-tauri/src/platform/windows/watchers.rs`, `src-tauri/src/preferences.rs`, `tests/step16-phone-focus.py`. No repository moves or renames.
+
+
+## 2026-12-26 — Sprint 33 Phase 1: native shell and offline engines
+
+- Added explicit one-click local FFmpeg and LibreOffice engine setup, bounded SHA-256/archive validation, cancellable progress and queued conversion recovery. Website Tools guidance uses fixed engine anchors; the new per-user jugaados protocol opens only allowlisted Settings routes and never starts installation. The website is patched separately.
+- Retired the custom taskbar and Start replacement pages, Win-key interception, and current work-area reclamation. Native Explorer styling uses debounced events, per-monitor maximized state, Start backdrop handling, and native preferences. Legacy recovery is retained and only clears its marker after confirmation. An old alpha-zero state with ambiguous original attributes requests manual Explorer recovery rather than guessing.
+- LibreOffice output now requires bounded structural PDF/OOXML verification; XLSX→PDF supported via Calc, not PDF→XLSX. PDF split caps input size and pages, supports cancellation between pages, and retains actual committed-page receipts.
+- Verification on isolated cloud snapshot: npm typecheck and build passed (existing >500 kB bundle warning); Node geometry 2/2 (wheel 5/5); Chromium 23/23 focused scenario groups (Settings 12, conversion 6, taskbar 5). Portable locked harnesses: 14 engine, 29 converter, 3 deep-link, 5 native policy/marker tests passed (51 total); a headless Linux LibreOffice development build produced structurally verified DOCX/PPTX/XLSX→PDF for 3 fixtures. Locked Windows GNU x64 check and strict all-target Clippy passed; Windows native test executables were not run. Seven HTML entries; protected cat/Lottie and dependency manifests/locks are unchanged.
+- Remaining native acceptance: real Windows 11 Explorer/DWM and Start state on two monitors, native preference persistence and selective reset, legacy marker recovery, UAC/winGet, installed engine file locking, browser protocol handoff and real Windows conversions. Phase 2 will independently review the frozen source.
+- Exact affected files (including removals): `docs/FOLDER_STRUCTURE.md`, `docs/PROGRESS.md`, `docs/RELEASE_CHECKLIST_V1.md`, `public/shells/dock.js`, `public/start-drawer.html`, `public/surface/start-drawer.css`, `public/surface/start-drawer.js`, `public/surface/taskbar-island.css`, `public/surface/taskbar-island.js`, `public/taskbar-island.html`, `public/tools/conversion-shell.js`, `src-tauri/capabilities/default.json`, `src-tauri/nsis/hooks.nsh`, `src-tauri/src/conversion/compression_bridge.rs`, `src-tauri/src/conversion/engines.rs`, `src-tauri/src/conversion/engines/store.rs`, `src-tauri/src/conversion/engines/transfer.rs`, `src-tauri/src/conversion/mod.rs`, `src-tauri/src/conversion/queue.rs`, `src-tauri/src/converter/mod.rs`, `src-tauri/src/converter/office_header.rs`, `src-tauri/src/converter/optional.rs`, `src-tauri/src/converter/pdf_ops.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/media_hud/mod.rs`, `src-tauri/src/phone_bridge/mod.rs`, `src-tauri/src/platform/deep_link.rs`, `src-tauri/src/platform/engine_install.rs`, `src-tauri/src/platform/mod.rs`, `src-tauri/src/platform/power_tier.rs`, `src-tauri/src/platform/windows/deep_link.rs`, `src-tauri/src/platform/windows/engine_install.rs`, `src-tauri/src/platform/windows/health.rs`, `src-tauri/src/platform/windows/mod.rs`, `src-tauri/src/platform/windows/pc_notifications.rs`, `src-tauri/src/platform/windows/taskbar_host.rs`, `src-tauri/src/platform/windows/window.rs`, `src-tauri/src/power_tools.rs`, `src-tauri/src/preferences.rs`, `src-tauri/src/settings.rs`, `src-tauri/src/settings/taskbar_fields.rs`, `src-tauri/src/shelf.rs`, `src-tauri/src/skins/mod.rs`, `src-tauri/src/studio.rs`, `src-tauri/src/taskbar.rs`, `src-tauri/src/wallpaper.rs`, `src/features/settings/SettingsApp.tsx`, `src/features/settings/components/ConversionFeatures.tsx`, `src/features/settings/components/EngineManager.tsx`, `src/features/settings/components/TaskbarStudio.tsx`, `src/features/settings/settings.css`, `src/services/studio101.ts`, `src/services/taskbar.ts`, `tests/step101-settings.py`, `tests/step23-taskbar.py`.
+
+### 2026-12-26 — Sprint 33.1 desktop consolidation and conversion hardening
+
+- Integrated the desktop patch on the native Taskbar tree. Excluded retired drawer and Taskbar edits. Shelf previously treated unreadable data as empty. Only absence now initializes an index. Gallery writes replacement copies and commits Shelf state before cleanup, with retries for locked files. Safe Mode revokes Guest Drop, clears external navigation and masks clipboard, phone and media views. Snip bursts compare pixels, screenshot drag uses the native transfer path, and optional conflicting hotkeys default off. Existing explicit preferences remain valid.
+- Retained the earlier presentation target matrix and bounded ZIP directory reader in `src-tauri/src/converter/mod.rs` and `src-tauri/src/converter/office_header.rs`. Package signatures alone could not establish document integrity. Check the main override and root relationship, parse bounded XML without DTDs and stream all members through CRC verification. Check strict PDF cross-references, page tree, encryption and EOF. Impress exports through PDF and flat Writer XML. Split limits now apply across input boundaries at 500 pages and 1 GiB.
+- Replaced static install feedback with elapsed time, re-detection and status refresh. Fixed path display and stale errors. Invalid Media storage previously short-circuited Office operations. Isolated the two engines, quarantined malformed/stale pointers only during mutations, serialized checks and overrides, and added shutdown cancellation. Escape removes the owned ticket while toast timeout preserves it. Lane and panel release retry eligible drops. Cold navigation retries independently of event registration and checks privacy on the main thread.
+- Interim checks passed 316/316 executed Rust tests (2 ignored), 1/1 opt-in Office test with 6/6 routes and a two-page presentation round trip, 12/12 Settings, 6/6 conversion, 16/16 UI, 2/2 privacy, typecheck, Vite build and strict Clippy. Used a temporary Vite output and test mirror under `D:/Caches/tmp/s331` to preserve the repository distribution. Final verification follows below.
+- Live Windows 11 checks still needed for real UAC and WinGet lifecycle, Explorer drag, physical snipping, hotkey conflicts, Guest Drop disconnect and concurrent external navigation during screen sharing.
+- Files edited in this continuation (including this log): `docs/FOLDER_STRUCTURE.md`, `docs/PHONE_BRIDGE_PROTOCOL.md`, `docs/PROGRESS.md`, `public/media/media-panel.js`, `public/shells/notch.js`, `public/tools/clipboard.js`, `public/tools/desktop-tools.css`, `public/tools/desktop-tools.js`, `public/tools/phone-panel.css`, `public/tools/phone-panel.js`, `src-tauri/src/clipboard.rs`, `src-tauri/src/conversion/compression_bridge.rs`, `src-tauri/src/conversion/engines.rs`, `src-tauri/src/conversion/engines/store.rs`, `src-tauri/src/conversion/engines/transfer.rs`, `src-tauri/src/conversion/mod.rs`, `src-tauri/src/conversion/pickers.rs`, `src-tauri/src/conversion/queue.rs`, `src-tauri/src/converter/optional.rs`, `src-tauri/src/converter/pdf_ops.rs`, `src-tauri/src/guest_drop.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/phone_bridge/clipboard_vault.rs`, `src-tauri/src/phone_bridge/gallery_store.rs`, `src-tauri/src/phone_bridge/mod.rs`, `src-tauri/src/phone_bridge/protocol.rs`, `src-tauri/src/phone_bridge/session.rs`, `src-tauri/src/platform/engine_install.rs`, `src-tauri/src/platform/windows/phone_hotkeys.rs`, `src-tauri/src/platform/windows/power_tools_host.rs`, `src-tauri/src/platform/windows/transfer.rs`, `src-tauri/src/safe_mode.rs`, `src-tauri/src/settings.rs`, `src-tauri/src/shelf.rs`, `src-tauri/src/studio.rs`, `src/features/settings/SettingsApp.tsx`, `src/features/settings/components/ConversionFeatures.tsx`, `src/features/settings/components/EngineManager.tsx`, `src/features/settings/components/PhoneFeatures.tsx`, `src/features/settings/components/PowerToolsFeatures.tsx`, `src/features/settings/types.ts`, `src/services/phone.ts`, `tests/step16-phone-focus.py`, `tests/step32a-privacy-clipboard.py`, `tests/step82-browser.py`.
+
+#### 2026-12-26 — Sprint 33.1 final verification
+
+- TypeScript 1/1, Vite 1/1 (chunk-size warning), Rust library 316 passed, 0 failed, 2 ignored of 318. The opt-in Windows test passed separately 1/1. The remaining ignored test regenerates curated skin assets. Strict all-target Clippy 1/1 and debug startup build 1/1.
+- Local LibreOffice detected despite an invalid media override. Generated fixtures passed DOCX, PPTX and XLSX to PDF, PDF to DOCX and PPTX, and PPTX to DOCX (6/6). A two-slide deck exported two PDF pages and the generated DOCX exported back to two pages. The fixture directory was removed.
+- Final Chromium runs in order passed 12/12 step101-settings, 6/6 step101-conversion, 16/16 step14-ui and 2/2 step32a-privacy-clipboard. The temporary mirror used unmodified test scripts and production headers.
+- Tauri interpreted the initial drive-qualified temporary frontend path as a URL. Rebuilt with the relative frontendDist override `../../../Caches/tmp/s331/dist`. Confirmed `settings-sR5DNFtw.js` in the binary and dependency file. Final `D:\Caches\cargo-target\debug\startup.exe` is 27,297,280 bytes, 2026-12-26 15:33:56 +05:00. No GUI launch. Native checks listed above remain outstanding.
+- No dependency or protected asset changes. The six retired files remain deleted. Previous Taskbar and generated-schema differences were left in place. Full working tree inventory below includes inherited changes and untracked files.
+
+```text
+ M docs/FOLDER_STRUCTURE.md
+ M docs/PHONE_BRIDGE_PROTOCOL.md
+ M docs/PROGRESS.md
+ M docs/RELEASE_CHECKLIST_V1.md
+ M public/media/media-panel.js
+ M public/shells/dock.js
+ M public/shells/notch.js
+ D public/start-drawer.html
+ D public/surface/start-drawer.css
+ D public/surface/start-drawer.js
+ D public/surface/taskbar-island.css
+ D public/surface/taskbar-island.js
+ D public/taskbar-island.html
+ M public/tools/clipboard.js
+ M public/tools/conversion-shell.js
+ M public/tools/desktop-tools.css
+ M public/tools/desktop-tools.js
+ M public/tools/phone-panel.css
+ M public/tools/phone-panel.js
+ M src-tauri/capabilities/default.json
+ M src-tauri/gen/schemas/capabilities.json
+ M src-tauri/nsis/hooks.nsh
+ M src-tauri/src/clipboard.rs
+ M src-tauri/src/conversion/compression_bridge.rs
+ M src-tauri/src/conversion/engines.rs
+ M src-tauri/src/conversion/engines/store.rs
+ M src-tauri/src/conversion/engines/transfer.rs
+ M src-tauri/src/conversion/mod.rs
+ M src-tauri/src/conversion/pickers.rs
+ M src-tauri/src/conversion/queue.rs
+ M src-tauri/src/converter/mod.rs
+ M src-tauri/src/converter/office_header.rs
+ M src-tauri/src/converter/optional.rs
+ M src-tauri/src/converter/pdf_ops.rs
+ M src-tauri/src/guest_drop.rs
+ M src-tauri/src/lib.rs
+ M src-tauri/src/media_hud/mod.rs
+ M src-tauri/src/phone_bridge/clipboard_vault.rs
+ M src-tauri/src/phone_bridge/gallery_store.rs
+ M src-tauri/src/phone_bridge/mod.rs
+ M src-tauri/src/phone_bridge/protocol.rs
+ M src-tauri/src/phone_bridge/session.rs
+ M src-tauri/src/platform/engine_install.rs
+ M src-tauri/src/platform/mod.rs
+ M src-tauri/src/platform/power_tier.rs
+ M src-tauri/src/platform/windows/engine_install.rs
+ M src-tauri/src/platform/windows/health.rs
+ M src-tauri/src/platform/windows/mod.rs
+ M src-tauri/src/platform/windows/pc_notifications.rs
+ M src-tauri/src/platform/windows/phone_hotkeys.rs
+ M src-tauri/src/platform/windows/power_tools_host.rs
+ M src-tauri/src/platform/windows/taskbar_host.rs
+ M src-tauri/src/platform/windows/transfer.rs
+ M src-tauri/src/platform/windows/window.rs
+ M src-tauri/src/power_tools.rs
+ M src-tauri/src/preferences.rs
+ M src-tauri/src/safe_mode.rs
+ M src-tauri/src/settings.rs
+ M src-tauri/src/settings/taskbar_fields.rs
+ M src-tauri/src/shelf.rs
+ M src-tauri/src/skins/mod.rs
+ M src-tauri/src/studio.rs
+ M src-tauri/src/taskbar.rs
+ M src-tauri/src/wallpaper.rs
+ M src/features/settings/SettingsApp.tsx
+ M src/features/settings/components/ConversionFeatures.tsx
+ M src/features/settings/components/EngineManager.tsx
+ M src/features/settings/components/PhoneFeatures.tsx
+ M src/features/settings/components/PowerToolsFeatures.tsx
+ M src/features/settings/components/TaskbarStudio.tsx
+ M src/features/settings/settings.css
+ M src/features/settings/types.ts
+ M src/services/phone.ts
+ M src/services/studio101.ts
+ M src/services/taskbar.ts
+ M tests/step101-settings.py
+ M tests/step16-phone-focus.py
+ M tests/step23-taskbar.py
+ M tests/step82-browser.py
+?? src-tauri/src/platform/deep_link.rs
+?? src-tauri/src/platform/windows/deep_link.rs
+?? tests/step32a-privacy-clipboard.py
+```
+
+#### 2026-12-26 - Install timer encoding check
+
+- Fixed console encoding substitution in `src/features/settings/components/EngineManager.tsx` and corrected this record in `docs/PROGRESS.md`. Verified the ellipsis and time range in the final bundle and matched its filename in the rebuilt executable. Repeated typecheck, Vite build, debug binary build and strict Clippy (4/4) and Chromium (12/12, 6/6, 16/16, 2/2). No native source or defaults changed. Live installer and hardware checks remain as above.

@@ -10,7 +10,7 @@ import {Icon} from "./Icon";
 import {Accordion} from "./Accordion";
 import {ConversionPreview} from "./ConversionPreview";
 
-const commands={ffmpeg:"winget install Gyan.FFmpeg",soffice:"winget install TheDocumentFoundation.LibreOffice"} as const;
+const commands={ffmpeg:"winget install -e --id Gyan.FFmpeg.Essentials",soffice:"winget install -e --id TheDocumentFoundation.LibreOffice"} as const;
 function bytes(n:number){if(n<1024)return n+" B";if(n<1024*1024)return (n/1024).toFixed(1)+" KB";return (n/1024/1024).toFixed(1)+" MB";}
 function message(e:unknown){return e instanceof Error?e.message:String(e)}
 function CopyCommand({kind}:{kind:keyof typeof commands}){
@@ -39,9 +39,9 @@ export function FeaturesIndex({open,compression,media,shelf,clipboard,focus,phon
   </div>;
 }
 
-export function ConversionFeatures({s,applied,change,back,route}:{route:{engine:Engine;seq:number}|null;s:Settings;applied:Settings;change:Patch;back:()=>void}){
+export function ConversionFeatures({s,applied,change,back,route}:{route:{engine:Engine|"engines";seq:number}|null;s:Settings;applied:Settings;change:Patch;back:()=>void}){
   const [eng,setEng]=useState<EngineState|null>(null),[history,setHistory]=useState<HistoryEntry[]>([]),
-    [busy,setBusy]=useState(false),[verified,setVerified]=useState(false),[notice,setNotice]=useState(""),
+    [revision,recheck]=useState(0),[engineBusy,setEngineBusy]=useState(false),[busy,setBusy]=useState(false),[verified,setVerified]=useState(false),[notice,setNotice]=useState(""),
     [probing,setProbing]=useState(true),[probeError,setProbeError]=useState(""),[clearPending,setClearPending]=useState(false),
     [sample,setSample]=useState<Sample>("PNG");
   const mounted=useRef(true),gen=useRef(0),historySeq=useRef(0),checkTime=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),quiet=useQuiet();
@@ -56,7 +56,7 @@ export function ConversionFeatures({s,applied,change,back,route}:{route:{engine:
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;gen.current++;historySeq.current++;clearTimeout(checkTime.current)}},[]);
   const probe=useCallback(async(manual=false)=>{
     const id=++gen.current;setProbing(true);setVerified(false);setProbeError("");
-    try{const result=await conversionApi.engines();if(mounted.current&&id===gen.current){setEng(result);if(manual){setVerified(true);clearTimeout(checkTime.current);checkTime.current=setTimeout(()=>setVerified(false),1700)}}}
+    try{const result=await conversionApi.engines();if(mounted.current&&id===gen.current){setEng(result);if(manual){recheck(v=>v+1);setVerified(true);clearTimeout(checkTime.current);checkTime.current=setTimeout(()=>setVerified(false),1700)}}}
     catch(e){if(mounted.current&&id===gen.current){setEng(null);setProbeError("Could not check engines: "+message(e))}}
     finally{if(mounted.current&&id===gen.current)setProbing(false)}
   },[]);
@@ -68,13 +68,13 @@ export function ConversionFeatures({s,applied,change,back,route}:{route:{engine:
     window.addEventListener("focus",refresh);return()=>{disposed=true;off?.();window.removeEventListener("focus",refresh)};
   },[refreshHistory]);
   const act=async(fn:()=>Promise<unknown>,done?:string)=>{if(busy)return;setBusy(true);setNotice("");try{const result=await fn();if(mounted.current&&done&&result!==null)setNotice(done)}catch(e){if(mounted.current)setNotice(message(e))}finally{if(mounted.current)setBusy(false)}};
-  const pick=(kind:PickKind,reset=false)=>void act(async()=>{const result=await conversionApi.pick(kind,reset);if(result!==null)await probe();return result;},reset?"Default restored.":"Saved.");
+  const pick=(kind:PickKind,reset=false)=>void act(async()=>{const result=await conversionApi.pick(kind,reset);if(result!==null){await probe();recheck(v=>v+1)}return result;},reset?"Default restored.":"Saved.");
   const visibleDir=s.conversion_output_dir||eng?.output_dir||"Documents / START-UP / Conversions";
   const engine=(kind:"ffmpeg"|"soffice",title:string)=>{const val=eng?.[kind],override=kind==="ffmpeg"?s.conversion_ffmpeg_path:s.conversion_soffice_path;
     return <div className="cv-engine"><div className="cv-engine-name"><strong>{title}</strong><span className="cv-badge" data-ready={Boolean(val)}>{probing?"Checking…":eng?(val?"Detected":"Not found"):preview?"Desktop only":"Not checked"}</span></div>
-      <p className="cv-path">{val||override||(kind==="ffmpeg"?"Local video, audio and compatible container remuxes.":"Local Office and supported PDF conversions.")}</p>
+      <p className="cv-path">{(val||override)?.replace(/^\\\\\?\\/,"")||(kind==="ffmpeg"?"Local video, audio and compatible container remuxes.":"Local Office and supported PDF conversions.")}</p>
       {kind==="ffmpeg"&&eng?.ffmpeg&&<small>{eng.ffprobe?"ffprobe detected · stream-copy checks available":"ffprobe not found · compatible remux detection limited"}</small>}
-      <div className="cv-actions"><GlassButton disabled={preview||busy} onClick={()=>pick(kind)}>Choose executable…</GlassButton><GlassButton disabled={preview||busy||!override} onClick={()=>pick(kind,true)}>Use auto-detect</GlassButton></div>
+      <div className="cv-actions"><GlassButton disabled={preview||busy||engineBusy||probing} onClick={()=>pick(kind)}>Choose executable…</GlassButton><GlassButton disabled={preview||busy||engineBusy||probing||!override} onClick={()=>pick(kind,true)}>Use auto-detect</GlassButton></div>
       <CopyCommand kind={kind}/></div>};
   return <div className="cv-detail">
     <nav aria-label="Feature breadcrumb"><GlassButton onClick={back}>Features</GlassButton><Icon name="chevron" size={12}/><span aria-current="page">Conversion</span></nav>
@@ -95,11 +95,11 @@ export function ConversionFeatures({s,applied,change,back,route}:{route:{engine:
       <SegmentedPill label="JPG transparency matte" value={s.conversion_jpg_matte.startsWith("#")?"custom":s.conversion_jpg_matte} options={[{id:"white",label:"White"},{id:"black",label:"Black"},{id:"custom",label:"Custom"}]} change={v=>change({conversion_jpg_matte:v==="custom"?"#d6d6dc":v})}/>
       {s.conversion_jpg_matte.startsWith("#")&&<label className="cv-color">Custom matte color <input type="color" value={s.conversion_jpg_matte} onChange={e=>change({conversion_jpg_matte:e.target.value},true)}/><code>{s.conversion_jpg_matte}</code></label>}
     </section>
-    <EngineManager s={s} change={change} route={route} refresh={probe}/>
+    <EngineManager revision={revision} onBusy={setEngineBusy} s={s} change={change} route={route} refresh={probe}/>
     <SampleFiles/>
     <section className="cv-section"><div className="cv-kicker"><span>03 / ADVANCED</span></div>
       <div className="cv-title-row"><div><h3>Engine status</h3><p>Detected local tools. Downloads only start from the Engine Manager after you choose Install.</p></div>
-       <GlassButton className="cv-recheck" disabled={preview||probing||busy} onClick={()=>void probe(true)}>
+       <GlassButton className="cv-recheck" disabled={preview||probing||busy||engineBusy} onClick={()=>void probe(true)}>
         <motion.span animate={{rotate:probing&&!quiet?360:0}} transition={{duration:quiet?0:.48,repeat:probing&&!quiet?Infinity:0}}><Icon name={verified?"check":"reset"} size={14}/></motion.span>{verified?"Checked":"Re-check"}</GlassButton></div>
       {preview&&<small>Browser preview cannot inspect your computer. Use desktop Settings to check engines and paths.</small>}
       {probeError&&<small role="alert">{probeError}</small>}

@@ -36,7 +36,7 @@ const info:Record<StudioTab,[string,string,string]>={
   skins:["05","Skins","Mix and match declarative .startskin packs across your desktop surfaces."],
   wallpaper:["06","Live Wallpaper","Hardware-calm desktop backdrop attached behind your icons with automatic fullscreen & battery pause."],
   widgets:["07","Desktop Widgets","Single-canvas living-glass widgets pinned behind normal apps with selective click-through."],
-  taskbar:["08","Taskbar & Start","Safe Windows 11 taskbar glass styling, alignment, and optional Living-Glass Start Drawer."],
+  taskbar:["08","Taskbar & Start","Customize the real Windows taskbar and Start Menu without replacement windows."],
   features:["09","Features","Offline tools for the desktop."],
   system:["10","Motion & System","Motion, power and the details of this installation."],
   about:["11","About","Measurements from this desktop, without benchmarks or estimates."],
@@ -52,7 +52,7 @@ export default function SettingsApp() {
     s = p.value,
     [tab, setTab] = useState<StudioTab>("bar"),
     [conversion, showConversion] = useState<false|"conversion"|"compression"|"media"|"shelf"|"clipboard"|"focus"|"phone"|"screen_tools">(false),
-    [route, routeTo] = useState<{engine:Engine;seq:number}|null>(null),
+    [route, routeTo] = useState<{engine:Engine|"engines";seq:number}|null>(null),
     [about,setAbout]=useState(false), [studioShown,setShown]=useState(true),
     [unfocused,setUnfocused]=useState(false),
     [adaptive,setAdaptive]=useState<Tier["tier"]>("modern"),
@@ -69,11 +69,20 @@ export default function SettingsApp() {
     mq.addEventListener("change", f);
     return () => mq.removeEventListener("change", f);
   }, []);
-  useEffect(()=>{if(browserPreview||!p.ready)return;let live=true,off:(()=>void)|undefined,revision=0;
-    const show=(v:string|null)=>{if(!live||(v!=="ffmpeg"&&v!=="soffice"))return;
+  useEffect(()=>{if(browserPreview||!p.ready)return;let live=true,off:(()=>void)|undefined,draining=false,requested=false;
+    const show=(v:string|null)=>{if(!live||(v!=="engines"&&v!=="ffmpeg"&&v!=="soffice"))return;
       showConversion("conversion");setTab("features");routeTo(prev=>({engine:v,seq:(prev?.seq??0)+1}));};
-    (async()=>{try{const un=await subscribeNative<string>("studio:navigate",v=>{revision++;show(v);void call("studio_take_route").catch(()=>{})});if(!live){un();return}off=un;
-      const at=revision;const cold=await call<string|null>("studio_take_route");if(live&&at===revision)show(cold);
+    // Navigate events are a wakeup, not an independently consumed route. A
+    // second link arriving during a take must not be lost by a stale event ACK.
+    const drain=async()=>{requested=true;if(draining||!live)return;draining=true;
+      try{while(live&&requested){requested=false;for(let i=0;live&&i<3;i++){
+        try{const latest=await call<string|null>("studio_take_route");if(live)show(latest);break}
+        catch{if(i<2)await new Promise(resolve=>setTimeout(resolve,150*(i+1)))}
+      }}}
+      catch{/* An older native host has no deep links. */}finally{draining=false}};
+    void drain();
+    (async()=>{try{const un=await subscribeNative<string>("studio:navigate",()=>{void drain()});if(!live){un();return}off=un;
+      await drain();
     }catch{/* An older native host has no deep links. */}})();
     return()=>{live=false;off?.()};
   },[p.ready]);

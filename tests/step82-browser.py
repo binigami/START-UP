@@ -25,7 +25,7 @@ SIZES = [(960, 650), (820, 540)]
 BRIDGE = r"""
 (() => {
   const callbacks = new Map(), subscriptions = new Map();
-  let next = 0, release;
+  let next = 0, release, safeMode = false;
   const gate = new Promise(r => release = r);
   const q = new URLSearchParams(location.search);
   const state = {
@@ -69,6 +69,9 @@ BRIDGE = r"""
       case 'live_video_available': return qa.liveAvailable;
       case 'live_video_source': return null;
       case 'settings_path': return 'C:/QA/settings.json';
+      case 'safe_mode':
+        if(typeof args.enabled==='boolean'){safeMode=args.enabled;for(const [name,cb] of subscriptions.values()) if(name==='privacy:changed')cb({event:name,payload:safeMode});}
+        return safeMode;
       case 'list_monitors': return [{id:'primary',label:'Primary',primary:true,x:0,y:0,width:1920,height:1080,scale:1}];
       case 'shell_ready':case 'shell_layout': return {x:140,y:48,width:320,height:300};
       case 'shell_geometry': return;

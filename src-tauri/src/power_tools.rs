@@ -133,7 +133,7 @@ mod tests {
 }
 
 pub fn overlay(name: &str) -> bool {
-    matches!(name, "notch" | "dock" | "taskbar-island" | "start-drawer")
+    matches!(name, "notch" | "dock")
         || name.starts_with("pin-overlay-")
 }
 #[derive(Default)]
@@ -178,11 +178,11 @@ fn crossings() {
     assert!([
         "notch",
         "dock",
-        "taskbar-island",
-        "start-drawer",
         "pin-overlay-3"
     ]
     .into_iter()
     .all(overlay));
     assert!(!overlay("settings"));
+    assert!(!overlay("taskbar-island"));
+    assert!(!overlay("start-drawer"));
 }

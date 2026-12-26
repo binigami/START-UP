@@ -161,7 +161,7 @@ export interface Display {
   scale: number;
 }
 export const defaults: Settings = {
-  mic_hotkey:true, pin_hotkey:true, push_selection_hotkey:false, plain_paste_hotkey:true, caps_hud:true, clean_tracking_links:true, media_unplug_autopause:true, battery_alerts_enabled:true, battery_low_alert_pct:15, battery_high_alert_pct:85, awake_until:0,
+  mic_hotkey:false, pin_hotkey:false, push_selection_hotkey:false, plain_paste_hotkey:false, caps_hud:true, clean_tracking_links:true, media_unplug_autopause:true, battery_alerts_enabled:true, battery_low_alert_pct:15, battery_high_alert_pct:85, awake_until:0,
   ...mediaDefaults,...shelfDefaults,...clipboardDefaults,...focusDefaults,...phoneDefaults,...skinDefaults,...wallpaperDefaults,...widgetsDefaults,...taskbarDefaults,...screenToolsDefaults,
   ...menuDefaults,
   bar_shell_preset:null,dock_shell_preset:null,surface_crossfade_ms:300,

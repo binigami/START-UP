@@ -328,7 +328,7 @@ pub fn apply_borderless_transparent_hwnd(hwnd: HWND) {
 }
 
 /// Applies full borderless + transparent DWM + WebView2 alpha-0 configuration to any
-/// dynamic overlay `WebviewWindow` (`dock`, `taskbar-island`, `start-drawer`, `widgets`, `screen-tools`).
+/// dynamic overlay `WebviewWindow` (`dock`, `widgets`, `screen-tools`).
 pub fn configure_overlay_window(win: &WebviewWindow) -> Result<(), String> {
     let hwnd = win.hwnd().map_err(|e| e.to_string())?.0;
     if hwnd.is_null() {

@@ -404,7 +404,7 @@ pub fn set_interaction_pause(app: &AppHandle, owner: &str, open: bool) {
 
 impl Inner {
     fn interaction(&mut self, owner: &str, open: bool, now: Instant) {
-        let bit = match owner { "notch" => 1, "dock" => 2, "start-drawer" => 4, _ => return };
+        let bit = match owner { "notch" => 1, "dock" => 2, _ => return };
         let before = self.interactions;
         if open { self.interactions |= bit; } else { self.interactions &= !bit; }
         if before == self.interactions { return; }
@@ -424,8 +424,11 @@ fn overlapping_interactions_hold_until_last_close() {
     assert!(g.resume_after.is_none());
     g.interaction("notch", false, now);
     assert_eq!(g.resume_after, Some(now + Duration::from_millis(400)));
-    g.interaction("start-drawer", true, now);
+    g.interaction("dock", true, now);
     assert!(g.resume_after.is_none());
+    g.interaction("start-drawer", true, now);
+    g.interaction("dock", false, now);
+    assert_eq!(g.interactions, 0);
 }
 
 fn ensure_watcher(app: &AppHandle) {

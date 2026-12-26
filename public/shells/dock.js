@@ -203,7 +203,7 @@
       orb.setAttribute('aria-expanded',String(v||opened));
       if(!v&&contextHost){contextHost=false;void api.menuState(false,false,true);}
     },
-    menuClose:payload=>{if(tools.active&&payload?.reason==='escape'){tools.back();return}if(hud.active&&payload?.reason==="escape"){hud.back();return}if(conversion?.active){if(payload?.reason==='escape')void (conversion.working?conversion.suspend():conversion.close());return;}if(wanted)void setWheel(false,payload?.reason==='escape' && host.contains(document.activeElement));},
+    menuClose:payload=>{if(tools.active&&payload?.reason==='escape'){tools.back();return}if(hud.active&&payload?.reason==="escape"){hud.back();return}if(conversion?.active){if(payload?.reason==='escape')void (conversion.working&&!conversion.splitting?conversion.suspend():conversion.close());return;}if(wanted)void setWheel(false,payload?.reason==='escape' && host.contains(document.activeElement));},
     expanded:()=>opened||!!conversion?.active
   });
   conversion=window.StartupConversion.connect('wheel',document.getElementById('dock-conversion'),()=>api.settings,async()=>{
@@ -241,7 +241,7 @@
   document.addEventListener('pointerdown',e=>{
     if(wanted&&e.button===0&&!host.contains(e.target)&&!orb.contains(e.target)&&!api.menuOpen)void setWheel(false);
   },{capture:true,signal});
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&conversion?.active){e.preventDefault();void (conversion.working?conversion.suspend():conversion.close());return;}if(e.key==='Escape'&&wanted&&!api.menuOpen){e.preventDefault();void setWheel(false,true);}},{signal});
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&conversion?.active){e.preventDefault();void (conversion.working&&!conversion.splitting?conversion.suspend():conversion.close());return;}if(e.key==='Escape'&&wanted&&!api.menuOpen){e.preventDefault();void setWheel(false,true);}},{signal});
   window.addEventListener('blur',()=>{flick=null;down=false;},{signal});
   if(!api.native){orb.addEventListener('pointerenter',()=>hover(true,api),{signal});orb.addEventListener('pointerleave',()=>hover(false,api),{signal});}
   orb.addEventListener('pointermove',e=>{

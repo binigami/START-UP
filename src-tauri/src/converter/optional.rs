@@ -159,9 +159,10 @@ pub(crate) fn run_media_checked(
     let companion =
         crate::platform::windows::storage::local_engine_path(&exe.with_file_name("soffice.com"));
     #[cfg(windows)]
-    let exe = if exe
-        .file_name()
-        .is_some_and(|n| n.eq_ignore_ascii_case(OsStr::new("soffice.exe")))
+    let exe = if capture
+        && exe
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(OsStr::new("soffice.exe")))
     {
         companion
             .as_deref()
@@ -174,6 +175,9 @@ pub(crate) fn run_media_checked(
     } else {
         exe
     };
+    if crate::conversion::engines::STOPPING.load(Ordering::Acquire) {
+        return Err("Closing converters.".into());
+    }
     let mut cmd = Command::new(exe);
     cmd.args(argv)
         .stdin(Stdio::null())
@@ -259,7 +263,13 @@ pub(crate) fn run_media_checked(
                 }
                 break;
             }
-            Ok(None) if start.elapsed() < timeout => thread::sleep(Duration::from_millis(24)),
+            Ok(None)
+                if !crate::conversion::engines::STOPPING
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    && start.elapsed() < timeout =>
+            {
+                thread::sleep(Duration::from_millis(24))
+            }
             _ => {
                 job.stop();
                 let _ = child.kill();
@@ -284,11 +294,18 @@ fn find(base: &str, override_path: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
         let p = executable(p, base)?;
         let version = run(
             &p,
-            &args(&[if base == "soffice" {
-                "--version"
+            &args(if base == "soffice" {
+                &[
+                    "--headless",
+                    "--nologo",
+                    "--nodefault",
+                    "--nolockcheck",
+                    "--norestore",
+                    "--version",
+                ]
             } else {
-                "-version"
-            }]),
+                &["-version"]
+            }),
             Duration::from_secs(4),
             true,
         )
@@ -341,6 +358,9 @@ fn pdf_filters(exe: &Path) -> (bool, bool) {
         text.contains("writer_pdf_import"),
         text.contains("impress_pdf_import"),
     )
+}
+pub(crate) fn detect_office(path: &str) -> Option<PathBuf> {
+    find("soffice", path, &paths())
 }
 pub fn detect(ffmpeg_override: &str, soffice_override: &str) -> Engines {
     let mut dirs = paths();
@@ -656,6 +676,7 @@ fn lo_args(
     let (infilter, filter) = match (from, to) {
         ("docx" | "rtf" | "odt", "pdf") => (None, "pdf:writer_pdf_Export"),
         ("pptx" | "odp", "pdf") => (None, "pdf:impress_pdf_Export"),
+        ("xlsx", "pdf") => (None, "pdf:calc_pdf_Export"),
         ("docx" | "rtf" | "odt", "txt") => (None, "txt:Text (encoded):UTF8"),
         ("pdf", "fodt") => (Some("writer_pdf_import"), "fodt:OpenDocument Text Flat XML"),
         ("pdf", "fodp") => (
@@ -688,19 +709,260 @@ fn lo_args(
     a.push(file_url(source)?.into());
     Ok(a)
 }
+/// Validate the package directory and actual XML entry streams, not only ZIP magic.
+fn verify_ooxml(mut file: fs::File, target: &str, size: u64, head: &[u8]) -> Result<(), String> {
+    use std::{
+        collections::HashSet,
+        io::{Seek, SeekFrom},
+    };
+    use zip::ZipArchive;
+    let malformed = || {
+        "LibreOffice produced an incomplete or invalid Office package; nothing was saved."
+            .to_string()
+    };
+    // Bound the central directory before ZipArchive allocates metadata from it.
+    if size > 150 << 20
+        || !super::office_header::matches(&mut file, target, size, head).map_err(|_| malformed())?
+    {
+        return Err(malformed());
+    }
+    let (directory_start, _, declared_entries) =
+        super::office_header::central_info(&mut file, size)
+            .map_err(|_| malformed())?
+            .ok_or_else(malformed)?;
+    if !(2..=16_000).contains(&declared_entries) {
+        return Err(malformed());
+    }
+    file.seek(SeekFrom::Start(0)).map_err(|_| malformed())?;
+    let mut archive = ZipArchive::new(file).map_err(|_| malformed())?;
+    if archive.len() != declared_entries
+        || archive.offset() != 0
+        || archive.central_directory_start() != directory_start
+    {
+        return Err("Office package exceeds safe verification limits.".into());
+    }
+    let (main, root) = match target {
+        "docx" => ("word/document.xml", "document"),
+        "pptx" => ("ppt/presentation.xml", "presentation"),
+        "xlsx" => ("xl/workbook.xml", "workbook"),
+        _ => return Err(malformed()),
+    };
+    let (mut content, mut document) = (false, false);
+    let mut seen = HashSet::new();
+    let mut ranges = Vec::with_capacity(archive.len());
+    // Job-wide cap on actual decompressed bytes streamed (never extracted to disk).
+    // A real Office package's central directory carries the true per-entry sizes, so
+    // `decompressed_size()` is not trusted (it is None for data-descriptor archives,
+    // which LibreOffice emits); the running byte count below is the real bound.
+    const AGG_UNCOMPRESSED_CAP: u64 = 1 << 30;
+    let mut related = false;
+    let mut total_uncompressed = 0u64;
+    for i in 0..archive.len() {
+        let mut part = archive.by_index(i).map_err(|_| malformed())?;
+        let start = part.header_start();
+        let end = part
+            .data_start()
+            .checked_add(part.compressed_size())
+            .ok_or_else(malformed)?;
+        if start >= part.data_start() || end > directory_start {
+            return Err(malformed());
+        }
+        ranges.push((start, end));
+        let name = part.name();
+        if name.is_empty()
+            || part.name_raw() != name.as_bytes()
+            || part.enclosed_name().is_none()
+            || name.contains(['\\', ':'])
+            || name
+                .trim_end_matches('/')
+                .split('/')
+                .any(|s| s.is_empty() || s == "." || s == "..")
+            || part
+                .unix_mode()
+                .is_some_and(|mode| mode & 0o170000 == 0o120000)
+            || !seen.insert(name.to_ascii_lowercase())
+        {
+            return Err(malformed());
+        }
+        let is_types = name == "[Content_Types].xml";
+        let is_main = name == main;
+        let is_rel = name == "_rels/.rels";
+        let want_xml = is_types || is_main || name.ends_with(".xml") || name.ends_with(".rels");
+        let declared = part.size();
+        if (!part.is_file() && declared != 0)
+            || declared > AGG_UNCOMPRESSED_CAP - total_uncompressed
+        {
+            return Err(malformed());
+        }
+        if want_xml && !(1..=32 << 20).contains(&declared) {
+            return Err(malformed());
+        }
+        // Stream-read the entry to EOF (validating CRC32) with constant memory,
+        // keeping bytes only for the two required XML parts.
+        let room = AGG_UNCOMPRESSED_CAP.saturating_sub(total_uncompressed);
+        let mut bytes = if want_xml {
+            Vec::with_capacity(declared.min(32 << 20) as usize)
+        } else {
+            Vec::new()
+        };
+        let mut read = 0u64;
+        let mut chunk = [0u8; 64 << 10];
+        loop {
+            let n = part.read(&mut chunk).map_err(|_| malformed())?;
+            if n == 0 {
+                break;
+            }
+            read += n as u64;
+            if read > declared {
+                return Err(malformed());
+            }
+            if want_xml {
+                bytes.extend_from_slice(&chunk[..n]);
+            }
+            if read > room {
+                return Err("Office package exceeds safe verification limits.".into());
+            }
+        }
+        if read != declared {
+            return Err(malformed());
+        }
+        total_uncompressed = total_uncompressed.checked_add(read).ok_or_else(malformed)?;
+        if want_xml {
+            let wanted_root = if is_types {
+                "Types"
+            } else if is_rel {
+                "Relationships"
+            } else if is_main {
+                root
+            } else {
+                ""
+            };
+            if !valid_xml_root(&bytes, wanted_root) {
+                return Err(malformed());
+            }
+            if is_types {
+                content = package_link(&bytes, main, true);
+            } else if is_rel {
+                related = package_link(&bytes, main, false);
+            } else if is_main {
+                document = true;
+            }
+        }
+    }
+    ranges.sort_unstable();
+    if !related || !content || !document || ranges.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err(malformed());
+    }
+    Ok(())
+}
+fn main_type(main: &str) -> String {
+    let kind = match main {
+        "word/document.xml" => "wordprocessingml.document",
+        "ppt/presentation.xml" => "presentationml.presentation",
+        _ => "spreadsheetml.sheet",
+    };
+    format!("application/vnd.openxmlformats-officedocument.{kind}.main+xml")
+}
+fn package_link(bytes: &[u8], main: &str, types: bool) -> bool {
+    use quick_xml::{events::Event, Reader};
+    let mut r = Reader::from_reader(bytes);
+    let mut depth = 0;
+    let mut found = false;
+    loop {
+        let event = match r.read_event() {
+            Ok(e) => e,
+            Err(_) => return false,
+        };
+        match &event {
+            Event::Start(e) | Event::Empty(e) => {
+                let attr = |key: &str| {
+                    e.try_get_attribute(key)
+                        .ok()
+                        .flatten()
+                        .map(|a| a.value.into_owned())
+                };
+                if depth == 1 {
+                    if types
+                        && e.local_name().as_ref() == "Override"
+                        && attr("PartName") == Some(format!("/{main}"))
+                    {
+                        if found || attr("ContentType") != Some(main_type(main)) {
+                            return false;
+                        }
+                        found = true;
+                    }
+                    if !types && e.local_name().as_ref()=="Relationship" && attr("Type").as_deref()==Some("http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"){
+ if found||attr("TargetMode").is_some_and(|m|m!="Internal")|| !attr("Target").is_some_and(|t|t==main||t==format!("/{main}")){return false;}
+ found=true;
+ }
+                }
+                if matches!(event, Event::Start(_)) {
+                    depth += 1;
+                }
+            }
+            Event::End(_) => depth -= 1,
+            Event::Eof => return found,
+            _ => {}
+        }
+    }
+}
+fn valid_xml_root(bytes: &[u8], wanted: &str) -> bool {
+    use quick_xml::{events::Event, Reader};
+    let mut reader = Reader::from_reader(bytes);
+    let (mut depth, mut seen) = (0u32, false);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                if depth == 0 {
+                    if seen || (!wanted.is_empty() && e.local_name().as_ref() != wanted) {
+                        return false;
+                    }
+                    seen = true;
+                }
+                depth += 1;
+                if depth > 256 {
+                    return false;
+                }
+            }
+            Ok(Event::Empty(e)) if depth == 0 => {
+                if seen || (!wanted.is_empty() && e.local_name().as_ref() != wanted) {
+                    return false;
+                }
+                seen = true;
+            }
+            Ok(Event::End(_)) => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            Ok(Event::DocType(_)) => return false,
+            Ok(Event::Text(t))
+                if depth == 0 && !t.as_ref().bytes().all(|b| b.is_ascii_whitespace()) =>
+            {
+                return false
+            }
+            Ok(Event::Eof) => return seen && depth == 0,
+            Err(_) => return false,
+            _ => {}
+        }
+    }
+}
 fn verify_document(path: &Path, target: &str, pdf_input: bool) -> Result<(), String> {
-    let mut file = fs::File::open(path)
+    let meta = fs::symlink_metadata(path)
         .map_err(|_| "LibreOffice produced no file. The input or filter is not supported.")?;
-    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+    if !meta.is_file() || super::paths::is_link(&meta) || meta.len() == 0 {
         return Err("No regular output file.".into());
     }
+    if target == "pdf" {
+        return super::pdf_ops::verified_pdf(path, 10_000).map(|_| ());
+    }
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
     let mut head = vec![0u8; 32768];
     let n = file.read(&mut head).map_err(|e| e.to_string())?;
     let start = &head[..n];
-    if target == "pdf" && start.starts_with(b"%PDF-")
-        || matches!(target, "docx" | "pptx") && start.starts_with(b"PK\x03\x04")
-    {
-        return Ok(());
+    if matches!(target, "docx" | "pptx" | "xlsx") {
+        return verify_ooxml(file, target, meta.len(), start);
     }
     if target == "txt" {
         let prefix = String::from_utf8_lossy(start);
@@ -951,6 +1213,10 @@ pub fn encode(
     {
         return Err("The installed LibreOffice lacks the required PDF import filter.".into());
     }
+    // A presentation-to-Word export rides the same writer PDF import filter.
+    if matches!(input_format, "pptx" | "odp") && target == "docx" && !engines.pdf_writer {
+        return Err("The installed LibreOffice lacks the required PDF import filter.".into());
+    }
     let stage = output
         .parent()
         .ok_or("Missing conversion staging directory")?;
@@ -995,6 +1261,34 @@ pub fn encode(
         fs::rename(&flat, &stage).map_err(|e| e.to_string())?;
         flat = stage;
         (flat.as_path(), intermediate)
+    } else if matches!(input_format, "pptx" | "odp") && target == "docx" {
+        // A reliable zero-extra-dependency slide-to-document export rides two
+        // supported filter pairs: Impress PDF export (one slide per page) and
+        // Writer's PDF import (one PDF page per document page). No third path.
+        let stem = src.file_stem().ok_or("Missing input filename")?;
+        let mut pdf_name = stem.to_owned();
+        pdf_name.push(".");
+        pdf_name.push("pdf");
+        let pdf_path = emitted.join(&pdf_name);
+        let pdf_args = lo_args(src, &profile, &emitted, input_format, "pdf")?;
+        run(exe, &pdf_args, Duration::from_secs(120), false)?;
+        if !pdf_path.is_file() {
+            return Err("LibreOffice could not export this presentation to PDF.".into());
+        }
+        verify_document(&pdf_path, "pdf", false)?;
+        let fodt_args = lo_args(&pdf_path, &profile, &emitted, "pdf", "fodt")?;
+        run(exe, &fodt_args, Duration::from_secs(120), false)?;
+        let mut flatleaf = stem.to_owned();
+        flatleaf.push(".");
+        flatleaf.push("fodt");
+        // Keep the flat staging outside the final export directory, like the PDF branch.
+        let staged = job.path().join(&flatleaf);
+        if !emitted.join(&flatleaf).is_file() {
+            return Err("LibreOffice could not export this presentation to a document.".into());
+        }
+        fs::rename(emitted.join(&flatleaf), &staged).map_err(|e| e.to_string())?;
+        flat = staged;
+        (flat.as_path(), "fodt")
     } else {
         (src, input_format)
     };
@@ -1019,6 +1313,82 @@ mod tests {
     }
     fn has(a: &[String], x: &str, y: &str) -> bool {
         a.windows(2).any(|w| w[0] == x && w[1] == y)
+    }
+    #[test]
+    fn office_verification_requires_complete_zip_and_expected_xml() {
+        use zip::{write::SimpleFileOptions, ZipWriter};
+        let temp = tempfile::tempdir().unwrap();
+        let p = temp.path().join("output");
+        fs::write(&p, b"%PDF-1.7 fake header").unwrap();
+        assert!(verify_document(&p, "pdf", false).is_err());
+        fs::write(&p, b"PK\x03\x04fake ZIP header").unwrap();
+        assert!(verify_document(&p, "docx", false).is_err());
+        for (kind, main, root) in [
+            ("docx", "word/document.xml", "document"),
+            ("pptx", "ppt/presentation.xml", "presentation"),
+            ("xlsx", "xl/workbook.xml", "workbook"),
+        ] {
+            for (valid_xml, wrong_part, unsafe_part) in [
+                (true, false, false),
+                (false, false, false),
+                (true, true, false),
+                (true, false, true),
+            ] {
+                let mut z = ZipWriter::new(fs::File::create(&p).unwrap());
+                z.start_file("[Content_Types].xml", SimpleFileOptions::default())
+                    .unwrap();
+                write!(
+                    z,
+                    r#"<Types><Override PartName="/{main}" ContentType="{}"/></Types>"#,
+                    main_type(main)
+                )
+                .unwrap();
+                z.start_file("_rels/.rels", SimpleFileOptions::default())
+                    .unwrap();
+                write!(z,r#"<Relationships><Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="{main}"/></Relationships>"#).unwrap();
+                z.start_file(
+                    if wrong_part { "other.xml" } else { main },
+                    SimpleFileOptions::default(),
+                )
+                .unwrap();
+                if valid_xml {
+                    write!(z, "<{root}/>").unwrap();
+                } else {
+                    z.write_all(b"<broken").unwrap();
+                }
+                if unsafe_part {
+                    z.start_file("../escape.txt", SimpleFileOptions::default())
+                        .unwrap();
+                    z.write_all(b"bad").unwrap();
+                }
+                z.finish().unwrap();
+                assert_eq!(
+                    verify_document(&p, kind, false).is_ok(),
+                    valid_xml && !wrong_part && !unsafe_part
+                );
+            }
+        }
+    }
+    #[test]
+    fn xlsx_to_pdf_uses_calc_and_does_not_invent_pdf_to_xlsx() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = lo_args(
+            &dir.path().join("input.xlsx"),
+            dir.path(),
+            dir.path(),
+            "xlsx",
+            "pdf",
+        )
+        .unwrap();
+        assert!(has(&as_text(&a), "--convert-to", "pdf:calc_pdf_Export"));
+        assert!(lo_args(
+            &dir.path().join("input.pdf"),
+            dir.path(),
+            dir.path(),
+            "pdf",
+            "xlsx"
+        )
+        .is_err());
     }
     #[test]
     fn percent_is_measured_and_not_complete_until_published() {
@@ -1173,6 +1543,172 @@ mod tests {
         doc.push_str("</office:text>");
         fs::write(&p, doc).unwrap();
         assert_eq!(imported_text(&p, false).unwrap(), "first\nlower\nsecond\n");
+    }
+    #[test]
+    #[ignore = "requires Windows LibreOffice"]
+    fn live_office_routes() {
+        let exe = PathBuf::from(r"C:\Program Files\LibreOffice\program\soffice.exe");
+        let dir = env::temp_dir().join("sprint33_1_lo_test");
+        fs::create_dir(&dir).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                fs::remove_dir_all(&self.0).unwrap();
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let engines = detect("invalid-media-path", exe.to_str().unwrap());
+        assert!(
+            engines.soffice.is_some() && engines.pdf_writer && engines.pdf_impress,
+            "Office detection must work independently of media"
+        );
+        let page = |n| {
+            format!(
+                r#"<draw:page draw:name="Slide{n}"><draw:frame svg:x="2cm" svg:y="2cm" svg:width="15cm" svg:height="4cm"><draw:text-box><text:p>Presentation slide number {n}</text:p></draw:text-box></draw:frame></draw:page>"#
+            )
+        };
+        for (ext,target,kind,body) in [
+            ("fodt","docx","text","<text:p>Sample document for conversion</text:p>".to_owned()),
+            ("fodp","pptx","presentation",page(1)+&page(2)),
+            ("fods","xlsx","spreadsheet",r#"<table:table table:name="Sheet"><table:table-row><table:table-cell office:value-type="string"><text:p>Sample data</text:p></table:table-cell></table:table-row></table:table>"#.into())]{
+            let src=dir.join(format!("{target}.{ext}"));
+            fs::write(&src,format!(r#"<?xml version="1.0" encoding="UTF-8"?><office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" office:version="1.2" office:mimetype="application/vnd.oasis.opendocument.{kind}"><office:body><office:{kind}>{body}</office:{kind}></office:body></office:document>"#)).unwrap();
+            let mut argv=lo_args(&src,&dir.join("profile"),&dir,"fodt","docx").unwrap();
+            let i=argv.iter().position(|a|a=="--convert-to").unwrap();
+            argv[i+1]=target.into();
+            run(&exe,&argv,Duration::from_secs(90),false).unwrap();
+            verify_document(&src.with_extension(target),target,false).unwrap();
+        }
+        for (name, from, to) in [
+            ("docx", "docx", "pdf"),
+            ("pptx", "pptx", "pdf"),
+            ("xlsx", "xlsx", "pdf"),
+            ("pptx", "pdf", "docx"),
+            ("pptx", "pdf", "pptx"),
+            ("pptx", "pptx", "docx"),
+        ] {
+            let out = dir.join(format!("{from}.{to}"));
+            let out = if out.exists() {
+                dir.join(format!("converted-{from}.{to}"))
+            } else {
+                out
+            };
+            encode(
+                &dir.join(format!("{name}.{from}")),
+                from,
+                &out,
+                to,
+                "high",
+                &engines,
+                &mut |_| {},
+            )
+            .unwrap_or_else(|e| panic!("{from}->{to}: {e}"));
+            if from == "pptx" && to == "pdf" {
+                assert_eq!(
+                    crate::converter::pdf_ops::verified_pdf(&out, 2)
+                        .unwrap()
+                        .get_pages()
+                        .len(),
+                    2
+                );
+            }
+            if from == "pptx" && to == "docx" {
+                let check = dir.join("roundtrip.pdf");
+                encode(&out, "docx", &check, "pdf", "high", &engines, &mut |_| {}).unwrap();
+                assert_eq!(
+                    crate::converter::pdf_ops::verified_pdf(&check, 2)
+                        .unwrap()
+                        .get_pages()
+                        .len(),
+                    2
+                );
+            }
+            eprintln!("passed {from}->{to}");
+        }
+    }
+    #[test]
+    fn verify_ooxml_accepts_real_shape_and_rejects_corrupt_crc() {
+        use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+        const MEDIA: &[u8] = b"CORRUPTME_CORRUPTME_CORRUPTME";
+        let temp = tempfile::tempdir().unwrap();
+        let p = temp.path().join("deck.pptx");
+        let build = |flip: bool| -> Vec<u8> {
+            let deflate =
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            let cursor: std::io::Cursor<Vec<u8>> = std::io::Cursor::new(Vec::new());
+            let mut z = ZipWriter::new(cursor);
+            z.start_file("[Content_Types].xml", deflate).unwrap();
+            z.write_all(
+                b"<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"png\" ContentType=\"image/png\"/><Override PartName=\"/ppt/presentation.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml\"/></Types>",
+            )
+            .unwrap();
+            z.start_file("_rels/.rels", deflate).unwrap();
+            z.write_all(br#"<Relationships><Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>"#).unwrap();
+            z.start_file("ppt/presentation.xml", deflate).unwrap();
+            z.write_all(b"<presentation><a/></presentation>").unwrap();
+            // A real PPTX/DOCX carries binary media; it must not be over-rejected.
+            z.start_file("ppt/media/img1.png", stored).unwrap();
+            z.write_all(MEDIA).unwrap();
+            let cursor = z.finish().unwrap();
+            let mut buf = cursor.into_inner();
+            if flip {
+                // Flip one byte of the stored media entry → its CRC must now mismatch.
+                let i = buf
+                    .windows(MEDIA.len())
+                    .position(|w| w == MEDIA)
+                    .expect("media bytes present");
+                buf[i] ^= 0xFF;
+            }
+            buf
+        };
+        let check = |bytes: &[u8]| {
+            fs::write(&p, bytes).unwrap();
+            let m = std::fs::symlink_metadata(&p).unwrap();
+            let mut head = vec![0u8; 32768];
+            let mut f = fs::File::open(&p).unwrap();
+            let n = f.read(&mut head).unwrap();
+            verify_ooxml(f, "pptx", m.len(), &head[..n])
+        };
+        let good = build(false);
+        assert!(check(&good).is_ok());
+        let bad = build(true);
+        assert!(check(&bad).is_err());
+    }
+    #[test]
+    fn office_links_reject_wrong_parts_and_external_targets() {
+        let rel = |target: &str, mode: &str| {
+            format!(
+                r#"<Relationships><Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="{target}" TargetMode="{mode}"/></Relationships>"#
+            )
+        };
+        let main = "word/document.xml";
+        assert!(!package_link(rel(main, "External").as_bytes(), main, false));
+        assert!(!package_link(
+            rel("bad.xml", "Internal").as_bytes(),
+            main,
+            false
+        ));
+        assert!(!package_link(b"<Types/>", main, true));
+        assert!(!valid_xml_root(
+            b"<!DOCTYPE document><document/>",
+            "document"
+        ));
+    }
+    #[test]
+    fn pptx_docx_uses_the_two_step_pdf_import_pipeline() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("deck.pptx");
+        let outdir = d.path().join("out");
+        let profile = d.path().join("profile");
+        let a = as_text(&lo_args(&src, &profile, &outdir, "pptx", "pdf").unwrap());
+        assert!(has(&a, "--convert-to", "pdf:impress_pdf_Export"));
+        let b = as_text(&lo_args(&src, &profile, &outdir, "pdf", "fodt").unwrap());
+        assert!(b.iter().any(|x| x == "--infilter=writer_pdf_import"));
+        assert!(has(&b, "--convert-to", "fodt:OpenDocument Text Flat XML"));
+        let c = as_text(&lo_args(&src, &profile, &outdir, "fodt", "docx").unwrap());
+        assert!(has(&c, "--convert-to", "docx:Office Open XML Text"));
+        assert!(lo_args(&src, &profile, &outdir, "pptx", "docx").is_err());
     }
     #[test]
     fn explicit_executable_must_be_absolute_and_named() {

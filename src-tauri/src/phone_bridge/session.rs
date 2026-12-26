@@ -44,6 +44,7 @@ pub(crate) enum IncomingEffect {
     None,
     Updated,
     Clipboard {
+        generation: u64,
         seq: u32,
         item: PhoneClipboardItem,
         auto_copy: bool,
@@ -51,6 +52,7 @@ pub(crate) enum IncomingEffect {
         op_id: Option<String>,
     },
     ClipboardImage {
+        generation: u64,
         dib: Option<Arc<Vec<u8>>>,
         seq: u32,
         id: String,
@@ -61,6 +63,7 @@ pub(crate) enum IncomingEffect {
         thumb_data_url: String,
         bytes: Arc<Vec<u8>>,
         timestamp: u64,
+        sensitive: bool,
         auto_copy: bool,
         phone_name: String,
         op_id: Option<String>,
@@ -848,18 +851,20 @@ fn serve_connected_stream(
                         return None;
                     }
                 }
+                let seq = super::clipboard_seq();
                 let effect = {
                     let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
                     if guard.worker_generation != gen_id || guard.session_generation != session_gen
                     {
                         return Some(SessionExit::Shutdown);
                     }
-                    guard.apply_incoming(
+                    guard.apply_incoming_at(
                         session_gen,
                         msg,
                         transport,
                         cfg.phone_auto_clipboard,
                         cfg.phone_notifications_enabled,
+                        seq,
                     )
                 };
                 let is_unpaired = matches!(effect, IncomingEffect::Unpaired);
@@ -884,6 +889,7 @@ fn serve_connected_stream(
                             .unwrap_or("photo")
                             .to_string();
                         let auto = crate::shelf::config(app).phone_auto_clipboard;
+                        let seq = super::clipboard_seq();
                         let allowed = {
                             let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
                             if guard.worker_generation != gen_id
@@ -898,10 +904,11 @@ fn serve_connected_stream(
                                     .pending_gallery_fetches
                                     .take_clip(session_gen, &photo_id)
                             {
-                                let effect = guard.apply_incoming_clipboard_image(
+                                let effect = guard.apply_incoming_clipboard_image_at(
                                     &serde_json::json!({"source":"gallery"}),
                                     payload,
                                     auto,
+                                    seq,
                                 );
                                 drop(guard);
                                 handle_effect(app, inner, effect);
@@ -926,6 +933,7 @@ fn serve_connected_stream(
                         }
                     }
                     Some("clipboard_image") => {
+                        let seq = super::clipboard_seq();
                         let cfg = crate::shelf::config(app);
                         let effect = {
                             let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -934,10 +942,11 @@ fn serve_connected_stream(
                             {
                                 return Some(SessionExit::Shutdown);
                             }
-                            guard.apply_incoming_clipboard_image(
+                            guard.apply_incoming_clipboard_image_at(
                                 &header,
                                 payload,
                                 cfg.phone_auto_clipboard,
+                                seq,
                             )
                         };
                         handle_effect(app, inner, effect);
@@ -1112,7 +1121,7 @@ fn queue_delivery(
                 .unwrap_or_else(|e| e.into_inner())
                 .gallery_dir
                 .clone();
-            let admission = ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
+            let _admission = ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
             let cfg = crate::shelf::config(&app);
             if !cfg.shelf_enabled || !active() {
                 return Err("Delivery cancelled".into());
@@ -1127,6 +1136,7 @@ fn queue_delivery(
             {
                 return Err("Incomplete transfer".into());
             }
+            crate::shelf::prepare_phone_admission(&app)?;
             deliver_received_file_to_disk(
                 |path| {
                     if !active() {
@@ -1134,7 +1144,6 @@ fn queue_delivery(
                     }
                     let stage =
                         crate::shelf::stage(&app, &[path.to_path_buf()], "phone", 0, false)?;
-                    drop(admission);
                     match stage {
                         crate::shelf::StageOutcome::Staged(_) => Ok(()),
                         crate::shelf::StageOutcome::Skipped(reason) => Err(reason),
@@ -1198,16 +1207,22 @@ fn queue_delivery(
 fn mirror(
     app: &AppHandle,
     inner: &Arc<Mutex<InnerState>>,
+    generation: u64,
     seq: u32,
     data: &[u8],
     dib: Option<&[u8]>,
+    sensitive: bool,
 ) -> bool {
     let cfg = crate::shelf::config(app);
     if !cfg.phone_bridge_enabled || !cfg.phone_auto_clipboard {
         return false;
     }
-    let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-    if let Ok(written) = crate::platform::windows::transfer::mirror(data, dib, Some(seq)) {
+    // Win32 calls and contention never run under bridge state lock. If the
+    // paired session changes mid-write, do not update the replacement peer's sync state.
+    if inner.lock().unwrap_or_else(|e| e.into_inner()).session_generation != generation { return false; }
+    if let Ok(written) = crate::platform::windows::transfer::mirror(data, dib, Some(seq), sensitive) {
+        let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+        if generation != guard.session_generation { return false; }
         guard
             .clipboard
             .sync
@@ -1246,16 +1261,18 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
             );
         }
         IncomingEffect::Clipboard {
+            generation,
             seq,
             item,
             auto_copy,
             phone_name,
             op_id,
         } => {
+            if inner.lock().unwrap_or_else(|e| e.into_inner()).session_generation != generation { return; }
             let (ack_ok, ack_status, copied) = if auto_copy {
                 #[cfg(windows)]
                 {
-                    let ok = mirror(app, inner, seq, item.text.as_bytes(), None);
+                    let ok = mirror(app, inner, generation, seq, item.text.as_bytes(), None, item.sensitive);
                     if ok {
                         (true, "copied", true)
                     } else {
@@ -1270,6 +1287,7 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                 (true, "stored_only", false)
             };
 
+            if inner.lock().unwrap_or_else(|e| e.into_inner()).session_generation != generation { return; }
             let preview = item.preview();
             send_outbound(
                 inner,
@@ -1286,6 +1304,7 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                 },
             );
 
+            if !crate::safe_mode::active() {
             let _ = app.emit_to(
                 "notch",
                 "phone:clipboard",
@@ -1298,9 +1317,11 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                     "phone_name": phone_name,
                 }),
             );
+            }
             emit_state(app, inner);
         }
         IncomingEffect::ClipboardImage {
+            generation,
             seq,
             dib,
             id,
@@ -1311,16 +1332,18 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
             thumb_data_url,
             bytes,
             timestamp,
+            sensitive,
             auto_copy,
             phone_name,
             op_id,
         } => {
+            if inner.lock().unwrap_or_else(|e| e.into_inner()).session_generation != generation { return; }
             let (ack_ok, ack_status, copied) = if auto_copy {
                 #[cfg(windows)]
                 {
                     if dib
                         .as_ref()
-                        .is_some_and(|d| mirror(app, inner, seq, &bytes, Some(d)))
+                        .is_some_and(|d| mirror(app, inner, generation, seq, &bytes, Some(d), sensitive))
                     {
                         (true, "copied", true)
                     } else {
@@ -1337,6 +1360,7 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                 (true, "stored_only", false)
             };
 
+            if inner.lock().unwrap_or_else(|e| e.into_inner()).session_generation != generation { return; }
             send_outbound(
                 inner,
                 BridgeMessage::ClipboardAck {
@@ -1348,6 +1372,7 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                 },
             );
 
+            if !crate::safe_mode::active() {
             let _ = app.emit_to(
                 "notch",
                 "phone:clipboard",
@@ -1358,13 +1383,15 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                     "source": source,
                     "width": width,
                     "height": height,
-                    "thumb_data_url": thumb_data_url,
+                    "thumb_data_url": if sensitive { String::new() } else { thumb_data_url },
+                    "sensitive": sensitive,
                     "timestamp": timestamp,
                     "auto_copied": copied,
                     "status": ack_status,
                     "phone_name": phone_name,
                 }),
             );
+            }
             emit_state(app, inner);
         }
         IncomingEffect::Notification(notif) => {
@@ -1381,6 +1408,7 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                 serde_json::json!({
                     "id": notif.id,
                     "can_reply":notif.can_reply,
+                    "action_revision":notif.action_revision,
                     "source": "phone",
                     "app": notif.app,
                     "title": notif.title,
@@ -1572,10 +1600,12 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                     .clone()
             };
             let _admission = ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(reason) = crate::shelf::admit_gallery(app, &dir, bytes.len() as u64) {
+            if let Err(reason) = crate::shelf::prepare_phone_admission(app) {
                 emit_gallery_save_result(app, &photo_id, false, Some(&reason));
                 return;
             }
+            // Write/flush/publish the incoming copy before any new eviction. Shelf::stage
+            // plans victims and durably commits its index before unlinking old copies.
             match write_gallery_noclobber(&dir, &raw_name, ext, &bytes, unix_now()) {
                 Ok(target) => {
                     match crate::shelf::stage(app, std::slice::from_ref(&target), "phone", 0, false)

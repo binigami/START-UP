@@ -288,13 +288,15 @@ fn pin(app: &AppHandle) -> String {
     }
 }
 fn paste() -> Result<(), String> {
+    let target = super::transfer::foreground_id();
+    let before = super::transfer::sequence();
     let text = super::transfer::read_text().ok_or("No clipboard text")?;
     let plain = text
         .replace("\r\n", "\n")
         .replace('\r', "\n")
         .replace('\n', "\r\n");
-    super::transfer::copy(&crate::clipboard::Content::Text(plain))?;
-    super::transfer::send_ctrl_v()
+    if before != super::transfer::sequence() { return Err("Clipboard changed".into()); }
+    super::transfer::paste_restore_safe(super::transfer::PastePayload::Text(plain), target)
 }
 unsafe extern "system" fn caps_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code >= 0
@@ -341,8 +343,9 @@ unsafe fn dispatch(app: AppHandle) {
             }
             WM_HOTKEY if msg.wParam == 4 => {
                 let handle = app.clone();
+                let target = super::transfer::foreground_id();
                 tauri::async_runtime::spawn_blocking(move || {
-                    let result = crate::phone_bridge::push_selection(&handle);
+                    let result = crate::phone_bridge::push_selection(&handle, target);
                     toast(&handle, result.err().as_deref().unwrap_or("Sent to Phone"));
                 });
                 continue;
@@ -374,7 +377,7 @@ unsafe fn dispatch(app: AppHandle) {
             .clone();
         let mut status = ["Off"; 4];
         for (i, (enabled, mods, key)) in [
-            (s.mic_hotkey, MOD_ALT, VK_M),
+            (s.mic_hotkey, MOD_CONTROL | MOD_ALT, VK_M),
             (s.pin_hotkey, MOD_CONTROL | MOD_ALT, VK_T),
             (
                 s.plain_paste_hotkey,

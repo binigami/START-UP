@@ -81,6 +81,8 @@ fn current_pc_notifications() -> Vec<PcNotificationItem> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhoneBridgeSnapshot {
+    #[serde(default)]
+    pub snapshot_revision: u64,
     pub enabled: bool,
     pub connection: ConnectionState,
     pub transports: TransportReadiness,
@@ -144,7 +146,7 @@ pub struct PhoneBridge {
     shutdown: Arc<AtomicBool>,
 }
 
-fn clipboard_seq() -> u32 {
+pub(crate) fn clipboard_seq() -> u32 {
     #[cfg(windows)]
     {
         crate::platform::windows::transfer::sequence()
@@ -209,8 +211,9 @@ pub(crate) fn sync_pc(app: &AppHandle, value: &crate::clipboard::Capture, seq: u
     if !cfg.phone_bridge_enabled || !cfg.phone_auto_clipboard {
         return;
     }
+    let still_current = clipboard_seq() == seq;
     let mut g = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
-    if clipboard_seq() == seq && g.outbound_tx.is_some() && g.clipboard.sync.pc(digest, seq) {
+    if still_current && g.outbound_tx.is_some() && g.clipboard.sync.pc(digest, seq) {
         if let Some(tx) = &g.outbound_tx {
             let _ = tx.send(msg);
         }
@@ -296,6 +299,18 @@ fn refresh_qr(cfg: &PairingConfig, pc_name: &str) -> (String, String) {
     (svg, manual)
 }
 
+fn private_snapshot_value<T: Clone + Default>(value: &T, safe: bool) -> T {
+    if safe { T::default() } else { value.clone() }
+}
+
+#[test]
+fn safe_mode_snapshot_does_not_serialize_private_content() {
+    let sentinel = vec!["PRIVATE-CLIP-SENTINEL".to_string()];
+    assert!(private_snapshot_value(&sentinel, true).is_empty());
+    assert_eq!(private_snapshot_value(&sentinel, false), sentinel);
+    assert_eq!(private_snapshot_value(&Some("PRIVATE-LAST"), true), None);
+}
+
 impl InnerState {
     fn snapshot(&self, enabled: bool, include_pairing: bool) -> PhoneBridgeSnapshot {
         let now = unix_now();
@@ -307,18 +322,23 @@ impl InnerState {
         } else {
             None
         };
+        let safe = crate::safe_mode::active();
+        static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         PhoneBridgeSnapshot {
+            // Snapshot construction is serialized by the bridge mutex; assigning
+            // here lets renderers reject late event/IPC delivery.
+            snapshot_revision: REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
             enabled,
             connection: self.connection.clone(),
             transports: self.transports.clone(),
             bt_verified: self.bt_verified,
             paired: self.config.paired.clone(),
-            notifications: self.notifications.clone(),
-            pc_notifications: current_pc_notifications(),
-            gallery: self.gallery.clone(),
-            gallery_has_more: self.gallery_has_more,
-            last_clipboard: self.clipboard.last_clipboard.clone(),
-            phone_clipboard_history: self.clipboard.history.clone(),
+            notifications: private_snapshot_value(&self.notifications, safe),
+            pc_notifications: if safe { Vec::new() } else { current_pc_notifications() },
+            gallery: private_snapshot_value(&self.gallery, safe),
+            gallery_has_more: !safe && self.gallery_has_more,
+            last_clipboard: private_snapshot_value(&self.clipboard.last_clipboard, safe),
+            phone_clipboard_history: private_snapshot_value(&self.clipboard.history, safe),
             qr_svg: if include_pairing {
                 self.qr_svg.clone()
             } else {
@@ -335,7 +355,7 @@ impl InnerState {
             adb_port: self.config.adb_port,
             ringing: self.ringing,
             ring_error: self.ring_error.clone(),
-            pending_handoffs: self.pending_handoffs.clone(),
+            pending_handoffs: private_snapshot_value(&self.pending_handoffs, safe),
         }
     }
 
@@ -388,11 +408,16 @@ impl InnerState {
         self.transports.active = "none".into();
     }
 
-    pub(crate) fn apply_incoming_clipboard_image(
+    #[cfg(test)]
+    pub(crate) fn apply_incoming_clipboard_image(&mut self, header: &serde_json::Value, payload: Vec<u8>, auto_clipboard: bool) -> IncomingEffect {
+        self.apply_incoming_clipboard_image_at(header, payload, auto_clipboard, 0)
+    }
+    pub(crate) fn apply_incoming_clipboard_image_at(
         &mut self,
         header: &serde_json::Value,
         payload: Vec<u8>,
         auto_clipboard: bool,
+        seq: u32,
     ) -> IncomingEffect {
         let op_id = header
             .get("op_id")
@@ -408,7 +433,6 @@ impl InnerState {
             Some("screenshot") => "screenshot".to_string(),
             _ => "clipboard".to_string(),
         };
-        let seq = clipboard_seq();
         let Some(clipboard_vault::ValidatedImage {
             mime,
             width,
@@ -425,7 +449,7 @@ impl InnerState {
         let decision =
             self.clipboard
                 .sync
-                .receive(&crate::clipboard::hash(&payload), raw_ts, auto_clipboard);
+                .receive(&crate::clipboard::hash(&payload), raw_ts, op_id.as_deref(), auto_clipboard);
         let auto_clipboard = match decision {
             Some(mirror) => mirror,
             None if source == "gallery" => false,
@@ -437,6 +461,7 @@ impl InnerState {
             }
         };
         let id = self.clipboard.next_clip_id();
+        let sensitive = header.get("sensitive").and_then(|v| v.as_bool()).unwrap_or(false);
         let payload = Arc::new(payload);
         let entry = PhoneClipboardEntry::Image {
             dib: dib.clone(),
@@ -445,9 +470,10 @@ impl InnerState {
             width,
             height,
             bytes: Arc::clone(&payload),
-            thumb_data_url: thumb_data_url.clone(),
+            thumb_data_url: if sensitive { String::new() } else { thumb_data_url.clone() },
             timestamp: ts,
             source: source.clone(),
+            sensitive,
             direction: "from_phone".into(),
         };
         self.clipboard.push_entry(entry);
@@ -458,13 +484,14 @@ impl InnerState {
         };
         self.clipboard.last_clipboard = Some(PhoneClipboardItem {
             id: id.clone(),
-            sensitive: false,
+            sensitive,
             text: summary.clone(),
             timestamp: ts,
             direction: "from_phone".into(),
         });
         let phone_name = self.connected_phone_name();
         IncomingEffect::ClipboardImage {
+            generation: self.session_generation,
             seq,
             dib,
             id,
@@ -475,6 +502,7 @@ impl InnerState {
             thumb_data_url,
             bytes: payload,
             timestamp: ts,
+            sensitive,
             auto_copy: auto_clipboard,
             phone_name,
             op_id,
@@ -482,13 +510,18 @@ impl InnerState {
     }
 
     /// Processes an authenticated protocol message from the connected phone.
-    pub(crate) fn apply_incoming(
+    #[cfg(test)]
+    pub(crate) fn apply_incoming(&mut self, session_gen: u64, msg: BridgeMessage, transport: TransportKind, auto_clipboard: bool, notifications_enabled: bool) -> IncomingEffect {
+        self.apply_incoming_at(session_gen, msg, transport, auto_clipboard, notifications_enabled, 0)
+    }
+    pub(crate) fn apply_incoming_at(
         &mut self,
         session_gen: u64,
         msg: BridgeMessage,
         transport: TransportKind,
         auto_clipboard: bool,
         notifications_enabled: bool,
+        seq: u32,
     ) -> IncomingEffect {
         match msg {
             BridgeMessage::Heartbeat {
@@ -556,10 +589,10 @@ impl InnerState {
                 } else {
                     timestamp
                 };
-                let seq = clipboard_seq();
                 let Some(auto_clipboard) = self.clipboard.sync.receive(
                     &crate::clipboard::hash(text.as_bytes()),
                     timestamp,
+                    op_id.as_deref(),
                     auto_clipboard,
                 ) else {
                     return IncomingEffect::ClipboardReplay {
@@ -586,6 +619,7 @@ impl InnerState {
                 let phone_name = self.connected_phone_name();
                 self.clipboard.last_clipboard = Some(item.clone());
                 IncomingEffect::Clipboard {
+                    generation: self.session_generation,
                     seq,
                     item,
                     auto_copy: auto_clipboard,
@@ -616,6 +650,7 @@ impl InnerState {
             }
             BridgeMessage::NotificationPost {
                 can_reply,
+                action_revision,
                 id,
                 app,
                 title,
@@ -627,8 +662,10 @@ impl InnerState {
                 if id.trim().is_empty() {
                     return IncomingEffect::None;
                 }
+                let action_revision = action_revision.filter(|revision| valid_action_revision(revision));
                 let notif = PhoneNotification {
-                    can_reply,
+                    can_reply: can_reply && action_revision.is_some(),
+                    action_revision,
                     id,
                     app: app.chars().take(64).collect(),
                     title: title.chars().take(160).collect(),
@@ -697,10 +734,11 @@ impl InnerState {
                 }
                 match B64_STD.decode(data_b64.trim()) {
                     Ok(bytes) if self.pending_gallery_fetches.take_clip(session_gen, &id) => self
-                        .apply_incoming_clipboard_image(
+                        .apply_incoming_clipboard_image_at(
                             &serde_json::json!({"source":"gallery"}),
                             bytes,
                             auto_clipboard,
+                            seq,
                         ),
                     Ok(bytes) => match validate_image_magic(&bytes) {
                         Some((_mime, ext)) => IncomingEffect::SaveGalleryFile {
@@ -859,11 +897,32 @@ impl InnerState {
     }
 }
 
+fn valid_action_revision(revision: &str) -> bool {
+    !revision.is_empty() && revision.len() <= 128
+        && revision.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+fn reply_revision_matches(notifications: &[PhoneNotification], id: &str, revision: Option<&str>) -> bool {
+    revision.filter(|r| valid_action_revision(r)).is_some_and(|r| {
+        notifications.iter().any(|n| n.id == id && n.can_reply && n.action_revision.as_deref() == Some(r))
+    })
+}
+
 pub(crate) fn send_action(
     app: &AppHandle,
     action: &str,
     id: &str,
     text: &str,
+) -> Result<(), String> {
+    send_action_with_revision(app, action, id, text, None)
+}
+
+fn send_action_with_revision(
+    app: &AppHandle,
+    action: &str,
+    id: &str,
+    text: &str,
+    action_revision: Option<&str>,
 ) -> Result<(), String> {
     if !crate::shelf::config(app).phone_bridge_enabled || crate::safe_mode::active() {
         return Err("Phone actions unavailable".into());
@@ -894,13 +953,14 @@ pub(crate) fn send_action(
         );
         let msg = match action {
             "notification_reply" => {
-                if !g.notifications.iter().any(|n| n.id == id && n.can_reply) {
-                    return Err("Reply unavailable".into());
+                if !reply_revision_matches(&g.notifications, id, action_revision) {
+                    return Err("Notification changed or reply unavailable".into());
                 }
                 BridgeMessage::NotificationReply {
                     op_id,
                     id: id.into(),
                     text: continuity::reply_text(text)?,
+                    action_revision: action_revision.map(str::to_owned),
                 }
             }
             "open_on_phone" => continuity::outbound_link(op_id, text.trim())?,
@@ -1079,14 +1139,26 @@ pub(crate) fn emit_state(app: &AppHandle, inner: &Arc<Mutex<InnerState>>) {
         let _ = app.emit_to(target, "phone:updated", &snap);
         let _ = app.emit_to(target, "phone:state", &snap);
     }
-    let _ = app.emit_to("taskbar-island", "phone:count", snap.notifications.len());
+}
+
+#[cfg(windows)]
+pub(crate) fn clipboard_image_for_drag(app: &AppHandle, id: &str) -> Result<Arc<Vec<u8>>, String> {
+    if crate::safe_mode::active() { return Err("Safe Mode is active".into()); }
+    let bridge = app.state::<PhoneBridge>();
+    let guard = bridge.inner.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.clipboard.find_for_copy(Some(id)) {
+        Some(PhoneClipboardEntry::Image { bytes, .. }) => Ok(bytes),
+        _ => Err("Phone screenshot unavailable".into()),
+    }
 }
 
 fn paste_entry_restore_safe(
     app: &AppHandle,
     entry: PhoneClipboardEntry,
     phone_name: &str,
+    target: usize,
 ) -> Result<(), String> {
+    if crate::safe_mode::active() { return Err("Safe Mode is active".into()); }
     let preview = match &entry {
         PhoneClipboardEntry::Text {
             sensitive: true, ..
@@ -1115,13 +1187,14 @@ fn paste_entry_restore_safe(
                 crate::platform::windows::transfer::PastePayload::Image(bytes, dib)
             }
         };
-        crate::platform::windows::transfer::paste_restore_safe(payload)?;
+        crate::platform::windows::transfer::paste_restore_safe(payload, target)?;
     }
     #[cfg(not(windows))]
     {
-        let _ = entry;
+        let _ = (entry, target);
         return Err("Restore-safe paste requires Windows".into());
     }
+    if !crate::safe_mode::active() {
     let _ = app.emit_to("notch",
         "phone:toast",
         serde_json::json!({
@@ -1131,11 +1204,12 @@ fn paste_entry_restore_safe(
             "timestamp": unix_now(),
         }),
     );
+    }
     Ok(())
 }
 
 #[cfg(windows)]
-pub(crate) fn push_selection(app: &AppHandle) -> Result<(), String> {
+pub(crate) fn push_selection(app: &AppHandle, target: usize) -> Result<(), String> {
     let bridge = app.state::<PhoneBridge>();
     let settings = crate::shelf::config(app);
     if !settings.phone_bridge_enabled
@@ -1154,7 +1228,7 @@ pub(crate) fn push_selection(app: &AppHandle) -> Result<(), String> {
         }
         g.session_generation
     };
-    let text = crate::platform::windows::transfer::selection_text()?;
+    let text = crate::platform::windows::transfer::selection_text(target)?;
     if text.len() > MAX_CLIPBOARD_BYTES {
         return Err("Selection too large".into());
     }
@@ -1193,7 +1267,7 @@ pub(crate) fn push_selection(app: &AppHandle) -> Result<(), String> {
 
 /// Invoked from the Windows `Ctrl+Shift+V` global hotkey thread.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn paste_latest_from_hotkey(app: &AppHandle) {
+pub fn paste_latest_from_hotkey(app: &AppHandle, target: usize) {
     let settings = crate::shelf::config(app);
     if !settings.phone_bridge_enabled || !settings.phone_clipboard_hotkeys_enabled {
         return;
@@ -1212,7 +1286,7 @@ pub fn paste_latest_from_hotkey(app: &AppHandle) {
         )
     };
     if let Some(item) = entry {
-        if let Err(reason) = paste_entry_restore_safe(app, item, &phone_name) {
+        if let Err(reason) = paste_entry_restore_safe(app, item, &phone_name, target) {
             let _=app.emit_to("notch","phone:toast",serde_json::json!({
                 "title":"Phone paste failed","text":reason,"source":"phone","timestamp":unix_now()
             }));
@@ -1387,11 +1461,17 @@ pub async fn phone_bridge_action(
     id: Option<String>,
     text: Option<String>,
     offset: Option<u32>,
+    action_revision: Option<String>,
 ) -> Result<PhoneBridgeSnapshot, String> {
     check_window(&window)?;
     let cfg = crate::shelf::config(&app);
     let bridge = app.state::<PhoneBridge>();
     let act = action.trim().to_ascii_lowercase();
+    // Actions exposing clipboard, notification, photo or handoff content must
+    // not remain reachable via a stale button or explicit IPC while sharing.
+    if crate::safe_mode::active() && !matches!(act.as_str(), "snapshot" | "get" | "stop_pairing") {
+        return Err("Phone content is hidden in Screen-Share Safe Mode".into());
+    }
     let lease_owner = window.label().to_string();
     let include_pairing = matches!(window.label(), "notch" | "settings");
 
@@ -1533,11 +1613,12 @@ pub async fn phone_bridge_action(
             let handle = app.clone();
             let name = act.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                send_action(
+                send_action_with_revision(
                     &handle,
                     &name,
                     &id.unwrap_or_default(),
                     &text.unwrap_or_default(),
+                    action_revision.as_deref(),
                 )
             })
             .await
@@ -1621,17 +1702,17 @@ pub async fn phone_bridge_action(
             #[cfg(windows)]
             {
                 match entry {
-                    PhoneClipboardEntry::Text { text, .. } => {
-                        crate::platform::windows::transfer::mirror(text.as_bytes(), None, None)?;
+                    PhoneClipboardEntry::Text { text, sensitive, .. } => {
+                        crate::platform::windows::transfer::mirror(text.as_bytes(), None, None, sensitive)?;
                     }
-                    PhoneClipboardEntry::Image { bytes, dib, .. } => {
+                    PhoneClipboardEntry::Image { bytes, dib, sensitive, .. } => {
                         let pixels = match dib {
                             Some(d) => d,
                             None => validate_clipboard_image(&bytes)
                                 .and_then(|v| v.dib)
                                 .ok_or("Invalid phone image")?,
                         };
-                        crate::platform::windows::transfer::mirror(&bytes, Some(&pixels), None)?;
+                        crate::platform::windows::transfer::mirror(&bytes, Some(&pixels), None, sensitive)?;
                     }
                 }
             }
@@ -1649,7 +1730,11 @@ pub async fn phone_bridge_action(
                 )
             };
             let entry = entry.ok_or_else(|| "No phone clipboard item to paste".to_string())?;
-            paste_entry_restore_safe(&app, entry, &phone_name)?;
+            #[cfg(windows)]
+            let target = crate::platform::windows::transfer::foreground_id();
+            #[cfg(not(windows))]
+            let target = 0;
+            paste_entry_restore_safe(&app, entry, &phone_name, target)?;
         }
         "remove_phone_clipboard" => {
             let target_id = id.ok_or_else(|| "Clipboard entry id required".to_string())?;
@@ -1812,9 +1897,8 @@ pub async fn phone_bridge_action(
         _ => return Err(format!("Unsupported phone_bridge action: {action}")),
     }
 
-    let snap = bridge.snapshot(cfg.phone_bridge_enabled, include_pairing);
     emit_state(&app, &bridge.inner);
-    Ok(snap)
+    Ok(bridge.snapshot(cfg.phone_bridge_enabled, include_pairing))
 }
 
 #[tauri::command]
@@ -2457,6 +2541,7 @@ mod tests {
                 1,
                 BridgeMessage::NotificationPost {
                     can_reply: true,
+                    action_revision: Some(format!("revision-{id}")),
                     id: id.into(),
                     app: "Chat".into(),
                     title: "Msg".into(),
@@ -2594,6 +2679,19 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), Err("expired".into()));
     }
     #[test]
+    fn stale_notification_revision_cannot_target_reused_id() {
+        let n = PhoneNotification {
+            id: "reused".into(), can_reply: true, action_revision: Some("rev-new".into()),
+            app: "Chat".into(), title: String::new(), text: String::new(), timestamp: 1,
+            icon_b64: None, accent_hex: None,
+        };
+        assert!(reply_revision_matches(std::slice::from_ref(&n), "reused", Some("rev-new")));
+        assert!(!reply_revision_matches(std::slice::from_ref(&n), "reused", Some("rev-old")));
+        assert!(!reply_revision_matches(std::slice::from_ref(&n), "reused", None));
+        assert!(!reply_revision_matches(std::slice::from_ref(&n), "different", Some("rev-new")));
+    }
+
+    #[test]
     fn reply_wire() {
         let legacy:BridgeMessage=serde_json::from_value(serde_json::json!({"type":"notification_post","app":"Chat","id":"1","text":"Hello","title":"Sam","timestamp":1})).unwrap();
         assert!(matches!(
@@ -2605,6 +2703,7 @@ mod tests {
         ));
         for raw in [
             serde_json::json!({"type":"notification_reply","id":"n","op_id":"r","text":"hello"}),
+            serde_json::json!({"type":"notification_reply","id":"n","op_id":"r","text":"hello","action_revision":"rev-123"}),
             serde_json::json!({"type":"notification_reply_ack","id":"n","op_id":"r","ok":true}),
         ] {
             let msg: BridgeMessage = serde_json::from_value(raw.clone()).unwrap();
@@ -2856,6 +2955,23 @@ mod tests {
     }
 
     #[test]
+    fn marked_sensitive_image_keeps_private_thumbnail_out_of_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bridge = PhoneBridge::load(tmp.path());
+        let mut state = bridge.inner.lock().unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(2, 3).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let effect = state.apply_incoming_clipboard_image(
+            &serde_json::json!({"type":"clipboard_image","op_id":"sensitive-image","timestamp":1,"sensitive":true}),
+            png.into_inner(),
+            true,
+        );
+        assert!(matches!(effect, IncomingEffect::ClipboardImage { sensitive:true, auto_copy:true, .. }));
+        assert!(state.clipboard.last_clipboard.as_ref().unwrap().sensitive);
+        assert!(matches!(state.clipboard.history.first(), Some(PhoneClipboardEntry::Image { sensitive:true, thumb_data_url, .. }) if thumb_data_url.is_empty()));
+    }
+
+    #[test]
     fn phone_clipboard_vault_text_image_validation_and_bounds() {
         let tmp = tempfile::tempdir().unwrap();
         let bridge = PhoneBridge::load(tmp.path());
@@ -2927,6 +3043,7 @@ mod tests {
                 thumb_data_url: String::new(),
                 timestamp: 400 + i,
                 source: "screenshot".into(),
+                sensitive: false,
                 direction: "from_phone".into(),
             });
         }

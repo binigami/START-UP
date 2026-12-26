@@ -212,7 +212,9 @@ fn win_size(value: &str, unit: &str) -> Option<u64> {
         "gb" | "gib" => 1073741824.,
         _ => return None,
     };
-    (0. ..=1_000_000_000.).contains(&n).then_some((n * multiplier) as u64)
+    (0. ..=1_000_000_000.)
+        .contains(&n)
+        .then_some((n * multiplier) as u64)
 }
 fn winget_tick(s: &str) -> Option<PackageTick> {
     for line in s.rsplit(['\n', '\r']) {
@@ -275,13 +277,17 @@ pub(super) fn office(action: &str, c: &AtomicBool, send: &impl Fn(Progress)) -> 
     let mut last = None;
     let t = Instant::now();
     loop {
+        if super::STOPPING.load(std::sync::atomic::Ordering::Acquire) {
+            // Let Windows Installer finish independently on app exit.
+            return Err("Closing engine manager.".into());
+        }
         if cancelled(c).is_err() {
             stop(&mut child);
-            return Err("Cancelled the WinGet request. If Windows Installer was already open, check its prompt, then Re-check.".into());
+            return Err("Cancelled the WinGet request. Windows Installer may still finish independently; check its prompt, then Check again.".into());
         }
         if t.elapsed() > Duration::from_secs(1800) {
             stop(&mut child);
-            return Err("Windows App Installer timed out. Check its prompt or choose Open Official Download.".into());
+            return Err("Windows App Installer timed out. Check its prompt or choose Manual Install on Website.".into());
         }
         for tick in rx.try_iter() {
             if last.as_ref() != Some(&tick) {
@@ -302,7 +308,7 @@ pub(super) fn office(action: &str, c: &AtomicBool, send: &impl Fn(Progress)) -> 
                 last = Some(tick);
             }
         }
-        match child.try_wait(){Ok(Some(s)) if s.success()=>return Ok(()),Ok(Some(s))=>return Err(format!("Windows App Installer stopped ({s}). Check the UAC prompt or choose Open Official Download.")),Ok(None)=>(),Err(e)=>{stop(&mut child);return Err(e.to_string())}}
+        match child.try_wait(){Ok(Some(s)) if s.success()=>return Ok(()),Ok(Some(s))=>return Err(format!("WinGet stopped ({s}; code {}). Check the UAC prompt or choose Manual Install on Website.", s.code().map_or_else(|| "unavailable".into(), |v| format!("0x{:08X}", v as u32)))),Ok(None)=>(),Err(e)=>{stop(&mut child);return Err(e.to_string())}}
         thread::sleep(Duration::from_millis(150));
     }
 }

@@ -13,11 +13,12 @@ Object.assign(state,{wheel_safe_padding_px:8,dock_match_bar_theme:false,performa
 const emptyEngine=()=>({path:null,version:null,bytes:0,managed:false});
 const ms={directory:'C:/Temp/Engines',winget:true,media:emptyEngine(),document:emptyEngine(),progress:null};
 const file=q.has('missing')?{id:'one',engine:'ffmpeg',target:'mp3',source_name:'Movie 1.mp4',count:1,auto_popup:true}:null;
-const qa = window.qa = {state, route:q.has('missing')?'ffmpeg':null, ms,file,runs:0,snapshots:0,
+const qa = window.qa = {state, route:q.has('missing')?'ffmpeg':q.get('route'), ms,file,runs:0,snapshots:0,
   stream(stage,more={}){ms.progress={engine:'ffmpeg',stage,downloaded:4194304,total:8388608,speed:1048576,eta:4,message:'Fixture stage '+stage,...more};this.emit('engine:progress',ms.progress)},
 """).replace("case 'shell_drag': return;",r"""
 case 'shell_drag': return;
-case 'studio_take_route': {const r=qa.route;qa.route=null;return r;}
+case 'studio_take_route': {const r=qa.route;qa.route=null;
+ if(qa.holdRoute){qa.holdRoute=false;await new Promise(res=>qa.releaseRoute=res)}return r;}
 case 'engine_status':return structuredClone(ms);
 case 'performance_tier':return {tier:state.performance_tier==='auto'?'standard':state.performance_tier,interval_ms:1000};
 case 'performance_snapshot':qa.snapshots++;return {tier:'standard',interval_ms:1000,cpu_pct:22.5,ram_pct:50,ram_used:4294967296,ram_total:8589934592,gpu_pct:null,net_down_bps:1024,net_up_bps:500,process_tree_bytes:41943040,host_bytes:10485760,webview_bytes:31457280,other_child_bytes:0,studio_active:true,scope:'Private working set. Fixture.'};
@@ -81,13 +82,17 @@ def engines(page,url,shots):
  open_conversion(page,url);manager=page.get_by_role("region",name="Engine Manager");card=manager.locator('#engine-ffmpeg')
  expect(card).to_contain_text('Needs Media Engine')
  assert not page.evaluate("qa.calls.includes('engine_action')")
- manager.get_by_role('button',name='Change Engine Folder…').click();expect(manager).to_contain_text('D:/Desktop Engines')
- card.get_by_role('button',name='Download & Install').click();expect(card.get_by_role('progressbar')).to_have_attribute('value','50')
+ for label in ['ffmpeg','soffice']:
+  manager.locator('#engine-'+label).get_by_role('button',name='Manual Install on Website').click()
+  expect(manager).to_contain_text('Opened the engine setup guide')
+ assert page.evaluate("qa.ms.media.path===null && qa.ms.document.path===null")
+ manager.get_by_role('button',name='Change Folder…').click();expect(manager).to_contain_text('D:/Desktop Engines')
+ card.get_by_role('button',name='Install Engine').click();expect(card.get_by_role('progressbar')).to_have_attribute('value','50')
  capture(page,shots,'engine-progress')
  card.get_by_role('button',name='Cancel installation').click();expect(card).to_contain_text('Cancelled')
- page.evaluate('qa.failNext=true');card.get_by_role('button',name='Download & Install').click();expect(card.get_by_role('alert')).to_contain_text('Checksum mismatch')
+ page.evaluate('qa.failNext=true');card.get_by_role('button',name='Install Engine').click();expect(card.get_by_role('alert')).to_contain_text('Checksum mismatch')
  card.get_by_role('button',name='Retry').click();page.evaluate('qa.finish()');expect(card).to_contain_text('ffmpeg.exe')
- card.get_by_role('button',name='Uninstall Engine').click();card.get_by_role('button',name='Confirm uninstall').click();expect(card).to_contain_text('Needs Media Engine')
+ card.get_by_role('button',name='Uninstall / Free Space').click();card.get_by_role('button',name='Confirm uninstall').click();expect(card).to_contain_text('Needs Media Engine')
  manager.get_by_role('radiogroup',name='Format visibility').get_by_role('radio',name='Ready only').click()
  for k in ['PNG','PDF']:
   page.get_by_role('button',name='Make sample '+k).click();expect(page.locator('.s101-samples')).to_contain_text('sample.'+k.lower())
@@ -96,10 +101,27 @@ def engines(page,url,shots):
 def cold_queue(page,url,shots):
  page.goto(url+'/settings.html?shell&missing');card=page.locator('#engine-ffmpeg');expect(card).to_be_focused();expect(page.locator('.s101-queue')).to_contain_text('Movie 1.mp4')
  capture(page,shots,'drop-needs-media')
- card.get_by_role('button',name='Download & Install').click();s9.baseline.wait_js(page,"qa.ms.progress?.stage==='downloading'");page.evaluate('qa.finish()')
+ card.get_by_role('button',name='Install Engine').click();s9.baseline.wait_js(page,"qa.ms.progress?.stage==='downloading'");page.evaluate('qa.finish()')
  expect(page.locator('.s101-queue')).to_have_count(0);assert page.evaluate('qa.runs')==1
  page.evaluate("""()=>{qa.file={id:'two',source_name:'New.mp4',target:'mp3',engine:'ffmpeg',count:1};qa.emit('conversion:pending',qa.file)}""")
  page.get_by_role('button',name='Not Now').click();expect(page.locator('.s101-queue')).to_have_count(0);assert page.evaluate('qa.runs')==1
+
+def deep_links(page,url,shots):
+ page.goto(url+'/settings.html?shell&route=engines')
+ expect(page.locator('#engine-engines')).to_be_focused()
+ assert not page.evaluate("qa.calls.includes('engine_action')")
+ # A native notification wakes the consumer; only the route taken via IPC
+ # is authoritative. Hold the first response while a newer route is queued.
+ page.evaluate("""()=>{qa.holdRoute=true;qa.route='ffmpeg';qa.emit('studio:navigate','engines')}""")
+ s9.baseline.wait_js(page,'typeof qa.releaseRoute==="function"')
+ page.evaluate("""()=>{qa.route='soffice';qa.emit('studio:navigate','ffmpeg');qa.releaseRoute()}""")
+ expect(page.locator('#engine-soffice')).to_be_focused()
+ assert not page.evaluate("qa.calls.includes('engine_action')")
+ # Unknown native route is ignored rather than causing a navigation/install.
+ page.evaluate("""()=>{qa.route='--install';qa.emit('studio:navigate','--install')}""")
+ s9.baseline.wait_js(page,'qa.route===null')
+ expect(page.locator('#engine-soffice')).to_be_focused()
+ capture(page,shots,'deep-link-libreoffice')
 
 def proof(page,url,shots):
  s9.ready(page,url,'settings.html?shell');assert page.evaluate('qa.snapshots')==0
@@ -129,7 +151,7 @@ def main():
    for w,h in s9.baseline.SIZES:
     d=op.screenshots/f'{w}x{h}' if op.screenshots else None
     if d:d.mkdir(parents=True,exist_ok=True)
-    for case in (presets,engines,cold_queue,proof,reopen):
+    for case in (presets,engines,cold_queue,deep_links,proof,reopen):
      ctx=browser.new_context(viewport={'width':w,'height':h},permissions=['clipboard-read','clipboard-write'])
      ctx.add_init_script(MOCK);p=ctx.new_page();errors=[]
      p.on('console',lambda m:errors.append(m.text) if m.type=='error' else None)

@@ -4,6 +4,11 @@ static SAFE: AtomicBool = AtomicBool::new(false);
 pub fn active() -> bool {
     SAFE.load(Ordering::Acquire)
 }
+
+fn toggle_allowed(label: &str) -> bool {
+    matches!(label, "notch" | "settings")
+}
+
 #[tauri::command]
 pub fn safe_mode(
     window: tauri::WebviewWindow,
@@ -11,23 +16,35 @@ pub fn safe_mode(
     enabled: Option<bool>,
 ) -> Result<bool, String> {
     if let Some(value) = enabled {
-        if !matches!(window.label(), "notch" | "settings") {
-            return Err("Quick Tools required".into());
+        if !toggle_allowed(window.label()) {
+            return Err("Quick Tools or Settings required".into());
         }
         SAFE.store(value, Ordering::Release);
-        app.emit("privacy:changed", value)
-            .map_err(crate::shelf::error)?;
+        if value {crate::studio::clear_external(&app);}
+        crate::conversion::publish_pending(&app);
+        // Notify every renderer immediately, including the QR/settings view.
+        let event_result = app.emit("privacy:changed", value);
+        if value {
+            // Revocation must run even if an event cannot be delivered.
+            crate::guest_drop::stop(&app);
+            crate::conversion::invalidate(&app, crate::features::notch::positioning::Shell::Bar);
+            crate::conversion::invalidate(&app, crate::features::notch::positioning::Shell::Dock);
+        }
+        event_result.map_err(crate::shelf::error)?;
     }
     Ok(active())
 }
-#[test]
-fn reversible() {
-    let before = [true, false, true];
-    for on in [true, false] {
-        SAFE.store(on, Ordering::Release);
-        assert_eq!(
-            before.map(|v| v && !active()),
-            if on { [false; 3] } else { before }
-        );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_mode_only_notch_and_settings_may_toggle() {
+        assert!(toggle_allowed("notch"));
+        assert!(toggle_allowed("settings"));
+        for label in ["dock", "start-drawer", "taskbar-island", "", "wallpaper"] {
+            assert!(!toggle_allowed(label));
+        }
     }
 }

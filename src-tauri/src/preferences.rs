@@ -100,6 +100,7 @@ fn widgets_changed(a: &Settings, b: &Settings) -> bool {
 
 fn taskbar_changed(a: &Settings, b: &Settings) -> bool {
     a.taskbar_enabled != b.taskbar_enabled
+        || a.taskbar_integration != b.taskbar_integration
         || a.taskbar_mode != b.taskbar_mode
         || a.taskbar_slim_indicator_visible != b.taskbar_slim_indicator_visible
         || a.taskbar_notification_action != b.taskbar_notification_action

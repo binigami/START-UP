@@ -96,22 +96,21 @@ pub struct ClipboardVault {
 pub struct SyncState {
     last_applied_hash: String,
     last_applied_seq: Option<u32>,
-    last_phone: String,
-    seen: std::collections::VecDeque<(String, u64)>,
+    // Modern peers supply a unique op_id; legacy messages fall back to hash + timestamp.
+    seen: std::collections::VecDeque<(Option<String>, String, u64)>,
 }
 impl SyncState {
-    // None acknowledges a replay without moving it ahead of a newer vault item.
-    // A reflected PC write must not displace the last genuine phone hash.
-    pub fn receive(&mut self, hash: &str, ts: u64, unified: bool) -> Option<bool> {
-        if (unified && self.last_applied_hash == hash)
-            || self.last_phone == hash
-            || self.seen.iter().any(|(h, t)| h == hash && ts <= *t)
-        {
+    // Do not confuse a repeated *value* with a replay of the same operation.
+    pub fn receive(&mut self, hash: &str, ts: u64, op_id: Option<&str>, unified: bool) -> Option<bool> {
+        let op_id = op_id.filter(|id| !id.is_empty() && id.len() <= 128);
+        if self.seen.iter().any(|(old_id, old_hash, old_ts)| match op_id {
+            Some(id) => old_id.as_deref() == Some(id) && old_hash == hash,
+            None => old_id.is_none() && old_hash == hash && ts <= *old_ts,
+        }) {
             return None;
         }
-        self.last_phone = hash.into();
-        self.seen.push_back((hash.into(), ts));
-        if self.seen.len() > 32 {
+        self.seen.push_back((op_id.map(str::to_owned), hash.into(), ts));
+        if self.seen.len() > 128 {
             self.seen.pop_front();
         }
         Some(unified)
@@ -121,6 +120,7 @@ impl SyncState {
         self.last_applied_seq = Some(seq);
     }
     pub fn pc(&mut self, hash: String, seq: u32) -> bool {
+        // The watcher already filters our exact Windows sequence and burst duplicates.
         let new = self.last_applied_seq != Some(seq) && self.last_applied_hash != hash;
         self.applied(hash, seq);
         new
@@ -131,33 +131,32 @@ fn separate_keeps_pc_unchanged() {
     let mut s = SyncState::default();
     s.applied("pc".into(), 7);
     for hash in ["text", "screenshot"] {
-        assert_eq!(s.receive(hash, 1, false), Some(false));
+        assert_eq!(s.receive(hash, 1, None, false), Some(false));
     }
     assert_eq!(s.last_applied_seq, Some(7));
     assert_eq!(s.last_applied_hash, "pc");
 }
 #[test]
-fn reconnect_cannot_reapply_old_link() {
+fn reconnect_cannot_reapply_old_link_but_fresh_repeat_is_valid() {
     let mut s = SyncState::default();
-    assert_eq!(s.receive("link", 2, true), Some(true));
+    assert_eq!(s.receive("link", 2, Some("op1"), true), Some(true));
     s.applied("link".into(), 10);
     assert!(s.pc("pc".into(), 11));
-    assert_eq!(s.receive("pc", 3, true), None);
-    assert_eq!(s.receive("link", 4, true), None);
-    assert_eq!(s.last_applied_hash, "pc");
+    assert_eq!(s.receive("link", 2, Some("op1"), true), None);
+    assert_eq!(s.receive("link", 4, Some("op2"), true), Some(true));
 }
 #[test]
 fn unified_newest_wins_once() {
     let mut s = SyncState::default();
-    assert_eq!(s.receive("a", 1, true), Some(true));
+    assert_eq!(s.receive("a", 1, None, true), Some(true));
     s.applied("a".into(), 10);
     assert!(!s.pc("a".into(), 10));
     assert!(s.pc("b".into(), 11));
     assert!(!s.pc("b".into(), 12));
-    assert_eq!(s.receive("c", 2, true), Some(true));
+    assert_eq!(s.receive("c", 2, None, true), Some(true));
     s.applied("c".into(), 13);
-    assert_eq!(s.receive("a", 1, true), None);
-    assert_eq!(s.last_applied_hash, "c");
+    assert_eq!(s.receive("a", 1, None, true), None);
+    assert_eq!(s.receive("a", 3, None, true), Some(true));
 }
 impl ClipboardVault {
     pub fn next_clip_id(&mut self) -> String {
@@ -169,6 +168,12 @@ impl ClipboardVault {
         // Keep only the newest decoded bitmap. Older entries retain their compressed originals.
         if let Some(PhoneClipboardEntry::Image { dib, .. }) = self.history.first_mut() {
             *dib = None;
+        }
+        let mut entry = entry;
+        if entry.approx_bytes() > MAX_PHONE_CLIPBOARD_RAM_BYTES {
+            if let PhoneClipboardEntry::Image { dib, .. } = &mut entry {
+                *dib = None;
+            }
         }
         self.history.insert(0, entry);
         while self.history.len() > MAX_PHONE_CLIPBOARD_ITEMS {
@@ -262,12 +267,13 @@ impl ClipboardVault {
                     height,
                     timestamp,
                     direction,
+                    sensitive,
                     ..
                 } => PhoneClipboardItem {
                     id: id.clone(),
                     text: format!("Image {width}x{height}"),
                     timestamp: *timestamp,
-                    sensitive: false,
+                    sensitive: *sensitive,
                     direction: direction.clone(),
                 },
             });
@@ -326,6 +332,7 @@ fn item_and_memory_limits() {
             thumb_data_url: String::new(),
             timestamp: i,
             source: "phone".into(),
+            sensitive: false,
             direction: "in".into(),
         });
     }

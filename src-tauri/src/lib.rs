@@ -83,7 +83,7 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     if saved.widgets_enabled {
         widgets::configure(app, &saved);
     }
-    if saved.taskbar_enabled || saved.start_drawer_enabled {
+    if saved.taskbar_enabled {
         taskbar::configure(app, &saved);
     }
     let desktop = shells::Desktop::start(app, &saved)?;
@@ -152,14 +152,27 @@ async fn export_diagnostics(
 
 pub fn run() {
     #[cfg(windows)]
+    let route = match platform::deep_link::EngineRoute::from_args(std::env::args_os().skip(1)) {
+        Ok(route) => route,
+        Err(()) => return, // Reject the entire external launch, not just an invalid argument.
+    };
+    #[cfg(windows)]
     if !platform::windows::health::first_instance() {
+        if let Some(route) = route {
+            platform::windows::deep_link::forward(route);
+        }
         return;
     }
+    #[cfg(windows)]
+    let mailbox = match platform::windows::deep_link::Mailbox::new() {
+        Ok(mailbox) => Some(mailbox),
+        Err(e) => {
+            eprintln!("[engines] Single-instance navigation unavailable: {e}");
+            None
+        }
+    };
     tauri::Builder::default()
         .on_window_event(|win, event| {
-            if win.label() == "taskbar-island" && matches!(event, tauri::WindowEvent::Destroyed) {
-                taskbar::island_lost(win.app_handle());
-            }
             studio::window_event(win, event);
             if let tauri::WindowEvent::DragDrop(evt) = event {
                 if let Ok(k) = features::notch::positioning::Shell::from_label(win.label()) {
@@ -194,6 +207,7 @@ pub fn run() {
             shelf::shelf_action,
             guest_drop::guest_drop,
             clipboard::clipboard_action,
+            clipboard::clipboard_start_drag,
             focus::focus_action,
             phone_bridge::phone_bridge_state,
             phone_bridge::taskbar_phone_count,
@@ -224,6 +238,7 @@ pub fn run() {
             taskbar::taskbar_island_ready,
             taskbar::taskbar_state,
             taskbar::taskbar_set_alignment,
+            taskbar::taskbar_set_native,
             taskbar::taskbar_revert_now,
             taskbar::taskbar_tray_action,
             taskbar::taskbar_set_slim,
@@ -281,11 +296,28 @@ pub fn run() {
             preferences::settings_save,
             preferences::settings_reset
         ])
-        .setup(|app| {
+        .setup(move |app| {
             start(app.handle()).map_err(|error| {
                 eprintln!("[notch] startup failed: {error}");
-                std::io::Error::other(error).into()
-            })
+                std::io::Error::other(error)
+            })?;
+            #[cfg(windows)]
+            {
+                if let Err(e) = platform::windows::deep_link::register() {
+                    eprintln!("[engines] URL protocol registration unavailable: {e}");
+                }
+                // Apply the cold-start link first, then the pending warm-start
+                // signals from launches that arrived while Tauri was starting.
+                if let Some(route) = route {
+                    platform::windows::deep_link::navigate(app.handle(), route);
+                }
+                if let Some(mailbox) = mailbox {
+                    if let Err(e) = mailbox.start(app.handle()) {
+                        eprintln!("[engines] Cannot start URL navigation receiver: {e}");
+                    }
+                }
+            }
+            Ok(())
         })
         .build(tauri::generate_context!())
         .expect("failed to build Start Up Notch")
@@ -300,6 +332,11 @@ pub fn run() {
                 }
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<conversion::engines::EngineManager>().shutdown();
+                #[cfg(windows)]
+                if let Some(receiver) = app.try_state::<platform::windows::deep_link::Listener>() {
+                    receiver.stop();
+                }
                 taskbar::begin_shutdown();
                 taskbar::restore_native_taskbar_and_workarea_sync(app);
                 power_tools::stop(app);

@@ -3,6 +3,17 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+pub const DEFAULT_TASKBAR_INTEGRATION: &str = "native_styled";
+
+pub fn normalize_taskbar_integration(_raw: &str) -> String {
+    DEFAULT_TASKBAR_INTEGRATION.into()
+}
+
+pub fn taskbar_integration<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let _ = Value::deserialize(d)?;
+    Ok(normalize_taskbar_integration(""))
+}
+
 pub const DEFAULT_TASKBAR_MODE: &str = "floating";
 pub const DEFAULT_TASKBAR_SHAPE: &str = "island";
 pub const DEFAULT_TASKBAR_STYLE: &str = "acrylic";
@@ -63,6 +74,7 @@ pub fn normalize_taskbar_shape(raw: &str) -> String {
 pub fn normalize_taskbar_style(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "clear" => "clear".into(),
+        "translucent" => "translucent".into(),
         "blur" => "blur".into(),
         "acrylic" => "acrylic".into(),
         "opaque" => "opaque".into(),
@@ -235,4 +247,15 @@ pub fn start_drawer_pinned<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Pinned
         return Ok(Vec::new());
     };
     Ok(sanitize_pinned_apps(parsed))
+}
+
+#[cfg(test)]
+mod native_integration_tests {
+    use super::*;
+    #[test]
+    fn legacy_and_malformed_integration_are_native_only() {
+        for raw in ["native_styled", "island_experimental", "floating", "broken", ""] {
+            assert_eq!(normalize_taskbar_integration(raw), "native_styled");
+        }
+    }
 }

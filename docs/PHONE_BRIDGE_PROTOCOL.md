@@ -203,7 +203,7 @@ Both Rust (`phone_bridge::session_crypto::tests::golden_v2_session_crypto_vector
 | `verify_bt_response` | PC ↔ Phone | `bt_ready` (`bool`), `pc_bt_mac` *(optional string)* |
 | `heartbeat` | Phone → PC | `phone_name`, `battery_pct` (`0..=100`), `charging` (`bool`), `transport` (`"wifi" \| "bluetooth" \| "usb"`) |
 | `clipboard_push` | Phone ↔ PC | `text` (UTF-8, max 256 KiB), `sensitive` (boolean, defaults to false, suppresses previews), `timestamp`, `op_id?`. Stored in `ClipboardVault` (max 20 items / 32 MiB RAM); overwrites Windows `Ctrl+V` only when `phone_auto_clipboard == true` (default `false`). |
-| `clipboard_image` *(binary `kind = 0x02`)* | Phone ↔ PC | JSON header `{ "type": "clipboard_image", "op_id", "mime", "width", "height", "timestamp", "source": "screenshot" \| "clipboard" }` + raw PNG/JPEG bytes (`<= 12 MiB`). |
+| `clipboard_image` *(binary `kind = 0x02`)* | Phone ↔ PC | JSON header `{ "type": "clipboard_image", "op_id", "mime", "width", "height", "timestamp", "source": "screenshot" \| "clipboard", "sensitive"? }` + raw PNG/JPEG bytes (`<= 12 MiB`). |
 | `clipboard_ack` | Phone ↔ PC | `ok`, `timestamp`, `op_id?`, `status?`, `preview?` |
 | `notification_post` | Phone → PC | `id` *(preserved verbatim)*, `app`, `title`, `text`, `timestamp`, `icon_b64?` *(PNG/WebP `<= 24 KiB`)*, `accent_hex?` |
 | `notification_dismiss` | PC ↔ Phone | `id` |
@@ -231,7 +231,7 @@ File Beam items belong to one authenticated peer and session generation. The sen
 
 ### PC UI Events (Tauri Internal)
 
-The PC registers `Ctrl+Shift+V` (temporary paste) and `Ctrl+Alt+V` (vault) only when paired and both `phone_bridge_enabled` and `phone_clipboard_hotkeys_enabled` are true. The hotkey preference defaults to true. A temporary paste refuses unsupported formats and snapshots over 128 MiB. Restoration retries while the temporary window owns the clipboard. Unified mode watches Windows independently of local history and ignores self-writes and repeated phone pushes. Gallery clipboard requests use the existing session-bound fetch with a local destination flag. The newest image has a separate in-memory DIB cache until the next item arrives. A sensitive clip retains its explicit item ID but uses a generic peek, tooltip and toast. Ring responses are associated with the pending `op_id`. A lost connection during a call keeps media paused until manual intervention or an authenticated end event.
+The PC registers `Ctrl+Shift+V` (temporary paste) and `Ctrl+Alt+V` (vault) only when paired and both `phone_bridge_enabled` and `phone_clipboard_hotkeys_enabled` are true. The hotkey preference defaults to true. A temporary paste refuses unsupported formats and snapshots over 128 MiB. Restoration retries for at most 750 ms while the temporary window owns the clipboard; failure is reported. Unified mode watches Windows independently of local history, ignores self-writes and deduplicates a bounded recent operation-ID/content-hash history (legacy peers use hash and timestamp). A fresh operation may repeat an older value. Gallery clipboard requests use the existing session-bound fetch with a local destination flag. The newest image has a bounded in-memory DIB cache counted against the clipboard memory budget. The updated Android peer validates inbound PNG/JPEG dimensions and size, publishes a private FileProvider URI to its clipboard, and replies with a correlated clipboard_ack. A sensitive clip retains its explicit item ID but uses a generic peek, tooltip and toast. Ring responses are associated with the pending `op_id`. A lost connection during a call keeps media paused until manual intervention or an authenticated end event.
 
 Only `notch` and `settings` receive full `phone:state` and `phone:updated` snapshots. The taskbar receives a count. Only Settings and Widgets receive private scratchpad text and pinned snippets in settings updates.
 
@@ -246,12 +246,12 @@ Only `notch` and `settings` receive full `phone:state` and `phone:updated` snaps
 
 ## Sprint 31A · Desktop to phone actions (v2)
 
-Use the existing authenticated encrypted JSON channel. No version change or offline retry is required. A missing `can_reply` on `notification_post` means false. Set it to true only while the notification has a usable reply action. The desktop hides replies in Safe Mode.
+Use the existing authenticated encrypted JSON channel. No version change or offline retry is required. A missing `can_reply` on `notification_post` means false. Set it to true only while the notification has a usable reply action. Sprint 32 adds an opaque optional `action_revision` string to each replyable notification; the PC must echo the same revision in `notification_reply`. A missing or stale revision fails closed (legacy phones may still mirror notifications, but replies are unavailable until they are updated). The desktop hides replies in Safe Mode.
 
 | Direction | Example payload |
 | --- | --- |
-| Phone → PC | `{"type":"notification_post","id":"n1","app":"Chat","title":"Sam","text":"Ready?","timestamp":1770000000,"can_reply":true}` |
-| PC → Phone | `{"type":"notification_reply","op_id":"reply-1","id":"n1","text":"Yes"}` |
+| Phone → PC | `{"type":"notification_post","id":"n1","app":"Chat","title":"Sam","text":"Ready?","timestamp":1770000000,"can_reply":true,"action_revision":"rev-123"}` |
+| PC → Phone | `{"type":"notification_reply","op_id":"reply-1","id":"n1","text":"Yes","action_revision":"rev-123"}` |
 | Phone → PC | `{"type":"notification_reply_ack","op_id":"reply-1","id":"n1","ok":true}` |
 | PC → Phone | `{"type":"phone_action","op_id":"phone-2","action":"dial","target":"+923001234567"}` |
 | PC → Phone | `{"type":"phone_action","op_id":"phone-3","action":"whatsapp","target":"+923001234567"}` |

@@ -8,7 +8,7 @@ export const sharePrivacy=(enabled?:boolean)=>invoke<boolean>("safe_mode",{enabl
 
 export type Engine = "ffmpeg" | "soffice";
 export type EngineAction = "install" | "update" | "cancel" | "uninstall" | "official";
-export interface EngineInfo {path:string|null;version:string|null;bytes:number|null;managed:boolean}
+export interface EngineInfo {path:string|null;version:string|null;bytes:number|null;managed:boolean;cleanup_bytes?:number|null}
 export interface EngineProgress {
   engine:Engine; stage:string; downloaded:number; total:number|null; speed:number|null; eta:number|null; message:string
 }

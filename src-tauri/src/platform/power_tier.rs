@@ -203,7 +203,7 @@ fn generation(app: &AppHandle, label: &str) -> u64 {
 fn allowed(label: &str) -> bool {
     matches!(
         label,
-        "notch" | "dock" | "settings" | "wallpaper" | "widgets" | "taskbar-island" | "start-drawer"
+        "notch" | "dock" | "settings" | "wallpaper" | "widgets"
     )
 }
 fn open(window: &WebviewWindow) -> Result<(), String> {
@@ -247,7 +247,7 @@ fn net_delta(a: &Sample, b: &Sample, seconds: f64) -> Option<(f64, f64)> {
             }
         }
     }
-    (count > 0 || (p.is_empty() && n.is_empty())).then(|| (i as f64 / seconds, o as f64 / seconds))
+    (count > 0 || (p.is_empty() && n.is_empty())).then_some((i as f64 / seconds, o as f64 / seconds))
 }
 fn previous(
     app: &AppHandle,

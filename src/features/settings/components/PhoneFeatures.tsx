@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { Patch, Settings } from "../types";
 import { browserPreview } from "../../../services/tauri";
 import {
@@ -16,32 +17,72 @@ function GuestDrop() {
   const [qr, setQr] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [safe, setSafe] = useState(!browserPreview);
+  const state = useRef({ safe: !browserPreview, seq: 0, live: true });
   const refresh = useCallback(async (action: string) => {
+    const z = state.current;
+    if (!z.live || z.safe) return;
+    const ticket = ++z.seq;
     setBusy(true);
     try {
-      setQr(await invoke<string>("guest_drop", { action }));
-      setError("");
+      const value = await invoke<string>("guest_drop", { action });
+      if (z.live && !z.safe && ticket === z.seq) {
+        setQr(value);
+        setError("");
+      }
     } catch (e) {
-      setError(String(e));
+      if (z.live && ticket === z.seq) setError(String(e));
     } finally {
-      setBusy(false);
+      if (z.live && ticket === z.seq) setBusy(false);
     }
   }, []);
   useEffect(() => {
-    if (!browserPreview) void refresh("status");
+    if (browserPreview) return;
+    const z = state.current;
+    z.live = true;
+    let live = true;
+    let revision = 0;
+    let off: (() => void) | undefined;
+    const apply = (active: boolean) => {
+      if (!live) return;
+      z.safe = active;
+      ++z.seq; // a pending start/status must not resurrect a revoked QR
+      setSafe(active);
+      setQr("");
+      setBusy(false);
+      setError("");
+      if (!active) void refresh("status"); // status only, never auto-start
+    };
+    void listen<boolean>("privacy:changed", ({ payload }) => {
+      ++revision;
+      apply(payload === true);
+    }).then(async (unlisten) => {
+      if (!live) { unlisten(); return; }
+      off = unlisten;
+      const rev = revision;
+      const active = await invoke<boolean>("safe_mode", {});
+      if (rev === revision) apply(active);
+    }).catch(() => {}); // remain hidden until privacy status is known
+    return () => {
+      live = false;
+      z.live = false;
+      ++z.seq;
+      off?.();
+    };
   }, [refresh]);
   useEffect(() => {
-    if (!qr || busy) return;
+    if (!qr || busy || safe) return;
     const timer = setTimeout(() => void refresh("status"), 5000);
     return () => clearTimeout(timer);
-  }, [qr, busy, refresh]);
+  }, [qr, busy, safe, refresh]);
   return (
     <section>
       <div className="cv-kicker">GUEST WEB-DROP</div>
       <p>Use trusted Wi-Fi only. Anyone with the QR can upload over unencrypted HTTP to your File Shelf for 10 minutes. Up to 10 files, 100 MiB each.</p>
-      {qr && <SafeQrBox svg={qr} ariaLabel="Scan to upload files" />}
-      <GlassButton disabled={browserPreview || busy} onClick={() => void refresh(qr ? "stop" : "start")}>
-        {qr ? "Stop Session" : "Guest Web-Drop (iPhone / No App)"}
+      {!safe && qr && <SafeQrBox svg={qr} ariaLabel="Scan to upload files" />}
+      {safe && <p role="status">Guest Web-Drop is unavailable in Screen-Share Safe Mode.</p>}
+      <GlassButton disabled={browserPreview || safe || busy} onClick={() => void refresh(qr ? "stop" : "start")}>
+        {qr && !safe ? "Stop Session" : "Guest Web-Drop (iPhone / No App)"}
       </GlassButton>
       {error && <p role="alert">{error}</p>}
     </section>
@@ -112,6 +153,8 @@ function mergePhoneSnapshot(
   prev: PhoneBridgeSnapshot | null,
   next: PhoneBridgeSnapshot,
 ): PhoneBridgeSnapshot {
+  if (prev?.snapshot_revision != null && next.snapshot_revision != null &&
+      next.snapshot_revision < prev.snapshot_revision) return prev;
   const redactedBroadcast =
     next.connection?.status === "unpaired" &&
     !next.qr_svg &&
@@ -336,13 +379,13 @@ export function PhoneFeatures({
         />
         <GlassToggle
           label="Phone clipboard hotkeys"
-          hint="Reserve Ctrl+Shift+V and Ctrl+Alt+V while paired. Enable Ctrl+Shift+C separately in Power Utilities."
+          hint={s.phone_auto_clipboard ? "Unified: Ctrl+V uses your newest Windows clipboard item. Optional Ctrl+Shift+V / Ctrl+Alt+V paste directly from the phone vault while paired." : "Separate: Ctrl+V / Win+V stay native. While paired, opt into Ctrl+Shift+V / Ctrl+Alt+V to paste phone text / screenshots. Push Selection (Ctrl+Shift+C) is separate in Power Utilities."}
           on={s.phone_clipboard_hotkeys_enabled ?? true}
           change={(v) => change({ phone_clipboard_hotkeys_enabled: v })}
         />
         <GlassToggle
           label="Unified Clipboard Sync"
-          hint="OFF (default — Separate) · PC uses Ctrl+V / Win+V. Phone text & screenshots stay separate on Ctrl+Shift+V & Ctrl+Alt+V. ON (Unified — Last Copy Wins) · Your newest copy on either PC or Phone automatically replaces Ctrl+V on both devices."
+          hint={s.phone_auto_clipboard ? "ON (Unified — Last Copy Wins): copies synchronize while connected. Ordinary Ctrl+V pastes the latest Windows clipboard item; phone clips can still be selected from the vault." : "OFF (Separate, default): Windows Ctrl+V / Win+V stay untouched. Use the phone vault, or its opt-in hotkeys, for phone text and screenshots."}
           on={s.phone_auto_clipboard}
           change={(v) => change({ phone_auto_clipboard: v })}
         />

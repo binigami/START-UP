@@ -14,7 +14,7 @@
 ## The one-line mental model
 
 ```
-What the user sees        → public/          (raw static shell, 8 HTML pages: index.html, dock.html, wallpaper.html, widgets.html, start-drawer.html, taskbar-island.html, screen-tools.html, pin-overlay.html)
+What the user sees        → public/          (raw static shell, 6 HTML pages: index.html, dock.html, wallpaper.html, widgets.html, screen-tools.html, pin-overlay.html)
                            settings.html      (React Settings panel entry, at repo root)
                            src/features/     (React Settings app)
                            src/services/      (TS wrappers over the Rust IPC bridge)
@@ -41,8 +41,6 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ dock.html                 floating dock ("orb + radial wheel") window
 │  ├─ wallpaper.html            lazy desktop live wallpaper window (0 MB RAM when disabled)
 │  ├─ widgets.html              lazy single-canvas desktop widgets window (0 MB RAM when disabled)
-│  ├─ start-drawer.html         lazy DWM-blurred Frosted Start Menu window (0 MB RAM when disabled)
-│  ├─ taskbar-island.html       lazy Floating Living-Glass Island Taskbar window (0 MB RAM when disabled)
 │  ├─ screen-tools.html         lazy on-demand Screen Tools overlay (Eyedropper 9×9 loupe, Pixel Ruler, Markup Snip, OCR, Pin Snip; destroyed on finish/Esc)
 │  ├─ pin-overlay.html          ninth entry surface, up to four temporary topmost image references
 │  ├─ vendor/lottie.min.js      [PROTECTED] Lottie runtime — never edit bytes
@@ -57,7 +55,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ surface/                  shell-glass.css, surface-themes.css, shell-motion.css,
 │  │                            living-glass.js/.css, desktop-effects.js/.css,
 │  │                            dock-skins.js/.css, skin-runtime.js/.css, live-video.js/.css,
-│  │                            wallpaper.js/.css, widgets.js/.css, start-drawer.js/.css, taskbar-island.js/.css, pets.js/.css
+│  │                            wallpaper.js/.css, widgets.js/.css, pets.js/.css
 │  └─ icons/                    shell-icons.svg   (shared SVG symbol sheet)
 ├─ src/
 │  ├─ features/settings/   the live React Settings app (components, hooks, css, types)
@@ -69,7 +67,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ Cargo.toml
 │  ├─ capabilities/           default.json for shell surfaces, settings.json for the Settings WebView
 │  ├─ icons/                  multi-resolution icon.ico (16–256 px) + 256×256 icon.png
-│  ├─ nsis/                   hooks.nsh (per-user NSIS post-uninstall HKCU Run cleanup hook)
+│  ├─ nsis/                   hooks.nsh (per-user protocol registration and guarded uninstall cleanup)
 │  ├─ tauri.conf.json         window/CSP/security/build/bundle config (frontendDist = ../dist)
 │  └─ src/                   the Rust crate (see "src-tauri/src/" below)
 ├─ tests/                     Node (.mjs) geometry checks + Chromium/Playwright (.py) suites
@@ -112,9 +110,9 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
   entry **and** the Rust `tauri::WebviewUrl::App("settings.html")` target
   (`src-tauri/src/studio.rs:98`). Moving it would break the build input *and* require
   touching Rust.
-- **Nine HTML entry pages share the output root.** Vite copies the eight static pages
+- **Seven HTML entry pages share the output root.** Vite copies the six static pages
   from `public/` (`index.html`, `dock.html`, `wallpaper.html`, `widgets.html`,
-  `start-drawer.html`, `taskbar-island.html`, `screen-tools.html`, `pin-overlay.html`) and builds the
+  `screen-tools.html`, `pin-overlay.html`) and builds the
   root React entry `settings.html` into the same `dist/` directory.
 - **`public/cat_sleeping.json` and `public/vendor/lottie.min.js` stay at their exact
   root paths** (`git diff --stat` on both must stay empty). `pets.js`'s
@@ -164,12 +162,12 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 │     ├─ screen_tools_fields.rs screen tools preferences, pin opacity & bounded 12-color swatches
 │     ├─ shelf_fields.rs     shelf (Downloads tab, watcher, auto-close) settings
 │     ├─ skin_fields.rs      per-surface mix-and-match skin_slots defaults/deserializer
-│     ├─ taskbar_fields.rs   Windows 11 taskbar glass & Start Drawer settings defaults, clamping & app target validation
+│     ├─ taskbar_fields.rs   Windows 11 taskbar settings defaults, native mode migration and legacy compatibility fields
 │     ├─ wallpaper_fields.rs live wallpaper defaults, bounds, and local media path validator
 │     └─ widget_fields.rs    desktop widgets defaults, placement clamping, 16 KiB scratchpad & pinned snippets
 ├─ preferences.rs settings commands, per-window privacy projection and monitor helpers
 ├─ power_tools.rs Power Utilities settings, shortcut status, timer and shell commands
-├─ inline_calc.rs bounded offline Start search math and unit conversions
+├─ inline_calc.rs bounded offline math and unit conversions (legacy drawer command retained for compatibility)
 ├─ link_cleaner.rs HTTP(S) tracking parameter removal for handoffs and Clipboard Vault
 ├─ pin_overlay.rs  bounded in-memory PNG slots and reference window lifecycle
 ├─ downloads_tray.rs  on-demand Windows Downloads snapshots and token-validated actions
@@ -192,7 +190,7 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ├─ skins/         declarative `.startskin` skin engine (manifest.rs, archive.rs, builtin.rs, pack_gen.rs, mod.rs)
 ├─ wallpaper.rs   lazy Live Wallpaper engine, narrow asset scoping, auto-pause policy & commands
 ├─ widgets.rs     lazy single-WebView Desktop Widgets engine, hit-testing, scratchpad & commands
-├─ taskbar.rs     Floating/Docked Island, Auto-Slim hit testing, ordered pins, window groups, recovery and Start Drawer
+├─ taskbar.rs     Native Windows taskbar/Start preferences, backdrop policy, legacy recovery and retired IPC compatibility
 ├─ shelf.rs       File Shelf, gallery admission, staging outcomes, merge-to-PDF and drag in/out
 ├─ guest_drop.rs  Opt-in ten-minute LAN guest uploads to File Shelf
 ├─ clipboard.rs   Clipboard Vault (session-scoped — no disk persistence)
@@ -208,13 +206,13 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 └─ platform/      OS abstraction
    ├─ windows/  ★ ALL Windows-only Win32/COM/OLE calls live here (no where else)
    │              (adb.rs, audio_mixer.rs, audio_output.rs, autostart.rs, bluetooth.rs, crypto.rs,
-   │               dialog.rs, engine_child.rs, engine_install.rs, health.rs,
+   │               deep_link.rs, dialog.rs, engine_child.rs, engine_install.rs, health.rs,
    │               launcher.rs, media_sessions.rs, net.rs, ocr.rs (offline WinRT recognition), pc_notifications.rs,
    │               phone_hotkeys.rs, power_tools_host.rs, screen_tools.rs, storage.rs, taskbar_host.rs, transfer.rs, wallpaper_host.rs, watchers.rs, widgets_host.rs, window.rs)
-   │              taskbar_host.rs owns AppBar restore, Taskband PIDLs, AppsFolder, icons and deferred Win input.
+   │              taskbar_host.rs owns native Explorer taskbar backdrop updates and reversible registry preferences. deep_link.rs owns per-user protocol registration and validated single-instance handoff.
    │              crypto.rs owns CNG/DPAPI. transfer.rs handles clipboard preservation.
    │              pc_notifications.rs owns UI Automation. adb.rs and net.rs isolate transport helpers.
-   └─ power_tier.rs  engine_install.rs  dialog.rs  storage.rs  engine_child.rs
+   └─ power_tier.rs  engine_install.rs  dialog.rs  storage.rs  engine_child.rs  deep_link.rs
                           launcher.rs
 ```
 
@@ -270,3 +268,5 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 5. Keep all caches/temp off `C:`; keep Windows-only OS calls under
    `src-tauri/src/platform/windows/`; never modify protected assets; never touch
    `.env`/`Files/`/the website repo; never add AI/assistant names or co-author trailers.
+
+- `tests/step32a-privacy-clipboard.py` checks privacy and clipboard behavior on the notch and Dock.

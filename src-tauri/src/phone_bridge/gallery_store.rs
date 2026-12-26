@@ -134,7 +134,20 @@ pub fn write_gallery_noclobber(
     fallback_ts: u64,
 ) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|e| format!("Failed to create gallery folder: {e}"))?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir)
+    // Private staging is not part of the gallery budget scan. Flush bytes before publishing
+    // a unique name; the Shelf will plan victims only after publication and commit its index
+    // before deleting any prior copy.
+    let dir_meta = fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+    if !dir_meta.is_dir() || crate::platform::storage::linked(&dir_meta) {
+        return Err("Invalid gallery directory".into());
+    }
+    let staging = dir.join(".staging");
+    fs::create_dir_all(&staging).map_err(|e| format!("Failed to create gallery staging: {e}"))?;
+    let staging_meta = fs::symlink_metadata(&staging).map_err(|e| e.to_string())?;
+    if !staging_meta.is_dir() || crate::platform::storage::linked(&staging_meta) {
+        return Err("Invalid gallery staging directory".into());
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(&staging)
         .map_err(|e| format!("Failed to create temp gallery file: {e}"))?;
     temp.write_all(bytes)
         .map_err(|e| format!("Failed to write gallery bytes: {e}"))?;
@@ -263,6 +276,10 @@ pub fn persist_temp_noclobber(
     ext: Option<&str>,
 ) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|e| format!("Failed to create destination folder: {e}"))?;
+    let meta = fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+    if !meta.is_dir() || crate::platform::storage::linked(&meta) {
+        return Err("Invalid destination directory".into());
+    }
     for idx in 0u32..10_000 {
         let candidate_name = match (idx, ext) {
             (0, Some(e)) => format!("{stem}.{e}"),
@@ -399,23 +416,53 @@ pub(crate) fn is_direct_managed_file(gallery_dir: &Path, candidate: &Path) -> bo
     meta.is_file() && !crate::platform::storage::linked(&meta)
 }
 
-/// Deletes orphaned app-owned copies inside `phone_gallery/` when they are evicted or
-/// removed from the File Shelf. Strictly ignores any user-owned file outside `phone_gallery/`.
+/// A failed unlink is retried from the durable Shelf index instead of silently forgotten.
+pub(crate) enum Cleanup {
+    Complete,
+    Retry,
+}
+pub(crate) fn cleanup_managed(gallery_dir: &Path, path: &Path) -> Cleanup {
+    let Some(parent) = path.parent() else { return Cleanup::Complete };
+    // A vanished gallery directory has no remaining managed files; a temporary sharing or
+    // access error is different. Reject link/reparse directories even if canonicalization
+    // would otherwise match.
+    match fs::symlink_metadata(gallery_dir) {
+        Ok(meta) if meta.is_dir() && !crate::platform::storage::linked(&meta) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => return Cleanup::Complete,
+        _ => return Cleanup::Retry,
+    }
+    let Ok(canon_dir) = fs::canonicalize(gallery_dir) else { return Cleanup::Retry };
+    match fs::canonicalize(parent) {
+        Ok(canon_parent) if canon_parent == canon_dir => {}
+        Ok(_) => return Cleanup::Complete,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Cleanup::Complete,
+        Err(_) => return Cleanup::Retry,
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && !crate::platform::storage::linked(&meta) => {}
+        Ok(_) => return Cleanup::Complete,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Cleanup::Complete,
+        Err(_) => return Cleanup::Retry,
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Cleanup::Complete,
+        Err(e) if e.kind() == ErrorKind::NotFound => Cleanup::Complete,
+        Err(_) => Cleanup::Retry,
+    }
+}
+
+/// Legacy helper used by regression fixtures; real Shelf mutations journal cleanup first.
+#[cfg(test)]
 pub fn cleanup_removed_shelf_files(gallery_dir: &Path, removed_paths: &[PathBuf]) -> usize {
-    if !gallery_dir.is_dir() {
-        return 0;
-    }
-    let mut deleted = 0usize;
-    for path in removed_paths {
-        if is_direct_managed_file(gallery_dir, path) && fs::remove_file(path).is_ok() {
-            deleted += 1;
-        }
-    }
-    deleted
+    removed_paths.iter().filter(|path| {
+        is_direct_managed_file(gallery_dir, path)
+            && matches!(cleanup_managed(gallery_dir, path), Cleanup::Complete)
+    }).count()
 }
 
 /// Enforces the managed disk cap (default 256 MiB) on `phone_gallery/` by deleting the
 /// oldest non-protected regular files first. Never touches files outside `gallery_dir`.
+#[cfg(test)]
 pub fn reserve_budget(
     dir: &Path,
     max: u64,

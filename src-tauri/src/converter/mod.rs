@@ -223,9 +223,10 @@ fn routes(input: &str, audio: Option<bool>) -> Vec<&'static str> {
         Some(Category::Video) => VIDEO_OUT,
         Some(Category::Audio) => AUDIO,
         Some(Category::Document) => match input {
-            "xlsx" => &[],
+            "xlsx" => &["pdf"],
             "pdf" => &["docx", "pptx", "txt"],
             "docx" | "odt" | "rtf" => &["pdf", "txt"],
+            "pptx" | "odp" => &["pdf", "docx"],
             _ => &["pdf"],
         },
         _ => &[],
@@ -255,6 +256,17 @@ fn choice(input: &str, id: &str, e: &Engines) -> Target {
         {
             (false, "unavailable", "The installed Document Engine lacks its PDF import filter. Install a complete LibreOffice to use this format.")
         }
+        Some(Category::Document)
+            if matches!(input, "pptx" | "odp")
+                && id == "docx"
+                && !e.pdf_writer =>
+        {
+            (
+                false,
+                "unavailable",
+                "The installed Document Engine lacks its PDF import filter. Install a complete LibreOffice to use this format.",
+            )
+        }
         _ if input == "pdf" && id == "docx" => (true, "best_effort", "Best-Effort Layout"),
         _ => (true, "ready", ""),
     };
@@ -264,6 +276,7 @@ fn choice(input: &str, id: &str, e: &Engines) -> Target {
         ("pdf", "docx") => "Text stays editable; complex tables or fonts may shift slightly.",
         ("pdf", "pptx") => "Editable slides via LibreOffice",
         ("pdf", "txt") => "Selectable text only; no OCR",
+        ("pptx", "docx") | ("odp", "docx") => "Each slide becomes a document page; text stays editable.",
         (_, "gif") => "Still image · up to 256 colors",
         ("gif" | "tiff" | "webp", _) if category(input) == Some(Category::Image) => {
             "First image/frame only"
@@ -500,7 +513,32 @@ mod tests {
             && !t.enabled
             && t.status == "needs_media_engine"
             && t.hint.contains("Needs Media Engine")));
+        let xlsx = plan(&[("xlsx", None)], &e, true).unwrap();
+        assert!(xlsx.iter().any(|t| t.id == "pdf" && !t.enabled));
+        for deck in ["pptx", "odp"] {
+            let targets = plan(&[(deck, None)], &e, true).unwrap();
+            let pdf = targets.iter().find(|t| t.id == "pdf").unwrap();
+            let docx = targets.iter().find(|t| t.id == "docx").unwrap();
+            assert!(!pdf.enabled, "pdf must require the document engine");
+            assert_eq!(pdf.status, "needs_document_engine");
+            assert!(!docx.enabled, "docx target must require the document engine");
+            assert!(docx.hint.contains("Each slide becomes a document page"));
+            let ready = Engines {
+                soffice: Some(PathBuf::from("x")),
+                pdf_writer: true,
+                ..Engines::default()
+            };
+            let ready_targets = plan(&[(deck, None)], &ready, true).unwrap();
+            let ready_pdf = ready_targets.iter().find(|t| t.id == "pdf").unwrap();
+            let ready_docx = ready_targets
+                .iter()
+                .find(|t| t.id == "docx")
+                .unwrap();
+            assert!(ready_pdf.enabled, "pdf target must enable with a document engine");
+            assert!(ready_docx.enabled, "docx target must enable once the writer filter exists");
+        }
         let pdf = preview("PDF", &e, true).unwrap();
+        assert!(pdf.iter().all(|t| t.id != "xlsx"));
         assert!(pdf.iter().any(|t| t.id == "split_images" && t.enabled));
         assert!(pdf.iter().any(|t| t.id == "docx" && !t.enabled));
         assert!(preview("PDF", &e, false)

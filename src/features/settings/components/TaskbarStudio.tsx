@@ -1,471 +1,244 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { BUILTIN_SKINS, defaultSkinSlots, skinsApi } from "../../../services/skins";
 import { browserPreview } from "../../../services/tauri";
 import {
   taskbarApi,
-  type TaskbarAlignment,
-  type TaskbarIconStyle,
-  type TaskbarMode,
-  type TaskbarNotificationAction,
-  type TaskbarShape,
-  type TaskbarState,
+  type NativePreference,
+  type NativePreferences,
   type TaskbarStyle,
 } from "../../../services/taskbar";
 import type { Patch, Settings } from "../types";
 import { GlassButton, GlassToggle, SegmentedPill } from "./Glass";
 import { Icon } from "./Icon";
 
-const MODE_OPTIONS: { id: TaskbarMode; label: string }[] = [
-  { id: "floating", label: "Floating Island" },
-  { id: "docked", label: "Docked Glass" },
-];
-
-const ICON_STYLE_OPTIONS: { id: TaskbarIconStyle; label: string }[] = [
-  { id: "original", label: "Original Colors" },
-  { id: "monochrome", label: "Monochrome" },
-];
-
-const STYLE_OPTIONS: { id: Exclude<TaskbarStyle, "normal">; label: string }[] = [
+const FINISH_OPTIONS: { id: TaskbarStyle; label: string }[] = [
   { id: "clear", label: "Clear" },
+  { id: "translucent", label: "Translucent" },
   { id: "blur", label: "Blur" },
   { id: "acrylic", label: "Acrylic" },
   { id: "opaque", label: "Opaque" },
+  { id: "normal", label: "Windows Default" },
 ];
+const MAX_OPTIONS = [
+  { id: "acrylic", label: "Acrylic" },
+  { id: "opaque", label: "Opaque" },
+  { id: "blur", label: "Blur" },
+] as const;
+const ON_OFF = [[0, "Off"], [1, "On"]] as const;
 
-const ALIGNMENT_OPTIONS: { id: TaskbarAlignment; label: string }[] = [
-  { id: "center", label: "Center" },
-  { id: "left", label: "Left" },
+type Control = {
+  key: NativePreference;
+  label: string;
+  options: readonly (readonly [number, string])[];
+  reset: number;
+};
+const TASKBAR_CONTROLS: Control[] = [
+  { key: "alignment", label: "Taskbar alignment", options: [[0, "Left"], [1, "Center"]], reset: 1 },
+  { key: "auto_hide", label: "Auto-hide taskbar", options: ON_OFF, reset: 0 },
+  { key: "search", label: "Search button", options: [[0, "Hidden"], [1, "Icon"], [2, "Icon + Label"], [3, "Box"]], reset: 3 },
+  { key: "task_view", label: "Task View button", options: ON_OFF, reset: 1 },
+  { key: "widgets", label: "Widgets button", options: ON_OFF, reset: 1 },
 ];
-
-const NOTIFICATION_ACTION_OPTIONS: { id: TaskbarNotificationAction; label: string }[] = [
-  { id: "windows", label: "Windows Panel" },
-  { id: "notch", label: "Notch Panel" },
+const START_CONTROLS: Control[] = [
+  { key: "start_layout", label: "Start layout", options: [[0, "Default"], [1, "More Pins"], [2, "More Recommendations"]], reset: 0 },
+  { key: "recent", label: "Show recently opened items", options: ON_OFF, reset: 1 },
+  { key: "recommendations", label: "Show recommendations / tips", options: ON_OFF, reset: 1 },
 ];
-
-const TINT_SWATCHES = [
-  { hex: "#0d1016", label: "Obsidian" },
-  { hex: "#1c0c12", label: "Crimson Carbon" },
-  { hex: "#1c1528", label: "Twilight Gold" },
-  { hex: "#081911", label: "Emerald Core" },
-  { hex: "#0d1828", label: "Midnight Blue" },
-];
+const CONTROLS = [...TASKBAR_CONTROLS, ...START_CONTROLS];
+const previewPrefs: NativePreferences = {
+  alignment: 1, auto_hide: 0, search: 3, task_view: 1, widgets: 1,
+  start_layout: 0, recent: 1, recommendations: 1, warnings: [],
+};
+const emptyPrefs: NativePreferences = {
+  alignment: null, auto_hide: null, search: null, task_view: null, widgets: null,
+  start_layout: null, recent: null, recommendations: null, warnings: [],
+};
 
 export function TaskbarStudio({
-  s,
-  change,
-  sync,
+  s, change, sync,
 }: {
-  s: Settings;
-  change: Patch;
-  sync?: (snapshot: Partial<Settings>) => void;
+  s: Settings; change: Patch; sync?: (snapshot: Partial<Settings>) => void;
 }) {
-  const [liveState, setLiveState] = useState<TaskbarState | null>(null);
-  const [alignment, setAlignment] = useState<TaskbarAlignment>("center");
+  const [native, setNative] = useState<NativePreferences>(browserPreview ? previewPrefs : emptyPrefs);
+  const [selected, setSelected] = useState<NativePreference[]>([]);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const generation = useRef(0);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [backdropError, setBackdropError] = useState<string | null>(null);
 
+  async function refresh() {
+    if (browserPreview) return;
+    const request = ++generation.current;
+    try {
+      const st = await taskbarApi.state();
+      if (st && request === generation.current) {
+        setNative(st.native);
+        setBackdropError(st.error);
+      }
+    } catch (e) {
+      if (request === generation.current) setError(String(e));
+    }
+  }
   useEffect(() => {
-    let mounted = true;
-    void taskbarApi.state().then((st) => {
-      if (!mounted || !st) return;
-      setLiveState(st);
-      setAlignment(st.alignment);
-    });
-    const un = taskbarApi
-      .subscribeUpdated((st) => {
-        if (!mounted) return;
-        setLiveState(st);
-        setAlignment(st.alignment);
-      })
-      .catch(() => () => {});
-    return () => {
-      mounted = false;
-      void un.then((f) => f());
-    };
-  }, []);
+    void refresh();
+    // Native styling is debounced. Re-read once after a settings change, not
+    // via an always-running polling timer.
+    const id = window.setTimeout(() => void refresh(), 800);
+    return () => { generation.current++; window.clearTimeout(id); };
+  }, [s.taskbar_enabled, s.taskbar_style, s.taskbar_opacity, s.taskbar_dynamic_maximized, s.taskbar_maximized_style, s.taskbar_use_skin_tint, s.taskbar_tint_hex, s.skin_slots?.taskbar]);
 
   const skinId = s.skin_slots?.taskbar ?? "default";
   const activeSkin = BUILTIN_SKINS.find((p) => p.id === skinId) ?? BUILTIN_SKINS[0];
+  const activeStyle = s.taskbar_enabled ? s.taskbar_style : "normal";
   const opacityPct = Math.round((s.taskbar_opacity ?? 0.55) * 100);
   const effectiveTint = s.taskbar_use_skin_tint
     ? activeSkin.taskbar?.tint_hex ?? activeSkin.tokens.surface_bg
     : s.taskbar_tint_hex || "#0d1016";
-  const rimAccent = activeSkin.taskbar?.rim_accent ?? activeSkin.tokens.accent;
-  const activeMode: TaskbarMode =
-    s.taskbar_mode === "docked" ? "docked" : "floating";
-  const activeShape: TaskbarShape = activeMode === "docked" ? "docked" : "island";
-  const activeIconStyle: TaskbarIconStyle =
-    s.taskbar_icon_style === "monochrome" ? "monochrome" : "original";
-  const activeNotifAction: TaskbarNotificationAction =
-    s.taskbar_notification_action === "notch" ? "notch" : "windows";
-  const activeStyle: Exclude<TaskbarStyle, "normal"> =
-    s.taskbar_style === "clear" ||
-    s.taskbar_style === "blur" ||
-    s.taskbar_style === "acrylic" ||
-    s.taskbar_style === "opaque"
-      ? s.taskbar_style
-      : "acrylic";
+  const alignment = native.alignment === 0 ? "left" : "center";
+  const previewStyle = {
+    "--tb-tint": effectiveTint,
+    "--tb-alpha": String(s.taskbar_opacity),
+    "--tb-accent": activeSkin.tokens.accent,
+  } as CSSProperties;
 
-  async function onRestoreNative() {
-    setError(null);
-    setStatus(null);
-    if (browserPreview) {
-      change({ taskbar_enabled: false, taskbar_style: "normal" });
-      setStatus("Native Windows taskbar restored.");
-      return;
+  async function setPreference(control: Control, value: number) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true); setStatus(null); setError(null);
+    try {
+      await taskbarApi.setNative(control.key, value);
+      if (browserPreview) setNative((old) => ({ ...old, [control.key]: value }));
+      setStatus(browserPreview ? `${control.label} preview updated.` : `${control.label} saved to Windows.`);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      await refresh();
+      busyRef.current = false; setBusy(false);
     }
+  }
+
+  async function restoreDefaults() {
+    if (busyRef.current) return;
+    busyRef.current = true; setBusy(true); setStatus(null); setError(null);
+    const failures: string[] = [];
     try {
       const updated = await taskbarApi.revertNow<Partial<Settings>>();
-      if (updated && typeof updated === "object" && sync) {
-        sync(updated);
-      } else {
-        change({ taskbar_enabled: false, taskbar_style: "normal" });
+      if (updated && sync) sync({taskbar_enabled: updated.taskbar_enabled, taskbar_style: updated.taskbar_style});
+      else change({ taskbar_enabled: false, taskbar_style: "normal" });
+    } catch (e) {
+      failures.push(`Backdrop: ${String(e)}`);
+    }
+    // Preferences persist in Windows; reset only explicitly checked controls.
+    for (const control of CONTROLS.filter(c => selected.includes(c.key))) {
+      try {
+        await taskbarApi.setNative(control.key, control.reset);
+        if (browserPreview) setNative(old => ({ ...old, [control.key]: control.reset }));
+      } catch (e) {
+        failures.push(`${control.label}: ${String(e)}`);
       }
-      setStatus("Native Windows taskbar restored cleanly.");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
     }
+    await refresh();
+    if (failures.length) setError(failures.join(" "));
+    else setStatus("Windows backdrop restored; selected native preferences reset.");
+    busyRef.current = false; setBusy(false);
   }
 
-  async function onSetAlignment(next: TaskbarAlignment) {
+  async function changeSkin(next: string) {
     setError(null);
-    setStatus(null);
-    setAlignment(next);
     if (browserPreview) {
-      setStatus(`Native Windows taskbar alignment preview set to ${next}.`);
+      change({ skin_slots: { ...(s.skin_slots ?? defaultSkinSlots), taskbar: next } });
       return;
     }
     try {
-      const applied = await taskbarApi.setAlignment(next);
-      setAlignment(applied);
-      setStatus(`Windows 11 Taskbar aligned ${applied}.`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
+      const updated = await skinsApi.applySlot("taskbar", next);
+      if (sync) sync({ skin_slots: updated }); else change({ skin_slots: updated });
+    } catch (e) { setError(String(e)); }
   }
 
-  async function onChangeTaskbarSkin(nextSkinId: string) {
-    const nextSlots = { ...(s.skin_slots ?? defaultSkinSlots), taskbar: nextSkinId };
-    if (browserPreview) {
-      change({ skin_slots: nextSlots });
-      return;
-    }
-    try {
-      const updated = await skinsApi.applySlot("taskbar", nextSkinId);
-      if (sync) {
-        sync({ skin_slots: updated });
-      } else {
-        change({ skin_slots: updated });
-      }
-    } catch {
-      change({ skin_slots: nextSlots });
-    }
+  function renderControl(control: Control) {
+    return (
+      <label className="skins-slot-select" key={control.key}>
+        <span>{control.label}</span>
+        <select aria-label={control.label} data-testid={`native-${control.key}`} value={native[control.key] ?? ""} disabled={busy}
+          onChange={(e) => void setPreference(control, Number(e.target.value))}>
+          {native[control.key] == null && <option value="" disabled>Windows default / not reported</option>}
+          {control.options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>
+    );
   }
-
-  async function onPreviewStartDrawer() {
-    setError(null);
-    setStatus(null);
-    if (browserPreview) {
-      setStatus("Start Menu preview opens in the desktop app (or visit /start-drawer.html).");
-      return;
-    }
-    try {
-      await taskbarApi.toggleStartDrawer(true);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  const previewBarStyle = {
-    "--tb-tint": effectiveTint,
-    "--tb-accent": rimAccent,
-    "--tb-opacity": String(s.taskbar_enabled ? s.taskbar_opacity ?? 0.55 : 0.72),
-    "--tb-alpha": String(s.taskbar_enabled ? s.taskbar_opacity ?? 0.55 : 0.72),
-  } as CSSProperties;
 
   return (
     <div className="taskbar-studio" data-testid="taskbar-studio">
       <section className="cv-section">
-        <div className="cv-kicker">LIVING-GLASS TASKBAR</div>
+        <div className="cv-kicker">NATIVE WINDOWS 11</div>
         <div className="wg-studio-head">
-          <div>
-            <h2>Island Taskbar &amp; Frosted Start Menu</h2>
-            <p className="skins-sub">
-              Update-proof Living-Glass Taskbar in Floating Island (notch-style auto-slim) or full-width Docked Glass mode with real full-color app icons and triple-failsafe native restore.
-            </p>
+          <div><h2>Taskbar &amp; Start Customization</h2>
+            <p className="skins-sub">Style the real Windows taskbar on every monitor. Windows keeps its native Start menu, shortcuts, tray and work area.</p>
           </div>
-          <span
-            className={"wg-status-pill " + (s.taskbar_enabled ? "on" : "off")}
-            data-testid="taskbar-status-pill"
-          >
-            {s.taskbar_enabled
-              ? `${activeMode === "docked" ? "Docked" : "Floating"} · ${activeStyle}`
-              : liveState?.native_hidden
-                ? "Restoring..."
-                : "Off · Native"}
+          <span className={"wg-status-pill " + (s.taskbar_enabled ? "on" : "off")} data-testid="taskbar-status-pill">
+            {s.taskbar_enabled ? `Native · ${activeStyle}` : "Off · Windows Default"}
           </span>
         </div>
-
-        <GlassToggle
-          label="Enable Floating Island Taskbar"
-          hint="Launch the Living-Glass Taskbar at the bottom of your primary display (0 MB RAM / 0% CPU when off)"
-          on={s.taskbar_enabled}
-          change={(v) =>
-            change({
-              taskbar_enabled: v,
-              ...(v && s.taskbar_style === "normal" ? { taskbar_style: "acrylic" } : {}),
-            })
-          }
-        />
-
-        <SegmentedPill
-          label="Taskbar Style Mode"
-          options={MODE_OPTIONS}
-          value={activeMode}
-          change={(v) =>
-            change({
-              taskbar_mode: v,
-              taskbar_shape: v === "docked" ? "docked" : "island",
-            })
-          }
-        />
-
-        {activeMode === "floating" && (
-          <>
-            <GlassToggle
-              label="Auto-Slim Bottom Strip (Notch-style)"
-              hint="After 2 seconds of idle, smoothly retract the Floating Island and wake from anywhere along the bottom screen edge while keeping bottom app controls 100% clickable"
-              on={s.taskbar_auto_slim ?? true}
-              change={(v) => change({ taskbar_auto_slim: v })}
-            />
-            {(s.taskbar_auto_slim ?? true) && (
-              <GlassToggle
-                label="Show Resting Bottom Strip"
-                hint="Display the sleek centered resting pill while retracted, or hide it completely for an invisible full-width bottom-edge wake"
-                on={s.taskbar_slim_indicator_visible ?? true}
-                change={(v) => change({ taskbar_slim_indicator_visible: v })}
-              />
-            )}
-            <GlassToggle
-              label="Maximize Windows to Full Screen"
-              hint="Reclaim the hidden native taskbar gap so maximized windows extend all the way to the bottom edge (always restored on disable, mode switch, or exit)"
-              on={s.taskbar_reclaim_work_area ?? true}
-              change={(v) => change({ taskbar_reclaim_work_area: v })}
-            />
-          </>
-        )}
-
-        <SegmentedPill
-          label="Notification Bell Opens"
-          options={NOTIFICATION_ACTION_OPTIONS}
-          value={activeNotifAction}
-          change={(v) => change({ taskbar_notification_action: v })}
-        />
-
-        <SegmentedPill
-          label="App Icons"
-          options={ICON_STYLE_OPTIONS}
-          value={activeIconStyle}
-          change={(v) => change({ taskbar_icon_style: v })}
-        />
-
-        <p>Replaces Windows' taskbar while active</p>
-
-        <GlassToggle
-          label="Cursor Wave Hover"
-          hint="Liquid-glass top-edge wave crest that glides with your pointer across the Taskbar"
-          on={s.taskbar_wave_effect ?? true}
-          change={(v) => change({ taskbar_wave_effect: v })}
-        />
-
-        <GlassToggle
-          label="Show Mini Media"
-          hint="Display miniature album art and Play/Pause control inside the Taskbar"
-          on={s.taskbar_show_media ?? true}
-          change={(v) => change({ taskbar_show_media: v })}
-        />
-
-        <div className="tb-safety-row">
-          <GlassButton
-            onClick={() => void onRestoreNative()}
-            data-testid="taskbar-restore-default"
-          >
-            <Icon name="reset" size={14} />
-            Restore Native Taskbar
-          </GlassButton>
-        </div>
-
-        {error && (
-          <div className="skins-banner error" role="alert" data-testid="taskbar-error">
-            <Icon name="alert" size={14} />
-            <span>{error}</span>
-          </div>
-        )}
-        {status && (
-          <div className="skins-banner ok" role="status" data-testid="taskbar-status">
-            <Icon name="check" size={14} />
-            <span>{status}</span>
-          </div>
-        )}
-      </section>
-
-      <section className="cv-section">
-        <div className="cv-kicker">LIVE TASKBAR PREVIEW · {activeSkin.name.toUpperCase()}</div>
-        <div
-          className="tb-preview-stage"
-          data-testid="taskbar-live-preview"
-          data-mode={activeMode}
-          data-style={s.taskbar_enabled ? activeStyle : "normal"}
-          data-finish={s.taskbar_enabled ? activeStyle : "normal"}
-          data-icon-style={activeIconStyle}
-          data-shape={activeShape}
-          data-alignment={alignment}
-          data-skin={activeSkin.id}
-          style={previewBarStyle}
-        >
-          <div className="tb-preview-wallpaper" aria-hidden="true" />
-          <div
-            className={
-              "tb-preview-bar style-" +
-              (s.taskbar_enabled ? activeStyle : "normal") +
-              " shape-" +
-              activeShape
-            }
-          >
-            <div className={"tb-preview-icons align-" + alignment}>
-              <span className="tb-preview-start" title="Start" />
-              <span className="tb-preview-app color-blue" />
-              <span className="tb-preview-app color-green active" />
-              <span className="tb-preview-app color-amber" />
+        <GlassToggle label="Enable Native Taskbar Styling" hint="Applies a backdrop to Explorer; turning it off restores the original Windows finish."
+          on={s.taskbar_enabled} change={v => change({ taskbar_enabled: v, ...(v && s.taskbar_style === "normal" ? { taskbar_style: "acrylic" } : {}) })}/>
+        <div className="tb-preview-stage" data-testid="taskbar-live-preview" data-style={activeStyle} data-alignment={alignment} style={previewStyle}>
+          <div className="tb-preview-wallpaper" aria-hidden="true"/>
+          <div className={`tb-preview-bar style-${activeStyle} shape-docked`}>
+            <div className={`tb-preview-icons align-${alignment}`}>
+              <span className="tb-preview-start"/><span className="tb-preview-app color-blue"/><span className="tb-preview-app color-green active"/><span className="tb-preview-app color-amber"/>
             </div>
-            <div className="tb-preview-tray">
-              <span>{s.taskbar_enabled ? (activeMode === "docked" ? "DOCKED" : "FLOATING") : "NATIVE"}</span>
-              <span>{s.taskbar_enabled ? `${opacityPct}%` : "100%"}</span>
-            </div>
+            <div className="tb-preview-tray"><span>NATIVE</span><span>{opacityPct}%</span></div>
           </div>
         </div>
-      </section>
-
-      <section className="cv-section">
-        <div className="cv-kicker">GLASS FINISH &amp; SKIN TINT</div>
-        <SegmentedPill
-          label="Taskbar Finish"
-          options={STYLE_OPTIONS}
-          value={activeStyle}
-          change={(v) => change({ taskbar_style: v, taskbar_enabled: true })}
-        />
-
+        <p className="skins-sub">Illustrative preview. Windows build, accessibility settings and graphics drivers may change or reject a backdrop.</p>
+        <SegmentedPill label="Desktop Taskbar Finish" options={FINISH_OPTIONS} value={s.taskbar_style} change={v => change({ taskbar_style: v, taskbar_enabled: v !== "normal" })}/>
+        <GlassToggle label="Dynamic Maximized Finish" hint="Use a different finish on monitors with maximized windows."
+          on={s.taskbar_dynamic_maximized} change={v => change({ taskbar_dynamic_maximized: v })}/>
+        {s.taskbar_dynamic_maximized && <SegmentedPill label="Maximized Window Finish" options={MAX_OPTIONS} value={s.taskbar_maximized_style} change={v => change({ taskbar_maximized_style: v })}/>}
+        <p className="skins-sub">While native Start is open, apply an opaque taskbar for legibility and restore the desktop finish when Start closes.</p>
         <div className="wp-slider-row">
-          <div className="wp-slider-head">
-            <label htmlFor="tb-opacity-slider">Glass Opacity</label>
-            <strong data-testid="taskbar-opacity-value">{opacityPct}%</strong>
-          </div>
-          <input
-            id="tb-opacity-slider"
-            type="range"
-            min={0}
-            max={100}
-            step={1}
-            value={opacityPct}
-            onChange={(e) =>
-              change({ taskbar_opacity: Number(e.target.value) / 100 }, true)
-            }
-          />
-          <small>Controls living-glass translucency for the Island Taskbar and Frosted Start Menu (0%–100%).</small>
+          <div className="wp-slider-head"><label htmlFor="tb-opacity-slider">Tint Opacity</label><strong data-testid="taskbar-opacity-value">{opacityPct}%</strong></div>
+          <input id="tb-opacity-slider" type="range" min={0} max={100} value={opacityPct} onChange={e => change({ taskbar_opacity: Number(e.target.value)/100 }, true)}/>
+          <small>Clear and Opaque use fixed transparency; Translucent, Blur and Acrylic depend on Windows support.</small>
         </div>
-
-        <GlassToggle
-          label="Match Active Skin Tint"
-          hint={`Automatically inherit taskbar tint from the active .startskin Taskbar slot (${activeSkin.name})`}
-          on={s.taskbar_use_skin_tint}
-          change={(v) => change({ taskbar_use_skin_tint: v })}
-        />
-
-        <div className="wg-controls-row">
-          <label className="skins-slot-select">
-            <span>Taskbar Skin Slot</span>
-            <select
-              aria-label="Taskbar skin pack"
-              data-testid="taskbar-skin-select"
-              value={skinId}
-              onChange={(e) => void onChangeTaskbarSkin(e.target.value)}
-            >
-              {BUILTIN_SKINS.map((pack) => (
-                <option key={pack.id} value={pack.id}>
-                  {pack.name}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          {!s.taskbar_use_skin_tint && (
-            <div className="tb-tint-picker">
-              <span>Custom Tint</span>
-              <div className="tb-swatches">
-                {TINT_SWATCHES.map((sw) => (
-                  <button
-                    key={sw.hex}
-                    type="button"
-                    className={"tb-swatch" + (s.taskbar_tint_hex === sw.hex ? " on" : "")}
-                    title={sw.label}
-                    aria-label={`Set tint ${sw.label}`}
-                    style={{ background: sw.hex }}
-                    onClick={() => change({ taskbar_tint_hex: sw.hex })}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
+        <GlassToggle label="Match Active Skin Tint" hint="Inherit tint from the selected Taskbar skin slot." on={s.taskbar_use_skin_tint} change={v => change({ taskbar_use_skin_tint: v })}/>
+        <label className="skins-slot-select"><span>Taskbar skin pack</span>
+          <select aria-label="Taskbar skin pack" data-testid="taskbar-skin-select" value={skinId} onChange={e => void changeSkin(e.target.value)}>
+            {BUILTIN_SKINS.map(pack => <option key={pack.id} value={pack.id}>{pack.name}</option>)}
+          </select>
+        </label>
+        {!s.taskbar_use_skin_tint && <label className="skins-slot-select"><span>Custom Tint</span><input aria-label="Custom Tint" type="color" value={s.taskbar_tint_hex} onChange={e => change({taskbar_tint_hex: e.target.value}, true)}/></label>}
       </section>
-
       <section className="cv-section">
-        <div className="cv-kicker">NATIVE WINDOWS 11 SHELL</div>
-        <SegmentedPill
-          label="Windows 11 Taskbar Alignment"
-          options={ALIGNMENT_OPTIONS}
-          value={alignment}
-          change={(v) => void onSetAlignment(v)}
-        />
+        <div className="cv-kicker">PERSISTENT NATIVE TASKBAR</div>
+        <p className="skins-sub">These settings are written to your Windows user profile, independently of styling. They remain after Start Up exits. Windows may require reopening its Start menu or restarting Explorer to reflect a saved change.</p>
+        {TASKBAR_CONTROLS.map(renderControl)}
       </section>
-
       <section className="cv-section">
-        <div className="cv-kicker">FROSTED LIVING-GLASS START MENU (WIN KEY / ALT+SPACE)</div>
-        <GlassToggle
-          label="Living-Glass Start Menu"
-          hint="Lazy DWM-blurred Start Menu with instant app search, 6-column real app icons, and recent Shelf files (0 MB RAM when off)"
-          on={s.start_drawer_enabled}
-          change={(v) => change({ start_drawer_enabled: v })}
-        />
-
-        {s.start_drawer_enabled && (
-          <>
-            <GlassToggle
-              label="Open with Windows Key (Win)"
-              hint="Tap the solo Windows key to toggle the Living-Glass Start Menu while Win+D, Win+E, Win+R, Win+V, Win+L, and Win+Shift+S stay 100% native"
-              on={s.start_menu_win_key ?? true}
-              change={(v) => change({ start_menu_win_key: v })}
-            />
-            <p>Note: Windows blocks Start-key interception while an Administrator window has focus.</p>
-            <GlassToggle
-              label="Also enable Alt+Space"
-              hint="Keep Alt+Space registered as a secondary keyboard shortcut for opening the Start Menu"
-              on={s.start_menu_alt_space ?? true}
-              change={(v) => change({ start_menu_alt_space: v })}
-            />
-          </>
-        )}
-
-        <div className="wg-action-row">
-          <GlassButton
-            onClick={() => void onPreviewStartDrawer()}
-            data-testid="start-drawer-preview-btn"
-          >
-            <Icon name="spark" size={14} />
-            Open Start Menu Preview
-          </GlassButton>
+        <div className="cv-kicker">PERSISTENT NATIVE START MENU</div>
+        {START_CONTROLS.map(renderControl)}
+        <p className="skins-sub">Available options depend on your Windows version, edition and policies. This does not replace or modify the native Start visual tree.</p>
+      </section>
+      <section className="cv-section">
+        <div className="cv-kicker">RESTORE WINDOWS DEFAULTS</div>
+        <p className="skins-sub">Backdrop is always restored. Choose only the native preferences you want to reset to the defaults shown here; everything else stays unchanged.</p>
+        {CONTROLS.map(control => <label key={control.key} style={{display:"flex", gap:8, alignItems:"center"}}>
+          <input type="checkbox" data-testid={`reset-${control.key}`} checked={selected.includes(control.key)} disabled={busy}
+            onChange={e => setSelected(old => e.target.checked ? [...old,control.key] : old.filter(key => key !== control.key))}/>
+          {control.label} → {control.options.find(([v]) => v === control.reset)?.[1]}
+        </label>)}
+        <div className="tb-safety-row">
+          <GlassButton disabled={busy} onClick={() => void restoreDefaults()} data-testid="taskbar-restore-default"><Icon name="reset" size={14}/>Restore Windows Taskbar &amp; Start Defaults</GlassButton>
+          <GlassButton disabled={busy} onClick={() => void refresh()}>Refresh Windows values</GlassButton>
         </div>
       </section>
+      {backdropError && <div className="skins-banner error" role="alert">{backdropError}</div>}
+      {native.warnings.map(warning => <small key={warning}>{warning}</small>)}
+      {error && <div className="skins-banner error" role="alert" data-testid="taskbar-error">{error}</div>}
+      {status && <div className="skins-banner ok" role="status" data-testid="taskbar-status">{status}</div>}
     </div>
   );
 }

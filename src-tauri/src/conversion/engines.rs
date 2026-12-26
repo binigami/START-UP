@@ -4,7 +4,7 @@ mod store;
 mod transfer;
 use super::{config, lock};
 use crate::{
-    converter::optional::detect,
+    converter::optional::{detect, detect_office},
     platform::engine_install as os,
     preferences::{change, on_main, settings_only},
     settings::Settings,
@@ -18,6 +18,8 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
+    thread,
+    time::{Duration, Instant},
 };
 use store::R;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
@@ -50,6 +52,7 @@ pub struct EngineInfo {
     version: Option<String>,
     bytes: Option<u64>,
     managed: bool,
+    cleanup_bytes: Option<u64>,
 }
 #[derive(Clone, Serialize)]
 pub struct Status {
@@ -62,18 +65,63 @@ pub struct Status {
 #[derive(Default)]
 pub struct EngineManager {
     action: Mutex<Option<(String, Arc<AtomicBool>)>>,
+    checks: Mutex<()>,
+    snapshot: Mutex<Option<Status>>,
     progress: Mutex<Option<Progress>>,
 }
-struct Slot<'a>(&'a EngineManager);
+pub(super) struct Slot<'a>(&'a EngineManager);
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
         *lock(&self.0.action) = None
     }
 }
+struct Mutation<'a>(&'a super::Runtime, AppHandle);
+impl Mutation<'_> {
+    fn reserve<'a>(rt: &'a super::Runtime, app: &AppHandle) -> R<Mutation<'a>> {
+        // The compression size panel can still be probing engine metadata
+        // before the conversion lane is claimed. Use its guard to prevent a
+        // simultaneous direct compression scan and engine mutation.
+        let panels = lock(&rt.compression);
+        if panels.occupied(super::Shell::Bar) || panels.occupied(super::Shell::Dock) {
+            return Err(
+                "Finish or close the open compression panel before changing engines.".into(),
+            );
+        }
+        if rt.busy.swap(true, Ordering::AcqRel) {
+            return Err("Finish the running conversion before changing engines.".into());
+        }
+        drop(panels);
+        Ok(Mutation(rt, app.clone()))
+    }
+}
+impl Drop for Mutation<'_> {
+    fn drop(&mut self) {
+        // Clear cache even on a partial filesystem failure.
+        *lock(&self.0.cache) = None;
+        self.0.busy.store(false, Ordering::Release);
+        super::maybe_resume(&self.1, None);
+    }
+}
+pub(crate) static STOPPING: AtomicBool = AtomicBool::new(false);
 impl EngineManager {
-    fn begin(&self, k: &str) -> R<(Slot<'_>, Arc<AtomicBool>)> {
+    pub fn shutdown(&self) {
+        STOPPING.store(true, Ordering::Release);
+        if let Some((_, c)) = lock(&self.action).as_ref() {
+            c.store(true, Ordering::Release);
+        }
+        for _ in 0..100 {
+            if lock(&self.action).is_none() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    pub(super) fn check_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        lock(&self.checks)
+    }
+    pub(super) fn begin(&self, k: &str) -> R<(Slot<'_>, Arc<AtomicBool>)> {
         let mut lane = lock(&self.action);
-        if lane.is_some() {
+        if lane.is_some() || STOPPING.load(Ordering::Acquire) {
             return Err("Another engine operation is running. Wait or choose Cancel.".into());
         }
         let c = Arc::new(AtomicBool::new(false));
@@ -96,7 +144,7 @@ impl EngineManager {
     }
 }
 fn base(app: &AppHandle, s: &Settings) -> R<PathBuf> {
-    let path = if s.engines_dir.is_empty() {
+    let mut path = if s.engines_dir.is_empty() {
         os::user_engine_dir().unwrap_or(
             app.path()
                 .app_local_data_dir()
@@ -107,6 +155,16 @@ fn base(app: &AppHandle, s: &Settings) -> R<PathBuf> {
         PathBuf::from(&s.engines_dir)
     };
     super::pickers::local_path(&path)?;
+    // Keep an existing pre-Sprint-33 default managed install discoverable,
+    // without moving large files or changing a user's explicit choice.
+    if s.engines_dir.is_empty() && !store::has_managed_files(&path) {
+        if let Some(local_app) = path.parent().and_then(Path::parent) {
+            let legacy = local_app.join("START-UP/engines");
+            if store::has_managed_files(&legacy) {
+                path = legacy;
+            }
+        }
+    }
     Ok(path)
 }
 pub fn resolved_paths(app: &AppHandle, s: &Settings) -> (String, String) {
@@ -192,18 +250,52 @@ fn sum_office(exe: &Path) -> Option<u64> {
     }
     Some(size)
 }
+fn display_path(p: &str) -> String {
+    // Never surface the raw extended-length or UNC-prefixed form in the UI.
+    if let Some(r) = p.strip_prefix(r"\\?\") {
+        if let Some(unc) = r.strip_prefix("UNC\\") {
+            return format!("\\\\{unc}");
+        }
+        return r.to_string();
+    }
+    p.to_string()
+}
+fn media_directory(root: R<PathBuf>) -> String {
+    root.map(|r| display_path(&r.to_string_lossy()))
+        .unwrap_or_else(|e| format!("Media folder unavailable: {e}"))
+}
+#[test]
+fn display_paths_keep_drive_and_unc_roots() {
+    assert_eq!(display_path(r"\\?\C:\Program Files"), r"C:\Program Files");
+    assert_eq!(display_path(r"\\?\UNC\server\files"), r"\\server\files");
+}
+#[test]
+fn invalid_media_folder_is_a_card_warning() {
+    assert_eq!(
+        media_directory(Err("denied".into())),
+        "Media folder unavailable: denied"
+    );
+}
 fn status(app: &AppHandle) -> R<Status> {
     let s = config(app);
-    let root = base(app, &s)?;
+    let root = base(app, &s);
     let (f, l) = resolved_paths(app, &s);
     let found = detect(&f, &l);
-    let own = store::active(&root).and_then(|p| fs::canonicalize(p.join("ffmpeg.exe")).ok());
+    let own = root
+        .as_ref()
+        .ok()
+        .and_then(|r| store::active(r))
+        .and_then(|p| fs::canonicalize(p.join("ffmpeg.exe")).ok());
     let managed =
         own.is_some() && own == found.ffmpeg.as_ref().and_then(|p| fs::canonicalize(p).ok());
+    let residual = root.as_ref().is_ok_and(|r| store::has_managed_files(r));
     let media = EngineInfo {
         managed,
+        cleanup_bytes: (!managed && residual)
+            .then(|| root.as_ref().ok().and_then(|r| store::disk_bytes(r)))
+            .flatten(),
         bytes: if managed {
-            store::disk_bytes(&root)
+            root.as_ref().ok().and_then(|r| store::disk_bytes(r))
         } else {
             found.ffmpeg.as_ref().and_then(|p| {
                 let a = fs::metadata(p).ok()?.len();
@@ -215,16 +307,17 @@ fn status(app: &AppHandle) -> R<Status> {
             })
         },
         version: found.ffmpeg.as_ref().and_then(|p| os::version(p, true)),
-        path: found.ffmpeg.map(|p| p.to_string_lossy().into_owned()),
+        path: found.ffmpeg.map(|p| display_path(&p.to_string_lossy())),
     };
     let document = EngineInfo {
         managed: own_office(app, found.soffice.as_deref()),
+        cleanup_bytes: None,
         bytes: found.soffice.as_ref().and_then(|p| sum_office(p)),
         version: found.soffice.as_ref().and_then(|p| os::version(p, false)),
-        path: found.soffice.map(|p| p.to_string_lossy().into_owned()),
+        path: found.soffice.map(|p| display_path(&p.to_string_lossy())),
     };
     Ok(Status {
-        directory: root.display().to_string(),
+        directory: media_directory(root),
         winget: os::winget().is_some(),
         media,
         document,
@@ -234,9 +327,22 @@ fn status(app: &AppHandle) -> R<Status> {
 #[tauri::command]
 pub async fn engine_status(app: AppHandle, window: WebviewWindow) -> R<Status> {
     settings_only(&window)?;
-    tauri::async_runtime::spawn_blocking(move || status(&app))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let manager = app.state::<EngineManager>();
+        let _check = manager.check_guard();
+        let Ok((_slot, _)) = manager.begin("check") else {
+            let mut last = lock(&manager.snapshot)
+                .clone()
+                .ok_or("An engine operation is running.")?;
+            last.progress = lock(&manager.progress).clone();
+            return Ok(last);
+        };
+        let state = status(&app)?;
+        *lock(&manager.snapshot) = Some(state.clone());
+        Ok(state)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 fn change_folder(
     app: &AppHandle,
@@ -274,10 +380,13 @@ pub async fn engine_pick_directory(app: AppHandle, window: WebviewWindow) -> R<S
     tauri::async_runtime::spawn_blocking(move || {
         let manager = app.state::<EngineManager>();
         let (_slot, c) = manager.begin("storage")?;
+        let rt = app.state::<super::Runtime>();
         let selected = on_main(&app, move |_| os::choose_folder(&window))?;
         if let Some(p) = selected {
+            let mutation = Mutation::reserve(&rt, &app)?;
             let from = base(&app, &config(&app))?;
-            let to = p.join("START-UP/engines");
+            super::pickers::local_path(&p)?;
+            let to = p;
             let value = to
                 .to_str()
                 .ok_or("The selected folder cannot be saved.")?
@@ -300,6 +409,7 @@ pub async fn engine_pick_directory(app: AppHandle, window: WebviewWindow) -> R<S
                 },
                 &c,
             )?;
+            drop(mutation);
             super::engine_available(&app, "ffmpeg");
         }
         status(&app)
@@ -323,10 +433,12 @@ fn media(
         return store::uninstall(root);
     }
     store::safe_dir(root, true)?;
+    let _root_pins = store::pin_existing_dirs(root)?;
     let scratch = tempfile::Builder::new()
         .prefix(".download-")
         .tempdir_in(root)
         .map_err(|e| e.to_string())?;
+    let _scratch_pins = store::pin_existing_dirs(scratch.path())?;
     let sha = scratch.path().join("release.sha256");
     let pkg = scratch.path().join("release.zip");
     send(Progress::new(
@@ -340,13 +452,13 @@ fn media(
     send(Progress::new(
         "ffmpeg",
         "verifying",
-        "Verifying the archive length and publisher SHA-256.",
+        "Verifying SHA-256 against the publisher’s release.",
     ));
     let verified = store::verify(&pkg, digest, c)?;
     send(Progress::new(
         "ffmpeg",
         "extracting",
-        "Installing FFmpeg and FFprobe into local storage.",
+        "Setting up FFmpeg and FFprobe in your local engine folder.",
     ));
     store::install(verified, root, c)?;
     // A managed install explicitly selected here supersedes a stale manual override.
@@ -361,13 +473,12 @@ fn media(
             None,
         )?;
     }
-    super::engine_available(app, "ffmpeg");
     Ok(())
 }
 fn office(app: &AppHandle, action: &str, c: &AtomicBool, send: &impl Fn(Progress)) -> R<()> {
     let s = config(app);
     let (_, l) = resolved_paths(app, &s);
-    let prior = detect("", &l).soffice;
+    let prior = detect_office(&l);
     if action == "uninstall" {
         if !own_office(app, prior.as_deref()) {
             return Err(
@@ -381,25 +492,59 @@ fn office(app: &AppHandle, action: &str, c: &AtomicBool, send: &impl Fn(Progress
         }
         return Ok(());
     }
-    let default_prior = detect("", "").soffice;
+    let default_prior = detect_office("");
     let owned = own_office(app, default_prior.as_deref());
     if action == "install" && prior.is_some() {
-        super::engine_available(app, "soffice");
         return Ok(());
     }
     send(Progress::new(
         "soffice",
         "installing",
-        "Windows App Installer is starting. Review any Windows permission prompt.",
+        "Installing LibreOffice via Windows Package Manager — approve Windows UAC if prompted…",
     ));
     transfer::office(action, c, send)?;
-    let detected = detect("", "").soffice.ok_or(
-        "Windows finished, but LibreOffice was not detected. Choose Locate Existing or Re-check.",
+    // A silent MSI can finish writing LibreOffice a moment after WinGet reports
+    // success, so retry detection briefly instead of failing instantly.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut standard = detect_office("");
+    let detected = loop {
+        let (_, custom) = resolved_paths(app, &config(app));
+        store::cancelled(c)?;
+        let found = standard.clone().or_else(|| {
+            (!custom.is_empty())
+                .then(|| detect_office(&custom))
+                .flatten()
+        });
+        if found.is_some() {
+            break found;
+        }
+        if c.load(Ordering::Acquire) || Instant::now() >= deadline {
+            break None;
+        }
+        for _ in 0..15 {
+            store::cancelled(c)?;
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        store::cancelled(c)?;
+        if Instant::now() >= deadline {
+            break None;
+        }
+        standard = detect_office("");
+    };
+    let detected = detected.ok_or(
+        "Windows finished, but LibreOffice was not detected. Choose Locate soffice.exe or Re-check.",
     )?;
-    if default_prior.is_none() || owned {
-        write_receipt(app, &detected)?;
+    if standard.is_some() && (default_prior.is_none() || owned) {
+        if let Err(e) = write_receipt(app, &detected) {
+            // The installation has succeeded. Do not mark it as app-owned if
+            // the receipt cannot be persisted; Windows can still uninstall it.
+            eprintln!("[engines] Could not record LibreOffice ownership: {e}");
+        }
     }
-    if !s.conversion_soffice_path.is_empty() {
+    if standard.is_some() && !s.conversion_soffice_path.is_empty() {
         change(
             app,
             |s| {
@@ -410,7 +555,6 @@ fn office(app: &AppHandle, action: &str, c: &AtomicBool, send: &impl Fn(Progress
             None,
         )?;
     }
-    super::engine_available(app, "soffice");
     Ok(())
 }
 #[tauri::command]
@@ -425,11 +569,7 @@ pub async fn engine_action(
         return Err("Unknown engine.".into());
     }
     if action == "official" {
-        return os::official(if engine == "ffmpeg" {
-            os::MEDIA_PAGE
-        } else {
-            os::OFFICE_PAGE
-        });
+        return os::official(&engine);
     }
     if action == "cancel" {
         return app.state::<EngineManager>().cancel(&engine);
@@ -439,19 +579,31 @@ pub async fn engine_action(
     }
     tauri::async_runtime::spawn_blocking(move || {
         let manager = app.state::<EngineManager>();
-        let (_slot, c) = manager.begin(&engine)?;
-        let root = base(&app, &config(&app))?;
+        let (slot, c) = manager.begin(&engine)?;
+        let rt = app.state::<super::Runtime>();
+        let mutation = Mutation::reserve(&rt, &app)?;
         let send = |p| manager.report(&app, p);
-        let result = if engine == "ffmpeg" {
-            media(&app, &action, &root, &c, &send)
-        } else {
-            office(&app, &action, &c, &send)
-        };
+        send(Progress::new(
+            &engine,
+            "preparing",
+            "Preparing the engine operation…",
+        ));
+        let result = store::cancelled(&c).and_then(|_| {
+            store::cancelled(&c)?;
+            if engine == "ffmpeg" {
+                media(&app, &action, &base(&app, &config(&app))?, &c, &send)
+            } else {
+                office(&app, &action, &c, &send)
+            }
+        });
+        drop(mutation);
+        drop(slot);
         match &result {
             Ok(()) => {
-                if action == "uninstall" {
-                    let rt = app.state::<super::Runtime>();
-                    *lock(&rt.cache) = None;
+                if action != "uninstall" {
+                    // The conversion lane and detection cache must be released before
+                    // resuming the queued native drop.
+                    super::engine_available(&app, &engine);
                 }
                 send(Progress::new(
                     &engine,

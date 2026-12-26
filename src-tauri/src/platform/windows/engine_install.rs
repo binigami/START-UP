@@ -15,7 +15,7 @@ fn system32(exe: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(std::ffi::OsString::from_wide(&wide[..n])).join(exe))
 }
 pub(crate) fn user_engine_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("START-UP").join("engines"))
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("StartUp").join("engines"))
 }
 pub(crate) fn hidden(cmd: &mut Command) -> &mut Command {
     cmd.creation_flags(0x08000000).stdin(Stdio::null())
@@ -64,13 +64,13 @@ pub fn download(url: &str, headers: &Path, dest: &Path, max: u64) -> Result<Chil
         .spawn()
         .map_err(|e| {
             format!(
-                "Windows could not start its download tool: {e}. Use the official download page."
+                "Windows could not start its download tool: {e}. Use Manual Install on Website."
             )
         })
 }
 pub fn package(action: &str) -> Result<Child, String> {
     let bin = winget().ok_or(
-        "WinGet was not found. Choose Open Official Download, install LibreOffice, then Re-check.",
+        "WinGet was not found. Choose Manual Install on Website, install LibreOffice, then Re-check.",
     )?;
     let mut cmd = Command::new(bin);
     hidden(&mut cmd);
@@ -84,9 +84,9 @@ pub fn package(action: &str) -> Result<Child, String> {
                 "--source",
                 "winget",
                 "--silent",
+                "--disable-interactivity",
                 "--accept-package-agreements",
                 "--accept-source-agreements",
-                "--disable-interactivity",
             ]);
             if action == "update" {
                 cmd.arg("--force");
@@ -108,36 +108,8 @@ pub fn package(action: &str) -> Result<Child, String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| {
-            format!("Windows App Installer did not start: {e}. Use the official download page.")
+            format!("Windows App Installer did not start: {e}. Use Manual Install on Website.")
         })
-}
-pub(crate) fn official(page: &str) -> Result<(), String> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    let wide = |s: &str| {
-        OsStr::new(s)
-            .encode_wide()
-            .chain(Some(0))
-            .collect::<Vec<_>>()
-    };
-    let op = wide("open");
-    let uri = wide(page);
-    let p = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            op.as_ptr(),
-            uri.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            1,
-        )
-    };
-    if p as isize <= 32 {
-        Err("Windows could not open the publisher page in your browser.".into())
-    } else {
-        Ok(())
-    }
 }
 /// Keep the downloaded archive read-only until decompression completes.
 pub(crate) fn archive_handle(path: &Path) -> std::io::Result<std::fs::File> {
@@ -151,7 +123,7 @@ pub(crate) fn choose_folder(w: &tauri::WebviewWindow) -> Result<Option<PathBuf>,
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::*};
     let hwnd = w.hwnd().map_err(|e| e.to_string())?.0;
-    let title: Vec<u16> = "Choose storage for START-UP engines (a dedicated subfolder is used)\0"
+    let title: Vec<u16> = "Choose one local folder for START-UP engines\0"
         .encode_utf16()
         .collect();
     let mut display = [0u16; 260];

@@ -85,6 +85,7 @@ export type PhoneClipboardEntry =
     };
 
 export interface PhoneBridgeSnapshot {
+  snapshot_revision?: number;
   enabled: boolean;
   connection: PhoneConnectionState;
   transports: TransportReadiness;
@@ -92,6 +93,7 @@ export interface PhoneBridgeSnapshot {
   paired: PairedPhoneDevice | null;
   notifications: Array<{
     can_reply?: boolean;
+    action_revision?: string | null;
     id: string;
     app: string;
     title: string;

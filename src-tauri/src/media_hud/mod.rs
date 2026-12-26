@@ -118,7 +118,7 @@ pub async fn media_finish(
 ) -> Result<(), String> {
     if !matches!(
         window.label(),
-        "notch" | "dock" | "settings" | "widgets" | "taskbar-island"
+        "notch" | "dock" | "settings" | "widgets"
     ) {
         return Err("local shell or settings window required".into());
     }
@@ -141,7 +141,7 @@ pub async fn media_action(
 ) -> Result<(), String> {
     if !matches!(
         window.label(),
-        "notch" | "dock" | "settings" | "widgets" | "taskbar-island"
+        "notch" | "dock" | "settings" | "widgets"
     ) {
         return Err("local shell or settings window required".into());
     }

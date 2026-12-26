@@ -2082,6 +2082,9 @@ nav button[aria-current] svg {
   background: color-mix(in srgb, var(--tb-tint, #0d1016) calc(4% + var(--tb-alpha, 0.55) * 14%), transparent);
   border-color: color-mix(in srgb, var(--tb-accent, #96afff) 45%, rgba(255, 255, 255, 0.28));
 }
+.tb-preview-bar.style-translucent {
+  background: color-mix(in srgb, var(--tb-tint, #0d1016) calc(var(--tb-alpha, 0.55) * 100%), transparent);
+}
 .tb-preview-bar.style-blur {
   background: color-mix(in srgb, #141824 calc(12% + var(--tb-alpha, 0.55) * 58%), transparent);
   backdrop-filter: blur(14px);

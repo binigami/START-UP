@@ -148,6 +148,7 @@
     let photoSaveState = new Map(); // id -> 'saving' | 'saved'
     let clipStatusText = '';
     let clipStatusTimer = null;
+    let copyHoldUntil=0,copyHoldTimer=null;
     let toastTimer = null;
     let peekTimer = null;
     let peekRemainingMs = 0;
@@ -161,6 +162,7 @@
     let beamDismissTimer = null;
     let otpTickTimer = null;
     let unlisteners = [];
+    let snapshotRevision=0,latestServerRevision=0,dispatchRevision=0,privacyPending=!!native?.core?.invoke,pendingScroll=null;
 
     let state = {
       enabled: true,
@@ -204,6 +206,7 @@
     }
 
     function flash(msg) {
+      if(safe())return;
       clearTimeout(toastTimer);
       root.querySelector('.ph-toast')?.remove();
       const t = el('span', 'ph-toast', String(msg));
@@ -212,7 +215,13 @@
       toastTimer = setTimeout(() => t.remove(), 2400);
     }
 
+    function holdCopy(){
+      copyHoldUntil=performance.now()+1100;clearTimeout(copyHoldTimer);
+      hooks.onEditChange?.(true);
+      copyHoldTimer=setTimeout(()=>{copyHoldUntil=0;hooks.onEditChange?.(!!editor?.isConnected)},1100);
+    }
     function setClipStatus(msg) {
+      if(safe())return;
       clearTimeout(clipStatusTimer);
       clipStatusText = msg;
       if (active) render();
@@ -246,9 +255,20 @@
       return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
     }
 
-    document.addEventListener('privacy-clear',()=>{
-      peekQueue.length=0;clearPeek(false);clearCallBanner();clearBeamBanner();
-    });
+    function clearPrivate(){
+      ++snapshotRevision;editor=null;clipStatusText='';clearTimeout(clipStatusTimer);
+      copyHoldUntil=0;clearTimeout(copyHoldTimer);
+      state={...state,last_clipboard:null,phone_clipboard_history:[],notifications:[],pc_notifications:[],gallery:[],pending_handoffs:[]};
+      peekQueue.length=0;clearPeek(false);clearCallBanner();clearBeamBanner();pendingScroll=null;
+      root.querySelector('.ph-toast')?.remove();
+      if(active)render();
+    }
+    document.addEventListener('privacy-clear',clearPrivate,{signal});
+    document.addEventListener('privacy-state',e=>{
+      privacyPending=false;
+      if(e.detail===true)clearPrivate();
+      else void dispatch('snapshot');
+    },{signal});
     function clearCallBanner() {
       activeCall = null;
       const opener = document.getElementById('bar-opener');
@@ -272,7 +292,7 @@
     }
 
     function renderCallBanner(info) {
-      if(document.documentElement.classList.contains('share-safe'))return;
+      if(safe())return;
       const island = document.getElementById('island');
       const opener = document.getElementById('bar-opener');
       if (!island || !opener) return;
@@ -332,7 +352,7 @@
     }
 
     function renderBeamBanner(prog) {
-      if(document.documentElement.classList.contains('share-safe'))return;
+      if(safe())return;
       const island = document.getElementById('island');
       const opener = document.getElementById('bar-opener');
       if (!island || !opener || !prog) return;
@@ -482,9 +502,9 @@
     }
 
     let editor = null;
-    const safe = () => document.documentElement.classList.contains('share-safe');
+    const safe = () => privacyPending||document.documentElement.classList.contains('share-safe');
     function replyButton(parent, n, peek = false) {
-      if (!n.can_reply || !n.id || n.source === 'pc' || safe()) return;
+      if (!n.can_reply || !n.id || !n.action_revision || n.source === 'pc' || safe()) return;
       const b = el('button', peek ? 'ph-peek-copy-btn' : 'ph-btn ph-btn-sm', 'Reply');
       b.dataset.reply = 'true';
       b.onclick = async e => {
@@ -517,7 +537,7 @@
           send.disabled = input.disabled = true;
           status.textContent = 'Sending…';
           try {
-            await native.core.invoke('phone_bridge_action',{action:'notification_reply',id:n.id,text,offset:null});
+            await native.core.invoke('phone_bridge_action',{action:'notification_reply',id:n.id,text,offset:null,actionRevision:n.action_revision});
             status.textContent = 'Sent';
             setTimeout(() => { if (editor === form) endReply(); }, 1300);
           } catch (err) {
@@ -529,6 +549,7 @@
         form.append(input,send,status,cancel);
         editor = form;
         editor.dataset.notificationId = n.id;
+        editor.dataset.actionRevision = n.action_revision;
         hooks.onEditChange?.(true);
         render();
         input.focus();
@@ -700,7 +721,7 @@
     }
 
     function showPeek(payload) {
-      if(document.documentElement.classList.contains('share-safe'))return;
+      if(safe())return;
       if (!payload || typeof payload !== 'object') return;
       const source = payload.source === 'pc' ? 'pc' : 'phone';
       const s = getSettings?.() || {};
@@ -753,7 +774,12 @@
     }
 
     function applySnapshot(next) {
-      if (!next || typeof next !== 'object') return;
+      if (dead || !next || typeof next !== 'object') return;
+      if(Number.isSafeInteger(next.snapshot_revision)){
+        if(next.snapshot_revision<latestServerRevision)return;
+        latestServerRevision=next.snapshot_revision;
+      }
+      if(safe())next={...next,last_clipboard:null,phone_clipboard_history:[],notifications:[],pc_notifications:[],gallery:[],pending_handoffs:[]};
       const redactedBroadcast =
         next.connection?.status === 'unpaired' &&
         !next.qr_svg &&
@@ -777,7 +803,7 @@
       };
       if (safe()) editor = null;
       if (next.connection && next.connection.status !== 'connected') editor = null;
-      if (editor && Array.isArray(next.notifications) && !next.notifications.some(n => n.id === editor.dataset.notificationId && n.can_reply)) editor = null;
+      if (editor && Array.isArray(next.notifications) && !next.notifications.some(n => n.id === editor.dataset.notificationId && n.can_reply && n.action_revision === editor.dataset.actionRevision)) editor = null;
       if (next.ring_error) flash(next.ring_error);
       if (state.connection?.status !== 'unpaired') qrEnlarged = false;
       if (state.connection?.status === 'unpaired') {
@@ -804,12 +830,15 @@
     }
 
     async function dispatch(action, extra = {}) {
+      if(safe()&&!['snapshot','stop_pairing'].includes(action))return;
+      if(action==='copy_phone_clipboard')holdCopy();
       const phoneName = state.connection?.phone_name || state.paired?.phone_name || 'Phone';
       if (native?.core?.invoke) {
         if (action === 'save_to_shelf' && extra.id) {
           photoSaveState.set(extra.id, 'saving');
           if (active) render();
         }
+        const ticket=++dispatchRevision,epoch=snapshotRevision;
         try {
           const snap = await native.core.invoke('phone_bridge_action', {
             action,
@@ -817,11 +846,20 @@
             text: extra.text ?? null,
             offset: extra.offset ?? null,
           });
-          applySnapshot(snap);
+          if(dead)return;
+          if(ticket===dispatchRevision&&(epoch===snapshotRevision||
+            Number.isSafeInteger(snap?.snapshot_revision)&&snap.snapshot_revision>=latestServerRevision))applySnapshot(snap);
+          else if(ticket===dispatchRevision&&!safe()&&!Number.isSafeInteger(snap?.snapshot_revision)&&state.connection?.status==='unpaired'&&snap?.connection?.status==='unpaired'&&['begin_pairing','generate_otp','show_otp','regenerate_pairing','unpair'].includes(action)){
+            // Routine broadcasts intentionally omit pairing secrets. Only their
+            // authenticated request may update those fields, never stale rows.
+            applySnapshot({qr_svg:snap.qr_svg,manual_code:snap.manual_code,otp:snap.otp});
+          }
+          if(safe())return;
           if (action === 'send_clipboard') {
             const snippet = snap?.last_clipboard?.sensitive ? 'Sensitive phone clip' : (snap?.last_clipboard?.text || '').trim().slice(0, 32);
             setClipStatus(`Sent to ${phoneName} ✓${snippet ? ` · ${snippet}` : ''}`);
           } else if (action === 'copy_phone_clipboard') {
+            holdCopy();
             setClipStatus('Copied to PC clipboard ✓');
           } else if (action === 'paste_phone_clipboard') {
             setClipStatus(`Pasted from ${phoneName} ✓`);
@@ -889,6 +927,9 @@
         setClipStatus('Copied to PC clipboard ✓');
       } else if (action === 'paste_phone_clipboard') {
         setClipStatus(`Pasted from ${phoneName} ✓`);
+      } else if (action === 'remove_phone_clipboard') {
+        state={...state,phone_clipboard_history:state.phone_clipboard_history.filter(e=>e.id!==extra.id)};
+        render();
       } else if (action === 'clear_phone_clipboard') {
         state = { ...state, phone_clipboard_history: [], last_clipboard: null };
         render();
@@ -964,6 +1005,11 @@
 
     function render() {
       if (!active) return;
+      const previous=root.querySelector('.ph-subcontent'),stripBefore=root.querySelector('.ph-vault-list');
+      const oldScroll=root.dataset.subtab===subtab?{top:previous?.scrollTop||0,left:stripBefore?.scrollLeft||0}:null;
+      const activeControl=document.activeElement;
+      const focusId=root.contains(activeControl)?activeControl.closest('[data-clip-id]')?.dataset.clipId:null;
+      const focusAction=focusId?activeControl.dataset.phoneAction:null;
       const s = getSettings?.() || {};
       const quiet = isQuiet();
       const conn = state.connection || { status: 'unpaired' };
@@ -992,6 +1038,10 @@
       if (s.phone_bridge_enabled !== false) addTab('phone', 'Phone', () => hooks.onTab?.('phone'), !alertsOnly);
       addTab('settings', 'Settings', () => hooks.onSettings?.());
       root.append(strip);
+      if(safe()){
+        root.append(el('div','ph-empty-card','Phone content hidden in Screen-Share Safe Mode'));
+        return;
+      }
 
       if (!alertsOnly && s.phone_bridge_enabled === false) {
         const msg = el('div', 'ph-empty-card');
@@ -1447,7 +1497,17 @@
         const wrap = el('div', 'ph-vault-wrap');
         wrap.dataset.phoneClipboardVault = 'true';
         const vHead = el('div', 'ph-vault-head');
-        vHead.append(el('span', '', 'Click any clip to paste (Ctrl+Shift+V) without overwriting Windows Ctrl+V'));
+        vHead.append(el('span', '', s.phone_auto_clipboard?'Unified: latest copy syncs to Windows Ctrl+V. Select a clip or copy it.':'Separate: choose a clip to paste without replacing Windows Ctrl+V.'));
+        if(window.ClipboardView){
+          const pill=el('div','ph-vault-toggle');
+          pill.setAttribute('role','group');pill.setAttribute('aria-label','Clipboard view');
+          for(const [k,label] of [['list','List'],['large','Large Icons']]){
+            const b=el('button','ph-btn ph-btn-sm',label);b.type='button';
+            b.setAttribute('aria-pressed',String(ClipboardView.mode()===k));
+            b.onclick=()=>{ClipboardView.setMode(k);render()};pill.append(b);
+          }
+          vHead.append(pill);
+        }
         if (vaultItems.length) {
           const clr = el('button', 'ph-btn ph-btn-sm', 'Clear');
           clr.type = 'button';
@@ -1464,6 +1524,8 @@
           wrap.append(calm);
         } else {
           const list = el('div', 'ph-vault-list');
+          list.classList.toggle('ph-vault-large',window.ClipboardView?.mode()==='large');
+          list.addEventListener('wheel',e=>{if(list.classList.contains('ph-vault-large')&&Math.abs(e.deltaY)>Math.abs(e.deltaX)){e.preventDefault();list.scrollLeft+=e.deltaY}},{passive:false});
           for (const entry of vaultItems) {
             const row = el('div', 'ph-vault-item');
             row.dataset.clipKind = entry.kind || 'text';
@@ -1511,6 +1573,17 @@
             };
             if (!entry.sensitive) openOnPhone(row,entry.text);
             row.append(copyPcBtn);
+            if(entry.kind==='image'&&native?.core?.invoke){
+              const drag=el('button','ph-btn ph-btn-sm','Drag');drag.type='button';drag.dataset.phoneAction='clipboard_start_drag';
+              const start=()=>native.core.invoke('clipboard_start_drag',{id:entry.id}).catch(e=>flash(e));
+              window.ShelfView?.draggable(drag,entry,{interact:()=>{},act:start});
+              drag.onclick=e=>{e.stopPropagation();void start()};
+              // Do not trigger the parent row's paste on a drag/click.
+              drag.addEventListener('click',e=>e.stopPropagation());
+              row.append(drag);
+            }
+            const remove=el('button','ph-btn ph-btn-sm','Delete');remove.type='button';remove.dataset.phoneAction='remove_phone_clipboard';
+            remove.onclick=e=>{e.stopPropagation();void dispatch('remove_phone_clipboard',{id:entry.id})};row.append(remove);
             list.append(row);
           }
           wrap.append(list);
@@ -1574,6 +1647,17 @@
 
       body.append(content);
       root.append(body);
+      root.dataset.subtab=subtab;
+      const scroll=pendingScroll||oldScroll;
+      if(scroll){
+        content.scrollTop=scroll.top;
+        const rail=content.querySelector('.ph-vault-list');if(rail)rail.scrollLeft=scroll.left;
+        if(pendingScroll&&content.childElementCount)pendingScroll=null;
+      }
+      if(focusId&&focusAction){
+        const row=[...root.querySelectorAll('[data-clip-id]')].find(e=>e.dataset.clipId===focusId);
+        [...(row?.querySelectorAll('button')||[])].find(e=>e.dataset.phoneAction===focusAction)?.focus({preventScroll:true});
+      }
     }
 
     async function forgetAndPairNew() {
@@ -1593,8 +1677,10 @@
       }
     }
 
-    function open(alerts = false) {
+    function open(alerts = false, remembered = null) {
       alertsOnly = alerts;
+      if(!alerts&&remembered?.subtab)subtab=remembered.subtab;
+      pendingScroll=remembered?.scroll||null;
       if (alerts) { subtab = 'notifications'; notifFilter = 'all'; }
       clearPeek();
       active = true;
@@ -1615,6 +1701,7 @@
     function close() {
       if (!active) return;
       active = false;
+      copyHoldUntil=0;clearTimeout(copyHoldTimer);
       editor = null;
       const wasAlerts = alertsOnly;
       alertsOnly = false;
@@ -1622,7 +1709,7 @@
       clearInterval(otpTickTimer);
       otpTickTimer = null;
       root.hidden = true;
-      root.replaceChildren();
+      root.replaceChildren();pendingScroll=null;
       delete host.dataset.phonePanel;
       hooks.onModeChange?.(null);
       if (!wasAlerts && native?.core?.invoke && (state.connection?.status || 'unpaired') === 'unpaired') {
@@ -1656,7 +1743,7 @@
     }, { capture: true, signal });
 
     function handleIncomingNotification(n) {
-      if(document.documentElement.classList.contains('share-safe'))return;
+      if(safe())return;
       if (!n) return;
       const source = n.source === 'pc' ? 'pc' : 'phone';
       if (source === 'pc') {
@@ -1681,6 +1768,7 @@
         timestamp: n.timestamp,
         id: n.id,
         can_reply:n.can_reply,
+        action_revision:n.action_revision,
         icon_b64: n.icon_b64,
         accent_hex: n.accent_hex,
         isClipboard: false,
@@ -1689,7 +1777,7 @@
     }
 
     function handleIncomingClipboard(c) {
-      if(document.documentElement.classList.contains('share-safe'))return;
+      if(safe())return;
       if (!c) return;
       const from = c.phone_name || state.connection?.phone_name || state.paired?.phone_name || 'Phone';
       const isImage = c.kind === 'image';
@@ -1716,7 +1804,7 @@
     }
 
     function handleIncomingToast(t) {
-      if(document.documentElement.classList.contains('share-safe'))return;
+      if(safe())return;
       if (!t) return;
       showPeek({
         source: t.source === 'pc' ? 'pc' : 'phone',
@@ -1730,7 +1818,7 @@
     }
 
     function handleIncomingHandoff(h) {
-      if(document.documentElement.classList.contains('share-safe'))return;
+      if(safe())return;
       if (!h || !h.url) return;
       const from = h.phone_name || state.connection?.phone_name || state.paired?.phone_name || 'Phone';
       const domain = h.domain || (() => {
@@ -1763,23 +1851,26 @@
     }
 
     if (native?.event?.listen) {
-      Promise.all([
-        native.event.listen('phone:updated', e => applySnapshot(e.payload)),
-        native.event.listen('phone:notification', e => handleIncomingNotification({ ...e.payload, source: 'phone' })),
-        native.event.listen('notch:notification', e => handleIncomingNotification(e.payload)),
-        native.event.listen('phone:clipboard', e => handleIncomingClipboard(e.payload)),
-        native.event.listen('phone:toast', e => handleIncomingToast(e.payload)),
-        native.event.listen('phone:gallery_save_result', e => handleGallerySaveResult(e.payload)),
-        native.event.listen('phone:open_clipboard_vault', () => hooks.onOpenClipboardVault?.()),
-        native.event.listen('notch:open-notifications', () => hooks.onOpenNotifications?.()),
-        native.event.listen('phone:beam_progress', e => renderBeamBanner(e.payload)),
-        native.event.listen('phone:handoff', e => handleIncomingHandoff(e.payload)),
-        native.event.listen('phone:call_state', e => renderCallBanner(e.payload)),
-      ]).then(fns => {
-        if (dead) fns.forEach(fn => typeof fn === 'function' && fn());
-        else unlisteners = fns;
+      const listen=(name,fn)=>Promise.resolve().then(()=>native.event.listen(name,e=>{if(!dead)fn(e)})).then(off=>{if(dead)off?.();else unlisteners.push(off)}).catch(()=>{});
+      const initialEpoch=snapshotRevision;
+      Promise.allSettled([
+        listen('phone:updated', e => {++snapshotRevision;applySnapshot(e.payload)}),
+        listen('phone:notification', e => {++snapshotRevision;handleIncomingNotification({ ...e.payload, source: 'phone' })}),
+        listen('notch:notification', e => {++snapshotRevision;handleIncomingNotification(e.payload)}),
+        listen('phone:clipboard', e => {++snapshotRevision;handleIncomingClipboard(e.payload)}),
+        listen('phone:toast', e => handleIncomingToast(e.payload)),
+        listen('phone:gallery_save_result', e => handleGallerySaveResult(e.payload)),
+        listen('phone:open_clipboard_vault', () => hooks.onOpenClipboardVault?.()),
+        listen('notch:open-notifications', () => hooks.onOpenNotifications?.()),
+        listen('phone:beam_progress', e => renderBeamBanner(e.payload)),
+        listen('phone:handoff', e => handleIncomingHandoff(e.payload)),
+        listen('phone:call_state', e => renderCallBanner(e.payload)),
+      ]).then(async()=>{
+        try {
+          const snap=await native.core.invoke('phone_bridge_state');
+          if(!dead&&(snapshotRevision===initialEpoch||Number.isSafeInteger(snap?.snapshot_revision)&&snap.snapshot_revision>=latestServerRevision))applySnapshot(snap);
+        }catch{}
       });
-      void native.core.invoke('phone_bridge_state').then(applySnapshot).catch(() => {});
     } else {
       window.addEventListener('phone-preview:state', e => applySnapshot(e.detail), { signal });
       window.addEventListener('phone-preview:notification', e => handleIncomingNotification({ ...e.detail, source: 'phone' }), { signal });
@@ -1812,6 +1903,8 @@
 
     return {
       open,
+      remember(){const content=root.querySelector('.ph-subcontent'),list=root.querySelector('.ph-vault-list');return safe()?null:{subtab,scroll:{top:content?.scrollTop||0,left:list?.scrollLeft||0}}},
+      get tab(){return alertsOnly?'alerts':'phone'},
       close,
       back,
       sync,
@@ -1819,7 +1912,8 @@
       clearPeek,
       peekHover,
       destroy,
-      get editing() { return !!editor?.isConnected; },
+      get copyHold() { return copyHoldUntil>performance.now(); },
+      get editing() { return !!editor?.isConnected||copyHoldUntil>performance.now(); },
       get active() { return active; },
     };
   }

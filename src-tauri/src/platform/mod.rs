@@ -7,3 +7,6 @@ pub(crate) mod dialog;
 pub(crate) mod storage;
 pub(crate) mod engine_child;
 pub(crate) mod launcher;
+
+#[cfg(any(windows, test))]
+pub(crate) mod deep_link;

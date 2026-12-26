@@ -10,9 +10,10 @@ struct Source {
 }
 impl Source {
     fn capture(path: PathBuf) -> Result<Self, String> {
+        super::pickers::local_path(&path)?;
         let md =
             fs::symlink_metadata(&path).map_err(|_| "The dropped file is no longer available.")?;
-        if !md.is_file() || md.len() == 0 {
+        if !md.is_file() || crate::platform::storage::linked(&md) || md.len() == 0 {
             return Err("Drop a non-empty local file.".into());
         }
         Ok(Self {
@@ -73,12 +74,16 @@ impl Job {
     pub fn view(&self, auto_popup: bool) -> PendingView {
         PendingView {
             id: self.token.to_string(),
-            source_name: self.sources[0]
-                .path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
+            source_name: if crate::safe_mode::active() {
+                "Hidden file".into()
+            } else {
+                self.sources[0]
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            },
             count: self.sources.len(),
             target: self.target.clone(),
             engine: self.engine,
@@ -98,6 +103,9 @@ impl Waiting {
             .as_ref()
             .filter(|j| j.token == token)
             .map(|j| j.shell)
+    }
+    pub(super) fn cancel_owned(&mut self, k: Shell, id: &str) -> bool {
+        self.owner(id) == Some(k) && self.take(id).is_ok()
     }
     pub fn set(&mut self, job: Job) -> Result<(), String> {
         if self.0.is_some() {
@@ -147,6 +155,18 @@ mod tests {
     use super::*;
     fn put(p: &std::path::Path, id: u64) -> Job {
         Job::capture(id, Shell::Dock, vec![p.into()], "mp3".into(), "ffmpeg").unwrap()
+    }
+    #[test]
+    fn escape_only_cancels_owned_ticket() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.mp4");
+        std::fs::write(&p, b"sample").unwrap();
+        let mut w = Waiting::default();
+        w.set(put(&p, 1)).unwrap();
+        assert!(!w.cancel_owned(Shell::Bar, "1"));
+        assert!(!w.cancel_owned(Shell::Dock, "2"));
+        assert!(w.cancel_owned(Shell::Dock, "1"));
+        assert!(w.view(false).is_none());
     }
     #[test]
     fn one_ticket_one_resume_and_not_now_clears() {

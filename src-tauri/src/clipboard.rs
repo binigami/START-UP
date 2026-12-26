@@ -25,6 +25,112 @@ pub enum Capture {
     Files(Vec<PathBuf>),
     Image(Vec<u8>, ImageFormat),
 }
+/// A single Win+Shift+S operation can publish PNG, CF_DIB and CF_HDROP at
+/// different sequence numbers. Compare normalized RGB pixels + dimensions,
+/// not container bytes or a clipboard sequence number.
+#[cfg(any(windows, test))]
+fn pixel_digest(image: &DynamicImage) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(image.width().to_le_bytes());
+    digest.update(image.height().to_le_bytes());
+    use image::GenericImageView;
+    let mut row = Vec::with_capacity(image.width() as usize * 3);
+    for y in 0..image.height() {
+        row.clear();
+        for x in 0..image.width() {
+            row.extend_from_slice(&image.get_pixel(x, y).0[..3]);
+        }
+        digest.update(&row);
+    }
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.finalize())
+}
+
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub(crate) struct BurstDedup {
+    // Win32 messages carry the event time rather than when the potentially slow
+    // PNG decode finished; wrapping subtraction handles the GetTickCount wrap.
+    last: std::collections::VecDeque<(String, u32)>,
+}
+#[cfg(any(windows, test))]
+impl BurstDedup {
+    fn near(a: u32, b: u32) -> bool {
+        a.wrapping_sub(b) <= 500 || b.wrapping_sub(a) <= 500
+    }
+    pub(crate) fn seen_near(&self, key: &str, at: u32) -> bool {
+        self.last.iter().any(|(seen, ts)| seen == key && Self::near(*ts, at))
+    }
+    pub(crate) fn file_image_key(value: &Capture) -> Option<String> {
+        if let Capture::Files(files) = value {
+            if files.len() == 1 {
+                let (_, _, img) = screenshot_file(&files[0])?;
+                return Some(format!("image:{}", pixel_digest(&img)));
+            }
+        }
+        None
+    }
+    pub(crate) fn admit(&mut self, value: Capture, now: u32, snipping_owner: bool) -> Option<Capture> {
+        let mut value = value;
+        // A file-only format from the actual Snipping Tool is also a screenshot.
+        // Other image FileDrops retain file semantics unless another format from
+        // the same burst matches their pixels (listener defers these for 500ms).
+        if snipping_owner {
+            if let Capture::Files(files) = &value {
+                if files.len() == 1 {
+                    if let Some((data, fmt, _)) = screenshot_file(&files[0]) {
+                        value = Capture::Image(data, fmt);
+                    }
+                }
+            }
+        }
+        let key = match &value {
+            Capture::Image(data, fmt) => format!("image:{}", pixel_digest(&decode(data, *fmt)?)),
+            Capture::Text(text) => format!("text:{}", hash(text.replace("\r\n", "\n").as_bytes())),
+            Capture::Files(files) => format!("files:{}", hash(&serde_json::to_vec(files).ok()?)),
+        };
+        if self.seen_near(&key, now) { return None; }
+        self.last.push_back((key, now));
+        if self.last.len() > 64 { self.last.pop_front(); }
+        Some(value)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn screenshot_file(path: &std::path::Path) -> Option<(Vec<u8>, ImageFormat, DynamicImage)> {
+    use std::io::Read;
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let fmt = match ext.as_str() {
+        "png" => ImageFormat::Png,
+        "bmp" => ImageFormat::Bmp,
+        "jpeg" | "jpg" => ImageFormat::Jpeg,
+        _ => return None,
+    };
+    crate::conversion::pickers::local_path(path).ok()?;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || crate::platform::storage::linked(&meta) || meta.len() > 48 << 20 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take((48 << 20) + 1).read_to_end(&mut bytes).ok()?;
+    let img = decode(&bytes, fmt)?;
+    Some((bytes, fmt, img))
+}
+#[cfg(any(windows, test))]
+pub(crate) fn replace_prepared(
+    empty: impl FnOnce() -> Result<(), String>,
+    publish: impl FnOnce() -> Result<(), String>,
+    restore: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    empty()?;
+    if let Err(error) = publish() {
+        restore()?;
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub enum Content {
     Text(String),
     Files(Vec<PathBuf>),
@@ -42,8 +148,18 @@ struct Entry {
     #[serde(skip)]
     content: Content,
 }
+#[cfg(windows)]
+struct DragFile {
+    _file: tempfile::NamedTempFile,
+    added: std::time::Instant,
+    bytes: u64,
+}
 #[derive(Default)]
-pub struct Vault(Mutex<Vec<Entry>>);
+pub struct Vault(
+    Mutex<Vec<Entry>>,
+    #[cfg(windows)] Mutex<std::collections::VecDeque<DragFile>>,
+    #[cfg(windows)] Mutex<()>,
+);
 fn sensitive(t: &str) -> bool {
     let s = t.trim().to_ascii_lowercase();
     [
@@ -181,6 +297,8 @@ fn add(rows: &mut Vec<Entry>, mut e: Entry, cfg: &crate::settings::Settings) {
 pub fn clear_session(app: &AppHandle) {
     if let Some(v) = app.try_state::<Vault>() {
         v.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        #[cfg(windows)]
+        v.1.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 }
 pub fn capture(app: &AppHandle, c: Capture) {
@@ -224,6 +342,13 @@ pub async fn clipboard_action(
         return Err("local shell or settings window required".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
+        if crate::safe_mode::active() {
+            return if action == "list" {
+                Ok(serde_json::json!([]))
+            } else {
+                Err("Clipboard is hidden in Screen-Share Safe Mode".into())
+            };
+        }
         let cfg = config(&app);
         if !cfg.clipboard_enabled {
             return Err("Clipboard capture is off".into());
@@ -232,7 +357,12 @@ pub async fn clipboard_action(
         let mut rows = vault.0.lock().unwrap_or_else(|e| e.into_inner());
         trim(&mut rows, cfg.clipboard_max_items.into());
         match action.as_str() {
-            "list" => return serde_json::to_value(&*rows).map_err(error),
+            "list" => {
+                if crate::safe_mode::active() {
+                    return Ok(serde_json::json!([]));
+                }
+                return serde_json::to_value(&*rows).map_err(error);
+            }
             "clear" => rows.retain(|e| e.pinned),
             "clear_all" => rows.clear(),
             _ => {
@@ -287,6 +417,60 @@ pub async fn clipboard_action(
     .await
     .map_err(error)?
 }
+/// Start a Windows OLE file drag using a private, identified PNG copy.
+#[tauri::command]
+pub async fn clipboard_start_drag(app: AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
+    if !matches!(window.label(), "notch" | "dock" | "settings") || crate::safe_mode::active() {
+        return Err("Clipboard drag unavailable".into());
+    }
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            use crate::platform::windows::transfer;
+            let cfg = config(&app);
+            let vault = app.state::<Vault>();
+            let _serial = vault.2.try_lock().map_err(|_| "A screenshot drag is already active")?;
+            let mut temporary = tempfile::Builder::new().prefix("startup-clipboard-").suffix(".png").tempfile().map_err(error)?;
+            if id.starts_with("pclip-") {
+                if !cfg.phone_bridge_enabled { return Err("Phone Bridge is off".into()); }
+                let bytes = crate::phone_bridge::clipboard_image_for_drag(&app, &id)?;
+                let fmt = image::guess_format(&bytes).map_err(error)?;
+                if !matches!(fmt, ImageFormat::Png | ImageFormat::Jpeg) { return Err("Invalid screenshot".into()); }
+                let img = decode(&bytes, fmt).ok_or("Invalid screenshot")?;
+                img.write_to(temporary.as_file_mut(), ImageFormat::Png).map_err(error)?;
+            } else {
+                if !cfg.clipboard_enabled { return Err("Clipboard capture is off".into()); }
+                let rows = vault.0.lock().unwrap_or_else(|e| e.into_inner());
+                let Content::Image(file) = &rows.iter().find(|row| row.id == id).ok_or("Clipboard entry unavailable")?.content else {
+                    return Err("Screenshot required".into());
+                };
+                let mut source = std::fs::File::open(file.path()).map_err(error)?;
+                std::io::copy(&mut source, temporary.as_file_mut()).map_err(error)?;
+            }
+            temporary.as_file_mut().flush().map_err(error)?;
+            let bytes = temporary.as_file().metadata().map_err(error)?.len();
+            if bytes > 32 << 20 { return Err("Screenshot exceeds drag size limit".into()); }
+            // Hold the file through DoDragDrop, then keep an expiring, bounded session
+            // cache for targets that read asynchronously after accepting the drop.
+            if crate::safe_mode::active() { return Err("Safe Mode is active".into()); }
+            transfer::drag(temporary.path())?;
+            let mut cache = vault.1.lock().unwrap_or_else(|e| e.into_inner());
+            let now = std::time::Instant::now();
+            cache.retain(|entry| now.saturating_duration_since(entry.added) < std::time::Duration::from_secs(300));
+            cache.push_back(DragFile { _file: temporary, added: now, bytes });
+            while cache.len() > 8 || cache.iter().map(|entry| entry.bytes).sum::<u64>() > 64 << 20 {
+                cache.pop_front();
+            }
+            Ok(())
+        }).await.map_err(error)?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, id);
+        Err("Clipboard drag requires Windows".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,6 +511,51 @@ mod tests {
             "file"
         );
         assert!(!d.path().join("shelf.json").exists())
+    }
+    #[test]
+    fn failed_replacement_rolls_back_only_after_empty() {
+        use std::cell::RefCell;
+        let clipboard = RefCell::new(vec!["original"]);
+        let result = replace_prepared(
+            || { clipboard.borrow_mut().clear(); Ok(()) },
+            || { clipboard.borrow_mut().push("partially written"); Err("rejected format".into()) },
+            || { *clipboard.borrow_mut() = vec!["original"]; Ok(()) },
+        );
+        assert!(result.is_err());
+        assert_eq!(*clipboard.borrow(), vec!["original"]);
+        let result = replace_prepared(
+            || Err("locked".into()),
+            || panic!("cannot publish without empty"),
+            || panic!("cannot restore if untouched"),
+        );
+        assert!(result.is_err());
+        assert_eq!(*clipboard.borrow(), vec!["original"]);
+    }
+    #[test]
+    fn snipping_burst_uses_pixels_not_container() {
+        let mut bursts = BurstDedup::default();
+        let rgb = image::RgbImage::from_pixel(3, 2, image::Rgb([10, 20, 30]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        rgb.write_to(&mut png, ImageFormat::Png).unwrap();
+        let mut bmp = std::io::Cursor::new(Vec::new());
+        rgb.write_to(&mut bmp, ImageFormat::Bmp).unwrap();
+        let now = 1000;
+        assert!(bursts.admit(Capture::Image(png.get_ref().clone(), ImageFormat::Png), now, true).is_some());
+        assert!(bursts.admit(Capture::Image(bmp.into_inner(), ImageFormat::Bmp), now + 100, true).is_none());
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("snip.png");
+        std::fs::write(&path, png.get_ref()).unwrap();
+        assert!(bursts.admit(Capture::Files(vec![path.clone()]), now + 200, true).is_none());
+        assert!(bursts.admit(Capture::Image(png.get_ref().clone(), ImageFormat::Png), now + 510, true).is_some());
+        // Unknown clipboard owner: an image-file event may arrive *before* PNG.
+        let mut other = BurstDedup::default();
+        let file = other.admit(Capture::Files(vec![path]), 2000, false).unwrap();
+        let key = BurstDedup::file_image_key(&file).unwrap();
+        assert!(!other.seen_near(&key, 2000));
+        assert!(other.admit(Capture::Image(png.into_inner(), ImageFormat::Png), 2300, false).is_some());
+        assert!(other.seen_near(&key, 2000)); // deferred FileDrop is suppressed
+        assert!(!other.seen_near(&key, 2900));
+        assert!(BurstDedup::near(u32::MAX - 100, 100));
     }
     #[test]
     fn screenshots() {
