@@ -12,6 +12,7 @@ export function MediaFeatures({s,change,back}:{s:Settings;change:Patch;back:()=>
  const refresh=useRef(()=>{});
  const [data,set]=useState<Status>({tracks:[],devices:[],error:""});
  const [tag,edit]=useState(""),[target,choose]=useState(""),[key,shortcut]=useState(s.media_hotkey);
+ useEffect(()=>{shortcut(s.media_hotkey)},[s.media_hotkey]);
  useEffect(()=>{latest.current=s;refresh.current()},[s]);
  useEffect(()=>{
   let alive=true,dispose=()=>{};

@@ -136,6 +136,16 @@ fn run_report(
 ) -> Result<Vec<u8>, String> {
     run_media_checked(exe, argv, timeout, capture, meter, None)
 }
+fn run_lo(exe: &Path, argv: &[OsString], timeout: Duration) -> Result<(), String> {
+    match run_media_checked(exe, argv, timeout, false, None, None) {
+        Err(e) if e.contains("(exit code: 81)") || e.contains("(81)") => {
+            // LibreOffice EXITHELPER_NORMAL_RESTART (81) on fresh profile initialization.
+            run_media_checked(exe, argv, timeout, false, None, None).map(|_| ())
+        }
+        res => res.map(|_| ()),
+    }
+}
+
 /// Common bounded pipe reader and child-tree guard for local media operations.
 pub(crate) fn run_media_checked(
     exe: &Path,
@@ -155,15 +165,15 @@ pub(crate) fn run_media_checked(
     let timestamp = Arc::new(AtomicU64::new(0));
     let want_time = meter.is_some();
     const LIMIT: usize = 65536;
+    const STDERR_LIMIT: usize = 4096;
+    let is_soffice = exe
+        .file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case(OsStr::new("soffice.exe")));
     #[cfg(windows)]
     let companion =
         crate::platform::windows::storage::local_engine_path(&exe.with_file_name("soffice.com"));
     #[cfg(windows)]
-    let exe = if capture
-        && exe
-            .file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case(OsStr::new("soffice.exe")))
-    {
+    let exe = if is_soffice {
         companion
             .as_deref()
             .filter(|p| {
@@ -175,13 +185,21 @@ pub(crate) fn run_media_checked(
     } else {
         exe
     };
+    let capture_stderr = is_soffice
+        || exe
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(OsStr::new("soffice.com")));
     if crate::conversion::engines::STOPPING.load(Ordering::Acquire) {
         return Err("Closing converters.".into());
     }
     let mut cmd = Command::new(exe);
     cmd.args(argv)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(if capture_stderr {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(if capture || want_time {
             Stdio::piped()
         } else {
@@ -203,6 +221,31 @@ pub(crate) fn run_media_checked(
             return Err(format!("Could not isolate the local engine: {e}"));
         }
     };
+    let (err_tx, err_rx) = mpsc::sync_channel(1);
+    if let Some(mut err_pipe) = child.stderr.take() {
+        thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            let mut out = Vec::new();
+            loop {
+                match err_pipe.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let keep = n.min(STDERR_LIMIT - out.len());
+                        out.extend_from_slice(&buf[..keep]);
+                        if out.len() >= STDERR_LIMIT {
+                            // Keep draining without storing so child never blocks.
+                            let mut sink = [0u8; 1024];
+                            while matches!(err_pipe.read(&mut sink), Ok(m) if m > 0) {}
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = err_tx.send(out);
+        });
+    } else {
+        let _ = err_tx.send(Vec::new());
+    }
     let (tx, rx) = mpsc::sync_channel(1);
     if let Some(mut pipe) = child.stdout.take() {
         let clock = timestamp.clone();
@@ -259,7 +302,19 @@ pub(crate) fn run_media_checked(
         match child.try_wait() {
             Ok(Some(code)) => {
                 if !code.success() {
-                    return Err(format!("Local engine failed ({code}). The format, codec or input may not be supported."));
+                    let detail = err_rx
+                        .recv_timeout(Duration::from_millis(250))
+                        .ok()
+                        .map(|b| String::from_utf8_lossy(&b).trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    return Err(match detail {
+                        Some(msg) => format!(
+                            "Local engine failed ({code}): {msg}"
+                        ),
+                        None => format!(
+                            "Local engine failed ({code}). The format, codec or input may not be supported."
+                        ),
+                    });
                 }
                 break;
             }
@@ -784,10 +839,13 @@ fn verify_ooxml(mut file: fs::File, target: &str, size: u64, head: &[u8]) -> Res
         {
             return Err(malformed());
         }
-        let is_types = name == "[Content_Types].xml";
-        let is_main = name == main;
-        let is_rel = name == "_rels/.rels";
-        let want_xml = is_types || is_main || name.ends_with(".xml") || name.ends_with(".rels");
+        let norm_name = name.strip_prefix('/').unwrap_or(name);
+        let is_types = norm_name.eq_ignore_ascii_case("[Content_Types].xml");
+        let is_main = norm_name.eq_ignore_ascii_case(main);
+        let is_rel = norm_name.eq_ignore_ascii_case("_rels/.rels");
+        let lower_name = norm_name.to_ascii_lowercase();
+        let want_xml =
+            is_types || is_main || is_rel || lower_name.ends_with(".xml") || lower_name.ends_with(".rels");
         let declared = part.size();
         if (!part.is_file() && declared != 0)
             || declared > AGG_UNCOMPRESSED_CAP - total_uncompressed
@@ -1237,7 +1295,7 @@ pub fn encode(
         let slides = target == "pptx";
         let intermediate = if slides { "fodp" } else { "fodt" };
         let a = lo_args(src, &profile, &emitted, "pdf", intermediate)?;
-        run(exe, &a, Duration::from_secs(120), false)?;
+        run_lo(exe, &a, Duration::from_secs(120))?;
         let mut leaf = src.file_stem().ok_or("Missing input filename")?.to_owned();
         leaf.push(".");
         leaf.push(intermediate);
@@ -1271,13 +1329,13 @@ pub fn encode(
         pdf_name.push("pdf");
         let pdf_path = emitted.join(&pdf_name);
         let pdf_args = lo_args(src, &profile, &emitted, input_format, "pdf")?;
-        run(exe, &pdf_args, Duration::from_secs(120), false)?;
+        run_lo(exe, &pdf_args, Duration::from_secs(120))?;
         if !pdf_path.is_file() {
             return Err("LibreOffice could not export this presentation to PDF.".into());
         }
         verify_document(&pdf_path, "pdf", false)?;
         let fodt_args = lo_args(&pdf_path, &profile, &emitted, "pdf", "fodt")?;
-        run(exe, &fodt_args, Duration::from_secs(120), false)?;
+        run_lo(exe, &fodt_args, Duration::from_secs(120))?;
         let mut flatleaf = stem.to_owned();
         flatleaf.push(".");
         flatleaf.push("fodt");
@@ -1293,7 +1351,7 @@ pub fn encode(
         (src, input_format)
     };
     let a = lo_args(input, &profile, &emitted, from, target)?;
-    run(exe, &a, Duration::from_secs(120), false)?;
+    run_lo(exe, &a, Duration::from_secs(120))?;
     let leaf = src.file_stem().ok_or("Missing input filename")?;
     let mut filename = leaf.to_owned();
     filename.push(".");

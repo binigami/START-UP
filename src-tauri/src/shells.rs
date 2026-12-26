@@ -217,6 +217,7 @@ pub struct Desktop {
     bar: Arc<Lane>,
     dock: Mutex<Option<DockHandle>>,
     dock_gen: AtomicU64,
+    dock_pending: std::sync::atomic::AtomicBool,
     bar_worker: Mutex<Option<JoinHandle<()>>>,
 }
 fn init_lane(
@@ -340,6 +341,7 @@ impl Desktop {
             bar,
             dock: Mutex::new(None),
             dock_gen: AtomicU64::new(0),
+            dock_pending: Default::default(),
             bar_worker: Mutex::new(bar_worker),
         })
     }
@@ -357,57 +359,66 @@ impl Desktop {
         if let Some(existing) = lock(&self.dock).as_ref() {
             return Ok(Some(existing.lane.clone()));
         }
-        let gen = self.dock_gen.fetch_add(1, Ordering::AcqRel) + 1;
-        let win = match app.get_webview_window("dock") {
-            Some(w) => w,
-            None => {
-                #[allow(unused_mut)]
-                let mut builder = tauri::WebviewWindowBuilder::new(
-                    app,
-                    "dock",
-                    tauri::WebviewUrl::App("dock.html".into()),
-                )
-                .title("")
-                .inner_size(320., 300.)
-                .decorations(false)
-                .transparent(true)
-                .always_on_top(true)
-                .skip_taskbar(true)
-                .focusable(false)
-                .resizable(false)
-                .shadow(false)
-                .visible(false);
-                #[cfg(windows)]
-                {
-                    builder = builder.additional_browser_args(crate::studio::WEBVIEW2_LOW_MEM_ARGS);
-                }
-                builder.build().map_err(|e| format!("Create Dock: {e}"))?
-            }
-        };
-        if self.dock_gen.load(Ordering::Acquire) != gen {
-            let _ = win.destroy();
+        // Reconciliation runs on the dispatcher. A worker must own the build
+        // and release the creation gate before dispatching the hidden HWND back.
+        if self.dock_pending.swap(true, Ordering::AcqRel) {
             return Ok(None);
         }
+        let app = app.clone();
+        let gen = self.dock_gen.load(Ordering::Acquire);
+        let spawn = thread::Builder::new().name("dock-open".into()).spawn(move || {
+            let result = crate::studio::build_window(&app, "dock", "dock.html", |builder| {
+                builder
+                    .title("")
+                    .inner_size(320., 300.)
+                    .decorations(false)
+                    .transparent(true)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .focusable(false)
+                    .resizable(false)
+                    .shadow(false)
+            });
+            if let Err(e) = crate::preferences::on_main(&app, move |app| {
+                let desktop = app.state::<Desktop>();
+                desktop.dock_pending.store(false, Ordering::Release);
+                let settings = current_settings(app)?;
+                if desktop.dock_gen.load(Ordering::Acquire) != gen || !settings.dock_enabled {
+                    if let Ok(win) = result {
+                        let _ = win.destroy();
+                    }
+                    if settings.dock_enabled && !lock(&desktop.bar.inner).stopping {
+                        desktop.ensure_dock(app, &settings)?;
+                    }
+                    return Ok(());
+                }
+                let win = result?;
+                if let Err(e) = desktop.attach_dock(win.clone(), &settings) {
+                    let _ = win.destroy();
+                    return Err(e);
+                }
+                desktop.reconcile(app, &settings, Some(Shell::Dock), Refresh::Prepare)
+            }) {
+                eprintln!("[shells] Dock initialization failed: {e}");
+            }
+        });
+        if let Err(e) = spawn {
+            self.dock_pending.store(false, Ordering::Release);
+            return Err(format!("Cannot start Dock creation: {e}"));
+        }
+        Ok(None)
+    }
+    fn attach_dock(&self, win: WebviewWindow, s: &Settings) -> Result<(), String> {
         let (lane, worker) = init_lane(Shell::Dock, win, s)?;
         let mut slot = lock(&self.dock);
-        if self.dock_gen.load(Ordering::Acquire) != gen {
-            lock(&lane.inner).stopping = true;
-            lane.wake.notify_one();
-            drop(slot);
-            if let Some(j) = worker {
-                let _ = j.join();
-            }
-            let _ = lane.win.destroy();
-            return Ok(None);
-        }
         *slot = Some(DockHandle {
-            lane: lane.clone(),
+            lane,
             #[cfg(windows)]
             worker,
         });
         #[cfg(not(windows))]
         let _ = worker;
-        Ok(Some(lane))
+        Ok(())
     }
     fn destroy_dock(&self, app: &AppHandle) {
         crate::wallpaper::set_interaction_pause(app, "dock", false);
@@ -424,8 +435,10 @@ impl Desktop {
                 }
             }
             let _ = h.lane.win.destroy();
-        } else if let Some(w) = app.get_webview_window("dock") {
-            let _ = w.destroy();
+        } else if !self.dock_pending.load(Ordering::Acquire) {
+            if let Some(w) = app.get_webview_window("dock") {
+                let _ = w.destroy();
+            }
         }
     }
     pub fn stop(&self) {

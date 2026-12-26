@@ -36,7 +36,7 @@ const info:Record<StudioTab,[string,string,string]>={
   skins:["05","Skins","Mix and match declarative .startskin packs across your desktop surfaces."],
   wallpaper:["06","Live Wallpaper","Hardware-calm desktop backdrop attached behind your icons with automatic fullscreen & battery pause."],
   widgets:["07","Desktop Widgets","Single-canvas living-glass widgets pinned behind normal apps with selective click-through."],
-  taskbar:["08","Taskbar & Start","Customize the real Windows taskbar and Start Menu without replacement windows."],
+  taskbar:["08","Taskbar & Start","Choose a layout, personalize Living Glass and manage Windows recovery."],
   features:["09","Features","Offline tools for the desktop."],
   system:["10","Motion & System","Motion, power and the details of this installation."],
   about:["11","About","Measurements from this desktop, without benchmarks or estimates."],
@@ -216,7 +216,7 @@ export default function SettingsApp() {
             {!s.onboarding_dismissed && tab === "bar" && (
               <aside className="tray-note">
                 <strong>Quick Start &amp; Safety Guide</strong>
-                <span>Drop a sample file on the Notch ? Find Settings via System Tray or right-click ^ ? Restore Native Taskbar / Quit anytime.</span>
+                <span>Drop a sample file on the Notch · Find Settings via System Tray or right-click ^ · Restore Native Taskbar / Quit anytime.</span>
                 <button type="button" onClick={() => p.update({ onboarding_dismissed: true })}>Dismiss</button>
               </aside>
             )}
@@ -298,7 +298,7 @@ export default function SettingsApp() {
                     ) : tab==="widgets" ? (
                       <WidgetsStudio s={s} change={p.update} sync={p.sync} monitors={p.monitors}/>
                     ) : tab==="taskbar" ? (
-                      <TaskbarStudio s={s} change={p.update} sync={p.sync}/>
+                      <TaskbarStudio flush={p.flush} s={s} change={p.update} sync={p.sync}/>
                     ) : tab==="features" ? (conversion==="screen_tools"?<ScreenToolsFeatures s={s} change={p.update} sync={p.sync} back={()=>showConversion(false)}/>:conversion==="shelf"?<ShelfFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="clipboard"?<ClipboardFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="focus"?<FocusFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="phone"?<PhoneFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="media"?<MediaFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion==="compression"?<CompressionFeatures s={s} change={p.update} back={()=>showConversion(false)}/>:conversion?<ConversionFeatures route={route} s={s} applied={p.applied} change={p.update} back={()=>showConversion(false)}/>:<><FeaturesIndex screenTools={()=>showConversion("screen_tools")} shelf={()=>showConversion("shelf")} clipboard={()=>showConversion("clipboard")} focus={()=>showConversion("focus")} phone={()=>showConversion("phone")} media={()=>showConversion("media")} open={()=>showConversion("conversion")} compression={()=>showConversion("compression")}/><PowerToolsFeatures s={s} change={p.update}/></>)
                     : tab==="about" ? <><Footprint change={p.update} s={s} visible={studioShown}/><Details tab="about" s={p.applied} path={p.path} action={p.action}/></>
                     : (

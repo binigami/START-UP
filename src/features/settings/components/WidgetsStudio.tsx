@@ -46,6 +46,7 @@ export function WidgetsStudio({
   sync?: (snapshot: Partial<Settings>, ownedKeys?: (keyof Settings)[]) => void;
   monitors: Display[];
 }) {
+  const [packs, setPacks] = useState([...BUILTIN_SKINS]);
   const [liveState, setLiveState] = useState<WidgetsState | null>(null);
   const [editMode, setEditMode] = useState(false);
   const [snipLabel, setSnipLabel] = useState("");
@@ -56,6 +57,13 @@ export function WidgetsStudio({
 
   useEffect(() => {
     let mounted = true;
+    const loadPacks = () => {
+      void skinsApi.list().then((rows) => {
+        if (mounted) setPacks(rows.filter((p) => p.id === "default" || p.surfaces.includes("widgets")));
+      });
+    };
+    loadPacks();
+    const unSkins = skinsApi.subscribe(loadPacks).catch(() => () => {});
     void widgetsApi.state().then((st) => {
       if (!mounted || !st) return;
       setLiveState(st);
@@ -70,6 +78,7 @@ export function WidgetsStudio({
       .catch(() => () => {});
     return () => {
       mounted = false;
+      void unSkins.then((f) => f());
       void unUpd.then((f) => f());
     };
   }, []);
@@ -80,7 +89,7 @@ export function WidgetsStudio({
       : defaultWidgetItems;
   const snippets: PinnedSnippet[] = Array.isArray(s.pinned_snippets) ? s.pinned_snippets : [];
   const skinId = s.skin_slots?.widgets ?? "default";
-  const activeSkin = BUILTIN_SKINS.find((p) => p.id === skinId) ?? BUILTIN_SKINS[0];
+  const activeSkin = packs.find((p) => p.id === skinId) ?? BUILTIN_SKINS[0];
   const opacityPct = Math.round((s.widgets_opacity ?? 0.92) * 100);
   const enabledCount = items.filter((w) => w.enabled).length;
 
@@ -342,6 +351,25 @@ export function WidgetsStudio({
           <small>Adjust glass card translucency across all desktop widgets (50%–100%).</small>
         </div>
 
+        <div className="wp-slider-row">
+          <div className="wp-slider-head">
+            <label htmlFor="wg-snap-grid-slider">Snap Grid</label>
+            <strong data-testid="widgets-snap-grid-value">{s.widgets_snap_grid ?? 12} px</strong>
+          </div>
+          <input
+            id="wg-snap-grid-slider"
+            type="range"
+            min={4}
+            max={48}
+            step={2}
+            value={s.widgets_snap_grid ?? 12}
+            onChange={(e) =>
+              change({ widgets_snap_grid: Number(e.target.value) }, true)
+            }
+          />
+          <small>Alignment step when dragging widgets on your desktop (4–48 px).</small>
+        </div>
+
         <div className="wg-controls-row">
           <label className="skins-slot-select">
             <span>Widgets Skin</span>
@@ -351,7 +379,7 @@ export function WidgetsStudio({
               value={skinId}
               onChange={(e) => void onChangeWidgetsSkin(e.target.value)}
             >
-              {BUILTIN_SKINS.map((pack) => (
+              {packs.map((pack) => (
                 <option key={pack.id} value={pack.id}>
                   {pack.name}
                 </option>

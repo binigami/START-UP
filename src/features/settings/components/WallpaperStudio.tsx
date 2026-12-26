@@ -32,7 +32,18 @@ export function WallpaperStudio({
 }) {
   const [packs, setPacks] = useState(BUILTIN_SKINS);
   useEffect(() => {
-    void skinsApi.list().then(rows => setPacks(rows.filter(pack => pack.surfaces.includes("wallpaper"))));
+    let live = true;
+    const loadPacks = () => {
+      void skinsApi.list().then((rows) => {
+        if (live) setPacks(rows.filter((pack) => pack.id === "default" || pack.surfaces.includes("wallpaper")));
+      });
+    };
+    loadPacks();
+    const un = skinsApi.subscribe(loadPacks).catch(() => () => {});
+    return () => {
+      live = false;
+      void un.then((f) => f());
+    };
   }, []);
   const [liveState, setLiveState] = useState<WallpaperState | null>(null);
   const [power, setPower] = useState<WallpaperPowerState>({

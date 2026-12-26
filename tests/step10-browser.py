@@ -183,7 +183,7 @@ def conversion_settings(page, url, shots):
     copy=page.get_by_role("button",name="Copy FFmpeg winget command",exact=True)
     copy.click()
     step9.baseline.wait_js(page,"navigator.clipboard !== undefined")
-    assert page.evaluate("navigator.clipboard.readText()")=="winget install Gyan.FFmpeg"
+    assert page.evaluate("navigator.clipboard.readText()")=="winget install -e --id Gyan.FFmpeg.Essentials"
     expect(page.get_by_text("Copied",exact=True)).to_be_visible()
     save_shot(page,shots,"conversion-engines-copied")
     simulator=page.get_by_role("region",name="Conversion drop simulator")

@@ -3,11 +3,19 @@
   "identifier": "default",
   "description": "Local shell settings synchronization. Native commands check the invoking window.",
   "windows": [
+    "living-menu",
+    "living-metrics-*",
+    "living-music-*",
+    "living-apps-*",
+    "living-status-*",
+    "living-island-*",
+    "living-docked-*",
     "notch",
     "dock",
     "wallpaper",
     "widgets",
-    "screen-tools"
+    "screen-tools",
+    "pin-overlay-*"
   ],
   "permissions": [
     "core:event:allow-listen",

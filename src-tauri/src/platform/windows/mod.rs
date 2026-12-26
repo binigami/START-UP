@@ -1,4 +1,5 @@
 pub mod health;
+pub(crate) mod living_host;
 pub mod window;
 
 pub(crate) mod dialog;

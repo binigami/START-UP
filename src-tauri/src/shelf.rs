@@ -593,7 +593,7 @@ pub async fn shelf_action(
 ) -> Result<serde_json::Value, String> {
     if !matches!(
         window.label(),
-        "notch" | "dock" | "settings"
+        "notch" | "dock" | "settings" | "living-menu"
     ) {
         return Err("local shell or settings window required".into());
     }

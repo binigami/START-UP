@@ -618,26 +618,17 @@ pub fn configure(app: &AppHandle, s: &Settings) {
         let _ = thread::Builder::new()
             .name("wallpaper-spawn".into())
             .spawn(move || {
-                #[allow(unused_mut)]
-                let mut builder = tauri::WebviewWindowBuilder::new(
-                    &app_clone,
-                    "wallpaper",
-                    tauri::WebviewUrl::App("wallpaper.html".into()),
-                )
-                .title("")
-                .decorations(false)
-                .transparent(false)
-                .background_color(tauri::window::Color(8, 10, 16, 255))
-                .skip_taskbar(true)
-                .focusable(false)
-                .resizable(false)
-                .shadow(false)
-                .visible(false);
-                #[cfg(windows)]
-                {
-                    builder = builder.additional_browser_args(crate::studio::WEBVIEW2_LOW_MEM_ARGS);
-                }
-                let res = builder.build();
+                let res = crate::studio::build_window(&app_clone, "wallpaper", "wallpaper.html", |builder| {
+                    builder
+                        .title("")
+                        .decorations(false)
+                        .transparent(false)
+                        .background_color(tauri::window::Color(8, 10, 16, 255))
+                        .skip_taskbar(true)
+                        .focusable(false)
+                        .resizable(false)
+                        .shadow(false)
+                });
 
                 let mgr = app_clone.state::<WallpaperManager>();
                 match res {

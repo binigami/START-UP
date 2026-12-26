@@ -124,7 +124,7 @@ pub fn inline_calc(
     query: String,
     copy: bool,
 ) -> Result<Option<String>, String> {
-    if window.label() != "start-drawer" {
+    if !matches!(window.label(), "start-drawer" | "living-menu") {
         return Err("Drawer required".into());
     }
     let result = calculate(&query);

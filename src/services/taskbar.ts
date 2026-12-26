@@ -5,7 +5,7 @@ export type TaskbarMode = "floating" | "docked";
 export type TaskbarIconStyle = "original" | "monochrome";
 export type TaskbarShape = "island" | "compact" | "docked";
 export type TaskbarStyle = "clear" | "translucent" | "blur" | "acrylic" | "opaque" | "normal";
-export type TaskbarMaximizedStyle = "acrylic" | "opaque" | "blur";
+export type TaskbarMaximizedStyle = "acrylic" | "opaque" | "blur" | "auto_hide";
 export type TaskbarAlignment = "center" | "left";
 export type TaskbarNotificationAction = "windows" | "notch";
 
@@ -15,7 +15,19 @@ export interface PinnedApp {
   icon_data_url?: string | null;
 }
 
+export type Living = {
+  density:"compact"|"standard"|"comfortable"; margin:number;
+  rim:boolean; telemetry:boolean; cpu:boolean; ram:boolean; media:boolean; hour24:boolean; date:boolean; bounce:boolean; tray:boolean; start:boolean; solo:boolean; timer:boolean; clipboard:boolean; thumbnails:boolean;
+  enabled: boolean;
+  layout: "split_widgets" | "island" | "docked";
+  replace: boolean;
+  manual: boolean;
+  seconds: boolean;
+  switcher: boolean;
+  quiet: boolean;
+};
 export interface TaskbarSettings {
+  living: Living;
   taskbar_enabled: boolean;
   taskbar_integration: "native_styled";
   taskbar_mode: TaskbarMode;
@@ -41,6 +53,7 @@ export interface TaskbarSettings {
 }
 
 export const taskbarDefaults: TaskbarSettings = {
+  living: {density:"standard",margin:9,rim:true,telemetry:true,cpu:true,ram:true,media:true,hour24:false,date:true,bounce:true,tray:true,start:true,solo:false,timer:true,clipboard:true,thumbnails:true,enabled:false, layout:"split_widgets", replace:false, manual:false, seconds:false, switcher:false, quiet:false},
   taskbar_enabled: false,
   taskbar_integration: "native_styled",
   taskbar_mode: "floating",
@@ -65,7 +78,7 @@ export const taskbarDefaults: TaskbarSettings = {
   start_drawer_pinned: [],
 };
 
-export type NativePreference = "alignment" | "auto_hide" | "search" | "task_view" | "widgets" | "start_layout" | "recent" | "recommendations";
+export type NativePreference = "alignment" | "auto_hide";
 export type NativePreferences = Record<NativePreference, number | null> & { warnings: string[] };
 
 export interface TaskbarState {
@@ -77,6 +90,10 @@ export interface TaskbarState {
 }
 
 export const taskbarApi = {
+  living(action: string, value: unknown = null) {
+    return call<unknown>("living_action", {action, value});
+  },
+  reset<T>() {return call<T>("taskbar_reset");},
   async state(): Promise<TaskbarState | null> {
     if (browserPreview) return null;
     return call<TaskbarState>("taskbar_state");

@@ -1401,23 +1401,26 @@ fn handle_effect(app: &AppHandle, inner: &Arc<Mutex<InnerState>>, effect: Incomi
                 &notif.title,
                 &notif.text,
             );
-            let _ = app.emit_to("notch", "phone:notification", &notif);
-            let _ = app.emit_to(
-                "notch",
-                "notch:notification",
-                serde_json::json!({
-                    "id": notif.id,
-                    "can_reply":notif.can_reply,
-                    "action_revision":notif.action_revision,
-                    "source": "phone",
-                    "app": notif.app,
-                    "title": notif.title,
-                    "text": notif.text,
-                    "timestamp": notif.timestamp,
-                    "icon_b64": notif.icon_b64,
-                    "accent_hex": notif.accent_hex,
-                }),
-            );
+            let living=crate::shelf::config(app).living;
+            if !living.enabled || !living.quiet {
+                let _ = app.emit_to("notch", "phone:notification", &notif);
+                let _ = app.emit_to(
+                    "notch",
+                    "notch:notification",
+                    serde_json::json!({
+                        "id": notif.id,
+                        "can_reply":notif.can_reply,
+                        "action_revision":notif.action_revision,
+                        "source": "phone",
+                        "app": notif.app,
+                        "title": notif.title,
+                        "text": notif.text,
+                        "timestamp": notif.timestamp,
+                        "icon_b64": notif.icon_b64,
+                        "accent_hex": notif.accent_hex,
+                    }),
+                );
+            }
             emit_state(app, inner);
         }
         IncomingEffect::GallerySaveRejected { photo_id, reason } => {

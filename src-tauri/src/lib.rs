@@ -13,6 +13,10 @@ mod media_hud;
 mod phone_bridge;
 mod pin_overlay;
 mod platform;
+#[cfg(windows)]
+mod living;
+#[cfg(windows)]
+pub use living::watchdog;
 mod power_tools;
 mod preferences;
 mod safe_mode;
@@ -40,9 +44,11 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
         .app_config_dir()
         .map_err(|e| format!("app config directory: {e}"))?
         .join("settings.json");
+    let recovering = path.with_file_name("taskbar_recovery.json").exists();
     taskbar::recover_from_unclean_exit(app);
     let loaded = settings::load(&path).map_err(|e| format!("load settings: {e}"))?;
-    let saved = loaded.settings;
+    let mut saved = loaded.settings;
+    if recovering { saved.living.replace = false; }
     app.manage(settings::Store {
         recovery: std::sync::Mutex::new(loaded.recovery),
         path,
@@ -74,7 +80,7 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     app.manage(studio::Studio::default());
     app.manage(wallpaper::WallpaperManager::default());
     app.manage(widgets::WidgetsManager::default());
-    app.manage(taskbar::TaskbarManager::default());
+
     app.manage(media_hud::start(app, &saved));
     media::on_start(app, &saved, loaded.allow_cache_sweep);
     if saved.wallpaper_enabled {
@@ -83,9 +89,9 @@ fn start(app: &tauri::AppHandle) -> Result<(), String> {
     if saved.widgets_enabled {
         widgets::configure(app, &saved);
     }
-    if saved.taskbar_enabled {
-        taskbar::configure(app, &saved);
-    }
+    #[cfg(windows)]
+    living::start(app);
+
     let desktop = shells::Desktop::start(app, &saved)?;
     app.manage(desktop);
     #[cfg(windows)]
@@ -126,10 +132,11 @@ async fn export_diagnostics(
         "tier": serde_json::to_value(choice).map_err(shelf::error)?["tier"],
         "surfaces": {
             "bar": s.bar_enabled, "dock": s.dock_enabled, "widgets": s.widgets_enabled,
-            "taskbar": s.taskbar_enabled, "start": s.start_drawer_enabled,
+            "taskbar": s.living.enabled, "start": s.living.enabled && s.living.start,
             "wallpaper": s.wallpaper_enabled, "phone": s.phone_bridge_enabled,
             "shelf": s.shelf_enabled, "clipboard": s.clipboard_enabled, "media": s.media_enabled
         },
+        "last_webview_failure": studio::last_webview_failure(),
         "recent_errors": DIAGNOSTIC_ERRORS.lock().map_err(shelf::error)?.clone()
     });
     let path = app
@@ -236,7 +243,9 @@ pub fn run() {
             widgets::widgets_set_edit_mode,
             export_diagnostics,
             taskbar::taskbar_island_ready,
+            living::living_action,
             taskbar::taskbar_state,
+            taskbar::taskbar_reset,
             taskbar::taskbar_set_alignment,
             taskbar::taskbar_set_native,
             taskbar::taskbar_revert_now,
@@ -332,13 +341,12 @@ pub fn run() {
                 }
             }
             if matches!(event, tauri::RunEvent::Exit) {
+                taskbar::stop(app);
                 app.state::<conversion::engines::EngineManager>().shutdown();
                 #[cfg(windows)]
                 if let Some(receiver) = app.try_state::<platform::windows::deep_link::Listener>() {
                     receiver.stop();
                 }
-                taskbar::begin_shutdown();
-                taskbar::restore_native_taskbar_and_workarea_sync(app);
                 power_tools::stop(app);
                 #[cfg(windows)]
                 platform::windows::watchers::stop(app);
@@ -348,7 +356,6 @@ pub fn run() {
                 phone_bridge::stop(app);
                 wallpaper::stop(app);
                 widgets::stop(app);
-                taskbar::stop(app);
                 screen_tools::stop(app);
                 media_hud::stop(app);
                 if let Some(monitor) = app.try_state::<shells::Desktop>() {

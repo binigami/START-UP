@@ -6,7 +6,7 @@ pub fn active() -> bool {
 }
 
 fn toggle_allowed(label: &str) -> bool {
-    matches!(label, "notch" | "settings")
+    matches!(label, "notch" | "settings" | "living-menu")
 }
 
 #[tauri::command]
@@ -40,7 +40,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn safe_mode_only_notch_and_settings_may_toggle() {
+    fn safe_mode_only_trusted_controls_may_toggle() {
+        assert!(toggle_allowed("living-menu"));
+        assert!(!toggle_allowed("living-apps-0"));
         assert!(toggle_allowed("notch"));
         assert!(toggle_allowed("settings"));
         for label in ["dock", "start-drawer", "taskbar-island", "", "wallpaper"] {

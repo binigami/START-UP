@@ -320,7 +320,7 @@ pub fn focus_action(
     minutes: Option<u32>,
     seconds: Option<u32>,
 ) -> Result<FocusSnapshot, String> {
-    if !matches!(window.label(), "notch" | "dock" | "settings" | "widgets") {
+    if !matches!(window.label(), "notch" | "dock" | "settings" | "living-menu" | "widgets") {
         return Err("local shell or settings window required".into());
     }
     let cfg = crate::shelf::config(&app);

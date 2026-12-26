@@ -100,7 +100,7 @@ impl SkinStore {
         let requested_id = slots.get(surface).unwrap_or("default");
         let (manifest, is_builtin, dir) = self
             .find(requested_id)
-            .filter(|(m, _, _)| m.surfaces.iter().any(|s| s == surface))
+            .filter(|(m, _, _)| surface == "taskbar" || m.surfaces.iter().any(|s| s == surface))
             .unwrap_or_else(|| {
                 (
                     builtin::find_builtin("default").expect("default skin"),
@@ -289,7 +289,7 @@ impl SkinStore {
         let load_slot = |surface: &str| {
             let sid = slots.get(surface).unwrap_or("default");
             self.find(sid)
-                .filter(|(m, _, _)| m.surfaces.iter().any(|s| s == surface))
+                .filter(|(m, _, _)| surface == "taskbar" || m.surfaces.iter().any(|s| s == surface))
                 .unwrap_or_else(default_pack)
         };
 
@@ -747,7 +747,8 @@ pub fn skins_apply_slot(
     let (manifest, _, _) = store
         .find(&skin_id)
         .ok_or_else(|| format!("Skin pack '{skin_id}' is not installed."))?;
-    if !manifest.surfaces.iter().any(|s| s == &surface_norm) && skin_id != "default" {
+    // Adaptive glass can use the required accent token of any validated pack.
+    if surface_norm != "taskbar" && !manifest.surfaces.iter().any(|s| s == &surface_norm) && skin_id != "default" {
         return Err(format!(
             "Skin '{}' does not include a '{surface_norm}' surface.",
             manifest.name

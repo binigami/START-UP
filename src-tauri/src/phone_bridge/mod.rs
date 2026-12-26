@@ -1424,7 +1424,7 @@ pub fn enqueue_file_beams(app: &AppHandle, paths: Vec<PathBuf>) -> Result<(), St
 
 #[tauri::command]
 pub fn taskbar_phone_count(app: AppHandle, window: WebviewWindow) -> Result<usize, String> {
-    if window.label() != "taskbar-island" {
+    if window.label() != "taskbar-island" && !window.label().starts_with("living-") {
         return Err("Island required".into());
     }
     let bridge = app.state::<PhoneBridge>();
@@ -1463,10 +1463,12 @@ pub async fn phone_bridge_action(
     offset: Option<u32>,
     action_revision: Option<String>,
 ) -> Result<PhoneBridgeSnapshot, String> {
-    check_window(&window)?;
+    let act = action.trim().to_ascii_lowercase();
+    if window.label() != "living-menu" || !matches!(act.as_str(),"snapshot"|"dismiss_notification"|"clear_notifications"|"notification_reply") {
+        check_window(&window)?;
+    }
     let cfg = crate::shelf::config(&app);
     let bridge = app.state::<PhoneBridge>();
-    let act = action.trim().to_ascii_lowercase();
     // Actions exposing clipboard, notification, photo or handoff content must
     // not remain reachable via a stale button or explicit IPC while sharing.
     if crate::safe_mode::active() && !matches!(act.as_str(), "snapshot" | "get" | "stop_pairing") {

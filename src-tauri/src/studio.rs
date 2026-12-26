@@ -120,32 +120,98 @@ fn request(app: &AppHandle, route: Option<&str>) -> Result<(), String> {
     }
     Ok(())
 }
+// Only call from a worker. Wry dispatches creation to the UI thread and waits
+// for it, so the UI dispatcher must never acquire this lock or join the worker.
+static WEBVIEW_CREATION: Mutex<()> = Mutex::new(());
+static LAST_WEBVIEW_FAILURE: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+
+pub(crate) fn last_webview_failure() -> Option<serde_json::Value> {
+    LAST_WEBVIEW_FAILURE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn create_serialized<T>(
+    mut build: impl FnMut() -> Result<T, String>,
+    mut failed: impl FnMut(u8, &str, bool),
+) -> Result<T, String> {
+    let _guard = WEBVIEW_CREATION.lock().unwrap_or_else(|e| e.into_inner());
+    for attempt in 1..=2 {
+        match build() {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                let retry = attempt == 1 && error.to_ascii_lowercase().contains("0x8007139f");
+                failed(attempt, &error, retry);
+                if !retry {
+                    return Err(error);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
+    }
+    unreachable!()
+}
+
+type Builder<'a> = tauri::WebviewWindowBuilder<'a, tauri::Wry, AppHandle>;
+
+pub(crate) fn build_window<'a>(
+    app: &'a AppHandle,
+    label: &str,
+    page: &str,
+    configure: impl Fn(Builder<'a>) -> Builder<'a>,
+) -> Result<WebviewWindow, String> {
+    create_serialized(
+        || {
+            let builder = configure(Builder::new(
+                app,
+                label,
+                tauri::WebviewUrl::App(page.into()),
+            ))
+            .visible(false);
+            // Like the configured notch, use the app's default user-data directory.
+            #[cfg(windows)]
+            let builder = builder
+                .additional_browser_args(WEBVIEW2_LOW_MEM_ARGS)
+                .incognito(false)
+                .browser_extensions_enabled(false);
+            builder
+                .build()
+                .map_err(|e| format!("Create WebView {label}: {e}"))
+        },
+        |attempt, error, retry| {
+            #[cfg(windows)]
+            let args = WEBVIEW2_LOW_MEM_ARGS;
+            #[cfg(not(windows))]
+            let args = "";
+            // Export only our known labels and options. Raw OS errors stay local.
+            let details = serde_json::json!({
+                "label": label, "page": page, "attempt": attempt, "retry": retry,
+                "additional_browser_args": args, "data_directory": "app default",
+                "browser_extensions_enabled": false, "incognito": false, "visible": false,
+                "invalid_state": error.to_ascii_lowercase().contains("0x8007139f")
+            });
+            eprintln!("[webview] {details} {error}");
+            *LAST_WEBVIEW_FAILURE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(details);
+        },
+    )
+}
+
 fn open_or_focus(app: &AppHandle) -> Result<(), String> {
     let win = match app.get_webview_window("settings") {
         Some(w) => w,
-        None => {
-            #[allow(unused_mut)]
-            let mut builder = tauri::WebviewWindowBuilder::new(
-                app,
-                "settings",
-                tauri::WebviewUrl::App("settings.html".into()),
-            )
-            .title("Notch Settings")
-            .inner_size(960., 650.)
-            .min_inner_size(300., 220.)
-            .theme(Some(tauri::Theme::Dark))
-            .background_color(tauri::window::Color(6, 7, 11, 255))
-            .focusable(true)
-            .visible(false)
-            .center();
-            #[cfg(windows)]
-            {
-                builder = builder.additional_browser_args(WEBVIEW2_LOW_MEM_ARGS);
-            }
+        None => crate::studio::build_window(app, "settings", "settings.html", |builder| {
             builder
-                .build()
-                .map_err(|e| format!("Create Settings: {e}"))?
-        }
+                .title("Notch Settings")
+                .inner_size(960., 650.)
+                .min_inner_size(300., 220.)
+                .theme(Some(tauri::Theme::Dark))
+                .background_color(tauri::window::Color(6, 7, 11, 255))
+                .focusable(true)
+                .center()
+        })?,
     };
     crate::preferences::on_main(app, move |app| {
         if !app
@@ -296,6 +362,63 @@ pub fn keep_alive(app: &AppHandle, code: Option<i32>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transient_webview_failure_retries_once() {
+        let mut attempts = 0;
+        let result = create_serialized(
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err("HRESULT(0x8007139F)".into())
+                } else {
+                    Ok(42)
+                }
+            },
+            |attempt, _, retry| {
+                assert_eq!(attempt, 1);
+                assert!(retry);
+            },
+        );
+        assert_eq!(result, Ok(42));
+        assert_eq!(attempts, 2);
+        for (message, expected) in [("0x8007139f", 2), ("duplicate label", 1)] {
+            let mut calls = 0;
+            let result: Result<(), String> = create_serialized(
+                || {
+                    calls += 1;
+                    Err(message.into())
+                },
+                |_, _, _| {},
+            );
+            assert_eq!(result, Err(message.into()));
+            assert_eq!(calls, expected);
+        }
+    }
+
+    #[test]
+    fn dynamic_webviews_do_not_build_concurrently() {
+        use std::sync::{atomic::AtomicUsize, Barrier};
+        let workers = Barrier::new(4);
+        let active = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    workers.wait();
+                    create_serialized(
+                        || {
+                            assert_eq!(active.fetch_add(1, Ordering::SeqCst), 0);
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                            active.fetch_sub(1, Ordering::SeqCst);
+                            Ok(())
+                        },
+                        |_, _, _| {},
+                    )
+                    .unwrap();
+                });
+            }
+        });
+    }
+
     #[test]
     fn coalesce_opens_and_retain_cold_navigation() {
         let mut r = Requests::default();

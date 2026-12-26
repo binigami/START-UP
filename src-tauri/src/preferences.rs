@@ -99,7 +99,10 @@ fn widgets_changed(a: &Settings, b: &Settings) -> bool {
 }
 
 fn taskbar_changed(a: &Settings, b: &Settings) -> bool {
-    a.taskbar_enabled != b.taskbar_enabled
+    a.living != b.living || a.taskbar_enabled != b.taskbar_enabled
+        || a.clipboard_enabled != b.clipboard_enabled
+        || a.media_enabled != b.media_enabled
+        || a.focus_enabled != b.focus_enabled
         || a.taskbar_integration != b.taskbar_integration
         || a.taskbar_mode != b.taskbar_mode
         || a.taskbar_slim_indicator_visible != b.taskbar_slim_indicator_visible
@@ -122,6 +125,7 @@ fn taskbar_changed(a: &Settings, b: &Settings) -> bool {
         || a.start_menu_alt_space != b.start_menu_alt_space
         || a.start_drawer_pinned != b.start_drawer_pinned
         || a.reduce_motion_mode != b.reduce_motion_mode
+        || a.performance_tier != b.performance_tier
         || a.skin_slots.taskbar != b.skin_slots.taskbar
 }
 

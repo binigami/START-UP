@@ -515,25 +515,16 @@ pub fn configure(app: &AppHandle, s: &Settings) {
         let _ = thread::Builder::new()
             .name("widgets-spawn".into())
             .spawn(move || {
-                #[allow(unused_mut)]
-                let mut builder = tauri::WebviewWindowBuilder::new(
-                    &app_clone,
-                    "widgets",
-                    tauri::WebviewUrl::App("widgets.html".into()),
-                )
-                .title("")
-                .decorations(false)
-                .transparent(true)
-                .skip_taskbar(true)
-                .focusable(true)
-                .resizable(false)
-                .shadow(false)
-                .visible(false);
-                #[cfg(windows)]
-                {
-                    builder = builder.additional_browser_args(crate::studio::WEBVIEW2_LOW_MEM_ARGS);
-                }
-                let res = builder.build();
+                let res = crate::studio::build_window(&app_clone, "widgets", "widgets.html", |builder| {
+                    builder
+                        .title("")
+                        .decorations(false)
+                        .transparent(true)
+                        .skip_taskbar(true)
+                        .focusable(true)
+                        .resizable(false)
+                        .shadow(false)
+                });
 
                 let mgr = app_clone.state::<WidgetsManager>();
                 match res {

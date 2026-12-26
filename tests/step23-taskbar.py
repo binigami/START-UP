@@ -1,7 +1,4 @@
-"""Sprint 33 native taskbar/Start Studio browser (mock IPC) regressions.
-Retains unrelated Step 23 power/skin tests and replaces retired-shell scenarios
-with native-only coverage. Actual registry, AppBar, and DWM behavior need Windows.
-"""
+"""Taskbar and Start controls with simulated Windows IPC."""
 from pathlib import Path
 import os
 from threading import Thread
@@ -13,7 +10,7 @@ spec = importlib.util.spec_from_file_location("desktop", here / "step11-compress
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)
 s9 = desktop.s9
-s9.baseline.DIST = here.parent / "dist"
+s9.baseline.DIST = Path(os.environ.get("GLASS_DIST", here.parent / "dist"))
 server = s9.baseline.make_server()
 Thread(target=server.serve_forever, daemon=True).start()
 url = "http://127.0.0.1:" + str(server.server_port)
@@ -91,6 +88,20 @@ const handleTaskbarMock = async (cmd, args = {{}}, fallback) => {{
     const p = MOCK_PACKS.find(x => x.id === id) || MOCK_PACKS[0];
     return {{ surface: args.surface, skin_id: p.id, name: p.name, builtin: true, tokens: p.tokens }};
   }}
+  if (cmd === 'settings_patch') {{
+    const result=await fallback(cmd,args);
+    window.tbOps.push({{cmd,...args}});
+    window.saved={{...window.saved,...args.patch}};
+    return result;
+  }}
+  if (cmd === 'living_action') {{
+    window.tbOps.push({{cmd,...args}});
+    return args.action==='palette'?'#589ade':null;
+  }}
+  if (cmd === 'taskbar_reset') {{
+    window.tbOps.push({{cmd}});
+    return {{living:{{enabled:false,replace:false}},taskbar_style:'acrylic',taskbar_opacity:0.55}};
+  }}
   if (cmd === 'taskbar_state') return structuredClone(window.mockTaskbarState);
   if (cmd === 'taskbar_set_native') {{
     window.tbOps.push({{ cmd, ...args }});
@@ -106,7 +117,7 @@ const handleTaskbarMock = async (cmd, args = {{}}, fallback) => {{
     window.tbOps.push({{ cmd }});
     window.mockTaskbarState.enabled = false;
     window.mockTaskbarState.style = 'normal';
-    return {{ taskbar_enabled: false, taskbar_style: 'normal' }};
+    return {{living:{{enabled:false,replace:false}}, taskbar_enabled: false, taskbar_style: 'normal' }};
   }}
   if (cmd === 'power_action') {{
     window.tbOps.push({{cmd,...args}});
@@ -141,46 +152,37 @@ if (window.__TAURI_INTERNALS__?.invoke) {{
 
 
 def test_retired_shells_absent(page):
-    dist = here.parent / "dist"
+    dist = s9.baseline.DIST
     assert not (dist / "taskbar-island.html").exists()
     assert not (dist / "start-drawer.html").exists()
     s9.ready(page, url, "settings.html")
     s9.tab(page, "Taskbar & Start")
-    studio = page.locator("[data-testid='taskbar-studio']")
-    expect(studio).to_be_visible()
-    for label in ["Floating Island", "Docked Glass", "Living-Glass Start Menu",
-                  "Open Start Menu Preview", "Open with Windows Key (Win)"]:
-        expect(studio.get_by_text(label, exact=True)).to_have_count(0)
-    expect(studio.get_by_role("switch", name="Enable Native Taskbar Styling")).to_be_visible()
-    for key in ["alignment", "auto_hide", "search", "task_view", "widgets", "start_layout", "recent", "recommendations"]:
-        expect(studio.get_by_test_id(f"native-{key}")).to_be_visible()
+    studio=page.get_by_test_id("living-studio")
+    expect(studio.locator("section")).to_have_count(5)
+    expect(studio.get_by_test_id("island")).to_be_disabled()
+    expect(studio.get_by_text("Enable Native Taskbar Styling")).to_have_count(0)
+    expect(studio.locator("[data-testid^=native-]")).to_have_count(2)
 
 
-def test_native_preferences_and_selective_reset(page):
-    s9.ready(page, url, "settings.html")
-    s9.tab(page, "Taskbar & Start")
-    studio = page.get_by_test_id("taskbar-studio")
-    for key, value in [("alignment", 0), ("auto_hide", 1), ("search", 0), ("task_view", 0),
-                       ("widgets", 0), ("start_layout", 1), ("recent", 0), ("recommendations", 0)]:
-        control = studio.get_by_test_id(f"native-{key}")
-        expect(control).to_be_enabled()
-        control.select_option(str(value))
-        expect(control).to_have_value(str(value))
-        expect(studio.get_by_test_id("taskbar-status")).to_contain_text("saved")
-    # Reset only alignment and Start layout, leaving Search and auto-hide alone.
-    page.evaluate("window.tbOps = []")
-    studio.get_by_test_id("reset-alignment").check()
-    studio.get_by_test_id("reset-start_layout").check()
-    studio.get_by_test_id("taskbar-restore-default").click()
-    expect(studio.get_by_test_id("taskbar-status")).to_contain_text("restored")
-    assert page.evaluate("tbOps.filter(o=>o.cmd==='taskbar_set_native').map(o=>[o.key,o.value])") == [["alignment",1],["start_layout",0]]
-    expect(studio.get_by_test_id("native-search")).to_have_value("0")
+def test_native_preferences_and_recovery(page):
+    s9.ready(page,url,"settings.html")
+    s9.tab(page,"Taskbar & Start")
+    studio=page.get_by_test_id("living-studio")
+    for key,value in [("alignment","0"),("auto_hide","1")]:
+        control=studio.get_by_test_id("native-"+key)
+        control.select_option(value)
+        expect(control).to_have_value(value)
+    page.evaluate("window.rejectNative='alignment'")
+    studio.get_by_test_id("native-alignment").select_option("1")
+    expect(studio.get_by_role("alert")).to_contain_text("refused")
+    for name in ["Taskbar","Start"]:
+        studio.get_by_text("Open Windows "+name+" Settings").click()
+    for name in ["Restore Native Windows Taskbar Now","Reset Adaptive Taskbar Defaults"]:
+        studio.get_by_text(name).click()
+    page.wait_for_function("tbOps.some(o=>o.cmd==='taskbar_reset')")
+    assert page.evaluate("tbOps.some(o=>o.cmd==='taskbar_revert_now')")
+    assert page.evaluate("tbOps.filter(o=>o.action==='system').map(o=>o.value)")==["taskbar","personalization-start"]
     expect(studio.get_by_test_id("native-auto_hide")).to_have_value("1")
-    # Failed write refreshes authoritative Windows state rather than pretending success.
-    page.evaluate("window.rejectNative = 'search'")
-    studio.get_by_test_id("native-search").select_option("3")
-    expect(studio.get_by_test_id("taskbar-error")).to_contain_text("refused")
-    expect(studio.get_by_test_id("native-search")).to_have_value("0")
 
 
 def test_skins_studio_all_six_surfaces_unlocked(page):
@@ -196,7 +198,7 @@ def test_skins_studio_all_six_surfaces_unlocked(page):
     expect(summary).to_contain_text("Taskbar: Apex GT")
 
 
-def test_taskbar_native_finishes_and_unchanged_utilities(page):
+def test_adaptive_controls_and_unchanged_utilities(page):
     s9.ready(page, url, "settings.html")
     s9.tab(page, "Features")
     utilities = page.locator("[data-testid='power-tools']")
@@ -215,24 +217,49 @@ def test_taskbar_native_finishes_and_unchanged_utilities(page):
     expect(caps).to_have_attribute("aria-checked", "false")
     s9.tab(page, "Taskbar & Start")
 
-    studio = page.locator("[data-testid='taskbar-studio']")
-    expect(studio).to_be_visible()
-    preview = page.locator("[data-testid='taskbar-live-preview']")
-    expect(preview).to_be_visible()
-
-    studio.get_by_role("switch", name="Enable Native Taskbar Styling").click()
-    for label, style in [("Clear", "clear"), ("Translucent", "translucent"), ("Blur", "blur"), ("Acrylic", "acrylic"), ("Opaque", "opaque")]:
-        studio.get_by_role("radiogroup", name="Desktop Taskbar Finish").get_by_role("radio", name=label, exact=True).click()
-        expect(preview).to_have_attribute("data-style", style)
-    studio.get_by_role("switch", name="Dynamic Maximized Finish").click()
-    expect(studio.get_by_role("radiogroup", name="Maximized Window Finish")).to_have_count(0)
-    studio.get_by_role("switch", name="Dynamic Maximized Finish").click()
-    studio.get_by_role("radiogroup", name="Maximized Window Finish").get_by_role("radio", name="Blur").click()
-    studio.get_by_test_id("taskbar-restore-default").click()
-    expect(preview).to_have_attribute("data-style", "normal")
-    expect(studio.get_by_test_id("taskbar-status")).to_contain_text("restored")
-    assert page.evaluate("tbOps.some(o=>o.cmd==='taskbar_revert_now')")
-
+    studio=page.get_by_test_id("living-studio")
+    studio.get_by_role("switch",name="Adaptive taskbar").click()
+    def saved(key,value):
+        page.wait_for_function("([k,v])=>window.saved && (k in saved ? saved[k] : saved.living?.[k])===v",arg=[key,value],timeout=4000)
+    def choose(group,label):
+        studio.get_by_role("radiogroup",name=group,exact=True).get_by_role("radio",name=label,exact=True).click()
+    saved("enabled",True)
+    for label in ["Clear","Translucent","Blur","Acrylic","Opaque"]:
+        choose("Glass finish",label)
+        saved("taskbar_style",label.lower())
+        expect(studio.locator(".tb-scene span")).to_have_attribute("data-finish",label.lower())
+    for label in ["Comfortable","Compact","Standard"]:
+        choose("Bar size / density",label)
+        saved("density",label.lower())
+    for name,key,n in [("Glass opacity","taskbar_opacity",.15),("Floating margin","margin",4)]:
+        studio.get_by_role("slider",name=name).press("Home")
+        saved(key,n)
+    for label,value in [("Auto-hide bar","auto_hide"),("Acrylic","acrylic"),("Opaque","opaque")]:
+        choose("Maximized finish",label)
+        saved("taskbar_maximized_style",value)
+    choose("App icon style","Monochrome")
+    saved("taskbar_icon_style","monochrome")
+    studio.get_by_text("Resample Wallpaper").click()
+    choose("Color source","Skin Pack")
+    studio.locator("select[aria-label='Skin Pack']").select_option("apex-gt")
+    page.wait_for_function("mockSkinSlots.taskbar==='apex-gt'")
+    saved("taskbar_use_skin_tint",True)
+    choose("Color source","Custom Tint")
+    studio.get_by_label("#437dec").click()
+    saved("taskbar_tint_hex","#437dec")
+    studio.locator("input[type=color]").fill("#abcdef")
+    saved("taskbar_tint_hex","#abcdef")
+    choose("Color source","Match Wallpaper")
+    saved("manual",False)
+    for label,key in [("Also open","solo"),("Glass Start","start"),("CPU","cpu"),("RAM","ram"),("System Telemetry","telemetry"),("Now Playing","media"),("24-hour","hour24"),("Show clock","seconds"),("Show date","date"),("Icon hover","bounce"),("System tray","tray"),("Specular","rim"),("Focus 25","timer"),("Frosted Clipboard","clipboard"),("Glass Alt","switcher"),("Live DWM","thumbnails"),("Maximized window","taskbar_dynamic_maximized")]:
+        toggle=studio.get_by_role("switch",name=label)
+        value=toggle.get_attribute("aria-checked")!="true"
+        toggle.click()
+        saved(key,value)
+    for name in ["Start","Hub","Quick Settings","Clipboard","Switcher"]:
+        studio.get_by_text("Test Open "+name,exact=True).click()
+    page.wait_for_function("tbOps.filter(o=>o.action==='open').length===5")
+    assert page.evaluate("tbOps.filter(o=>o.action==='open').map(o=>o.value)")==["start","hub","quick","clipboard","switch"]
 
 
 def test_notch_power_utilities(page):
@@ -255,9 +282,9 @@ def main():
     tests = [
         ("notch_power_utilities", test_notch_power_utilities),
         ("retired_shells_absent", test_retired_shells_absent),
-        ("native_preferences_and_selective_reset", test_native_preferences_and_selective_reset),
+        ("native_preferences_and_recovery", test_native_preferences_and_recovery),
         ("skins_studio_all_six_surfaces_unlocked", test_skins_studio_all_six_surfaces_unlocked),
-        ("taskbar_native_finishes_and_unchanged_utilities", test_taskbar_native_finishes_and_unchanged_utilities),
+        ("adaptive_controls_and_unchanged_utilities", test_adaptive_controls_and_unchanged_utilities),
     ]
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
@@ -276,7 +303,7 @@ def main():
         finally:
             browser.close()
             server.shutdown()
-    print(f"Sprint 33 Native Taskbar & Start checks passed ({len(tests)}/{len(tests)}).")
+    print(f"Adaptive Taskbar & Start checks passed ({len(tests)}/{len(tests)}).")
 
 
 if __name__ == "__main__":

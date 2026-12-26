@@ -72,8 +72,8 @@ impl Tree {
         info.process_memory_limit = std::env::var("STARTUP_ENGINE_MEMORY_MIB")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(2048)
-            .clamp(256, 16384)
+            .unwrap_or(4096)
+            .clamp(512, 16384)
             .saturating_mul(1024 * 1024);
         let ok = unsafe {
             SetInformationJobObject(

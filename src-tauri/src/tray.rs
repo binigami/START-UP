@@ -55,8 +55,6 @@ pub fn install(app: &AppHandle) -> Result<(), String> {
                 }
                 "taskbar-restore-native" => crate::taskbar::restore_native_taskbar_action(app),
                 "notch-quit" => {
-                    crate::taskbar::begin_shutdown();
-                    crate::taskbar::restore_native_taskbar_and_workarea_sync(app);
                     crate::taskbar::stop(app);
                     app.exit(0);
                     return;

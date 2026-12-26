@@ -338,7 +338,7 @@ pub async fn clipboard_action(
     action: String,
     id: String,
 ) -> Result<serde_json::Value, String> {
-    if !matches!(window.label(), "notch" | "dock" | "settings") {
+    if !matches!(window.label(), "notch" | "dock" | "settings" | "living-menu") {
         return Err("local shell or settings window required".into());
     }
     tauri::async_runtime::spawn_blocking(move || {

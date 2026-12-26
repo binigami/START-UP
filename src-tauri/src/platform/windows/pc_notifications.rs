@@ -435,7 +435,8 @@ unsafe extern "system" fn win_event_proc(
             if let Ok(mut buf) = buffer_lock().lock() {
                 buf.push(payload.clone());
             }
-            if !crate::safe_mode::active(){
+            let living = crate::shelf::config(&app).living;
+            if !(crate::safe_mode::active() || living.enabled && living.quiet) {
                 let _ = app.emit_to("notch", "notch:notification", &payload);
             }
         });

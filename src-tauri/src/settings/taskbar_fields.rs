@@ -84,6 +84,9 @@ pub fn normalize_taskbar_style(raw: &str) -> String {
 }
 
 pub fn normalize_maximized_style(raw: &str) -> String {
+    if raw == "auto_hide" {
+        return raw.into();
+    }
     match raw.trim().to_ascii_lowercase().as_str() {
         "acrylic" => "acrylic".into(),
         "opaque" => "opaque".into(),
@@ -119,11 +122,16 @@ pub fn is_safe_app_target(raw: &str) -> bool {
     }
     // Syntax only. IPC additionally requires an exact system catalog match.
     if let Some(id) = t.strip_prefix(r"shell:AppsFolder\") {
-        return !id.is_empty() && !id.contains("..") &&
-            id.chars().all(|c| c.is_alphanumeric() || "._-!{} ".contains(c));
+        return !id.is_empty()
+            && !id.contains("..")
+            && id
+                .chars()
+                .all(|c| c.is_alphanumeric() || "._-!{} ".contains(c));
     }
     // Block shell metacharacters, URL schemes, UNC paths, and path traversal.
-    for forbidden in ["..", "//", r"\\", "|", "&", ";", "`", "$", "<", ">", "\"", "\n", "\r"] {
+    for forbidden in [
+        "..", "//", r"\\", "|", "&", ";", "`", "$", "<", ">", "\"", "\n", "\r",
+    ] {
         if t.contains(forbidden) {
             return false;
         }
@@ -254,8 +262,108 @@ mod native_integration_tests {
     use super::*;
     #[test]
     fn legacy_and_malformed_integration_are_native_only() {
-        for raw in ["native_styled", "island_experimental", "floating", "broken", ""] {
+        for raw in [
+            "native_styled",
+            "island_experimental",
+            "floating",
+            "broken",
+            "",
+        ] {
             assert_eq!(normalize_taskbar_integration(raw), "native_styled");
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Layout {
+    #[default]
+    SplitWidgets,
+    Island,
+    Docked,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Living {
+    pub enabled: bool,
+    pub replace: bool,
+    pub layout: Layout,
+    pub switcher: bool,
+    pub quiet: bool,
+    pub manual: bool,
+    pub seconds: bool,
+    pub density: String,
+    pub margin: i32,
+    pub rim: bool,
+    pub telemetry: bool,
+    pub cpu: bool,
+    pub ram: bool,
+    pub media: bool,
+    pub hour24: bool,
+    pub date: bool,
+    pub bounce: bool,
+    pub tray: bool,
+    pub start: bool,
+    pub solo: bool,
+    pub timer: bool,
+    pub clipboard: bool,
+    pub thumbnails: bool,
+}
+
+impl Default for Living {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            replace: false,
+            layout: Layout::default(),
+            switcher: false,
+            quiet: false,
+            manual: false,
+            seconds: false,
+            density: "standard".into(),
+            margin: 9,
+            rim: true,
+            telemetry: true,
+            cpu: true,
+            ram: true,
+            media: true,
+            hour24: false,
+            date: true,
+            bounce: true,
+            tray: true,
+            start: true,
+            solo: false,
+            timer: true,
+            clipboard: true,
+            thumbnails: true,
+        }
+    }
+}
+impl Living {
+    pub fn height(&self) -> f64 {
+        match self.density.as_str() {
+            "compact" => 44.,
+            "comfortable" => 60.,
+            _ => 52.,
+        }
+    }
+    pub fn lift(&self) -> f64 {
+        if self.layout == Layout::Docked {
+            0.
+        } else {
+            self.margin as f64
+        }
+    }
+    pub fn normalize(&mut self) {
+        if !matches!(
+            self.density.as_str(),
+            "compact" | "standard" | "comfortable"
+        ) {
+            self.density = "standard".into()
+        }
+        self.margin = self.margin.clamp(4, 20);
+        if !self.enabled {
+            self.replace = false
         }
     }
 }

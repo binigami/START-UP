@@ -139,7 +139,7 @@ pub async fn media_action(
     command: Action,
     session_id: Option<usize>,
 ) -> Result<(), String> {
-    if !matches!(
+    if !window.label().starts_with("living-") && !matches!(
         window.label(),
         "notch" | "dock" | "settings" | "widgets"
     ) {
@@ -157,7 +157,7 @@ pub async fn media_action(
 }
 
 fn guard_mixer_caller(window: &WebviewWindow) -> Result<(), String> {
-    if !matches!(window.label(), "notch" | "dock" | "settings") {
+    if !matches!(window.label(), "notch" | "dock" | "settings" | "living-menu") {
         return Err("local shell or settings window required".into());
     }
     Ok(())

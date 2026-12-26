@@ -38,25 +38,16 @@ impl Pins {
 pub fn open(app: &AppHandle, png: Vec<u8>, rect: [i32; 4]) -> Result<(), String> {
     let pins = app.state::<Pins>();
     let slot = pins.reserve(png.into(), crate::shelf::config(app).screen_pin_opacity_pct)?;
-    let builder = tauri::WebviewWindowBuilder::new(
-        app,
-        LABELS[slot],
-        tauri::WebviewUrl::App("pin-overlay.html".into()),
-    )
-    .title("")
-    .decorations(false)
-    .transparent(true)
-    .shadow(false)
-    .resizable(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .visible(false);
-    #[cfg(windows)]
-    let builder = builder.additional_browser_args(crate::studio::WEBVIEW2_LOW_MEM_ARGS);
-    let win = builder.build().map_err(|e| {
-        pins.release(slot);
-        e.to_string()
-    })?;
+    let win = crate::studio::build_window(app, LABELS[slot], "pin-overlay.html", |builder| {
+        builder
+            .title("")
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .resizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+    }).inspect_err(|_| pins.release(slot))?;
     let handle = app.clone();
     win.on_window_event(move |event| {
         if matches!(event, tauri::WindowEvent::Destroyed) {

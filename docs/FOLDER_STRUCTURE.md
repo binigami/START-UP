@@ -14,7 +14,7 @@
 ## The one-line mental model
 
 ```
-What the user sees        → public/          (raw static shell, 6 HTML pages: index.html, dock.html, wallpaper.html, widgets.html, screen-tools.html, pin-overlay.html)
+What the user sees        → public/          (raw static shell, 7 HTML pages: living.html, index.html, dock.html, wallpaper.html, widgets.html, screen-tools.html, pin-overlay.html)
                            settings.html      (React Settings panel entry, at repo root)
                            src/features/     (React Settings app)
                            src/services/      (TS wrappers over the Rust IPC bridge)
@@ -37,6 +37,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
                               tauri.conf.json window url + Rust WebviewUrl target)
 ├─ README.md  CLAUDE.md  AGENTS.md  (kept at root — GitHub/AI tools auto-load them)
 ├─ public/                    Static shell pages + grouped assets (loaded at page URL)
+│  ├─ living.html               adaptive taskbar pills and shared menu renderer
 │  ├─ index.html                main notch "bar" window
 │  ├─ dock.html                 floating dock ("orb + radial wheel") window
 │  ├─ wallpaper.html            lazy desktop live wallpaper window (0 MB RAM when disabled)
@@ -45,7 +46,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 │  ├─ pin-overlay.html          ninth entry surface, up to four temporary topmost image references
 │  ├─ vendor/lottie.min.js      [PROTECTED] Lottie runtime — never edit bytes
 │  ├─ cat_sleeping.json         [PROTECTED] sleeping-cat Lottie data — never edit bytes
-│  ├─ shells/                   notch.js, dock.js, shell-runtime.js + island.css, dock.css
+│  ├─ shells/                   notch.js, dock.js, shell-runtime.js + island.css, dock.css, living.js/.css
 │  ├─ menus/                    bar-menu.js/.css, wheel-menu.js/.css
 │  ├─ media/                    media-panel.js/.css, media-wheel.js
 │  ├─ tools/                    shelf.js, clipboard.js, desktop-tools.js/.css,
@@ -110,8 +111,8 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
   entry **and** the Rust `tauri::WebviewUrl::App("settings.html")` target
   (`src-tauri/src/studio.rs:98`). Moving it would break the build input *and* require
   touching Rust.
-- **Seven HTML entry pages share the output root.** Vite copies the six static pages
-  from `public/` (`index.html`, `dock.html`, `wallpaper.html`, `widgets.html`,
+- **Eight HTML entry pages share the output root.** Vite copies the seven static pages
+  from `public/` (`index.html`, `living.html`, `dock.html`, `wallpaper.html`, `widgets.html`,
   `screen-tools.html`, `pin-overlay.html`) and builds the
   root React entry `settings.html` into the same `dist/` directory.
 - **`public/cat_sleeping.json` and `public/vendor/lottie.min.js` stay at their exact
@@ -141,7 +142,7 @@ What we decided why       → docs/  + docs/PROGRESS.md  (rationale + dated chan
 | `vendor/` | Protected third-party assets (`lottie.min.js`) |
 
 The static pages reference assets by sibling-relative paths. The same subfolder prefixes
-apply across the eight static pages. Vite resolves the Settings imports.
+apply across the seven static pages. Vite resolves the Settings imports.
 
 ---
 
@@ -190,13 +191,14 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 ├─ skins/         declarative `.startskin` skin engine (manifest.rs, archive.rs, builtin.rs, pack_gen.rs, mod.rs)
 ├─ wallpaper.rs   lazy Live Wallpaper engine, narrow asset scoping, auto-pause policy & commands
 ├─ widgets.rs     lazy single-WebView Desktop Widgets engine, hit-testing, scratchpad & commands
-├─ taskbar.rs     Native Windows taskbar/Start preferences, backdrop policy, legacy recovery and retired IPC compatibility
+├─ living.rs      Adaptive windows, IPC, joined Explorer mutation worker and same-executable --taskbar-watchdog handshake
+├─ taskbar.rs     Shutdown gate, recovery journal, native alignment and auto-hide, atomic adaptive reset and retired IPC compatibility
 ├─ shelf.rs       File Shelf, gallery admission, staging outcomes, merge-to-PDF and drag in/out
 ├─ guest_drop.rs  Opt-in ten-minute LAN guest uploads to File Shelf
 ├─ clipboard.rs   Clipboard Vault (session-scoped — no disk persistence)
 ├─ safe_mode.rs   Screen-Share Safe Mode flag (privacy:changed; hides previews / pauses wallpaper)
 ├─ usage_receipt.rs anonymous weekly activity receipts (Converted/Beamed/Links/Ocr/Paused/Stripped)
-├─ studio.rs      power/perf "studio" runtime + Settings-window launch
+├─ studio.rs      power/perf runtime, Settings launch and shared serialized dynamic WebView factory
 ├─ tray.rs        system-tray menu (Windows)
 ├─ compression/   non-destructive compression backend (+ office.rs DOCX/PPTX/XLSX)
 ├─ conversion/    media/file conversion pipeline (engines, queue, history)
@@ -206,10 +208,11 @@ main.rs         the `startup` binary (windows_subsystem = windows)
 └─ platform/      OS abstraction
    ├─ windows/  ★ ALL Windows-only Win32/COM/OLE calls live here (no where else)
    │              (adb.rs, audio_mixer.rs, audio_output.rs, autostart.rs, bluetooth.rs, crypto.rs,
-   │               deep_link.rs, dialog.rs, engine_child.rs, engine_install.rs, health.rs,
+   │               deep_link.rs, dialog.rs, engine_child.rs, engine_install.rs, health.rs, living_host.rs,
    │               launcher.rs, media_sessions.rs, net.rs, ocr.rs (offline WinRT recognition), pc_notifications.rs,
    │               phone_hotkeys.rs, power_tools_host.rs, screen_tools.rs, storage.rs, taskbar_host.rs, transfer.rs, wallpaper_host.rs, watchers.rs, widgets_host.rs, window.rs)
-   │              taskbar_host.rs owns native Explorer taskbar backdrop updates and reversible registry preferences. deep_link.rs owns per-user protocol registration and validated single-instance handoff.
+   │              living_host.rs owns Explorer visibility, watchdog monitoring, palette, apps, DWM thumbnails, hardware and hotkeys.
+   │              taskbar_host.rs verifies Explorer restoration, applies glass to app windows and handles Windows alignment and AppBar preferences. deep_link.rs owns per-user protocol registration and validated single-instance handoff.
    │              crypto.rs owns CNG/DPAPI. transfer.rs handles clipboard preservation.
    │              pc_notifications.rs owns UI Automation. adb.rs and net.rs isolate transport helpers.
    └─ power_tier.rs  engine_install.rs  dialog.rs  storage.rs  engine_child.rs  deep_link.rs
@@ -269,4 +272,5 @@ main.rs         the `startup` binary (windows_subsystem = windows)
    `src-tauri/src/platform/windows/`; never modify protected assets; never touch
    `.env`/`Files/`/the website repo; never add AI/assistant names or co-author trailers.
 
+- `tests/step23-taskbar.py` checks adaptive Settings changes, native recovery commands, Skin slots and utilities. `tests/step34-living.py` checks layouts, live options, Start, hub, Quick Settings, switcher and Clipboard with simulated IPC. Both support a staged production build through `GLASS_DIST`.
 - `tests/step32a-privacy-clipboard.py` checks privacy and clipboard behavior on the notch and Dock.

@@ -414,6 +414,10 @@ fn shared_browser_budget() {
         serde_json::from_str(include_str!("../../../tauri.conf.json")).unwrap();
     for win in cfg["app"]["windows"].as_array().unwrap() {
         assert_eq!(win["additionalBrowserArgs"], WEBVIEW2_LOW_MEM_ARGS);
+        assert!(win["dataDirectory"].is_null());
+        assert!(!win["incognito"].as_bool().unwrap_or(false));
+        assert!(!win["browserExtensionsEnabled"].as_bool().unwrap_or(false));
+        assert_eq!(win["visible"], false);
     }
     assert!(WEBVIEW2_LOW_MEM_ARGS.contains("--disable-features=SkiaGraphite,"));
     for flag in "--js-flags=--max-old-space-size=64 --process-per-site --renderer-process-limit=1 --num-raster-threads=1 --force-gpu-mem-available-mb=64".split_whitespace() {
